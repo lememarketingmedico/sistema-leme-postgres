@@ -11719,6 +11719,7 @@ function getPromptVariablesForPost(post = {}) {
     drive_folder_url: driveUrl,
     responsavel: collaborator.nome || '',
     texto_carrossel: post.texto_carrossel || '',
+    roteiro: post.roteiro || '',
     observacoes: post.observacoes || '',
     tom_de_voz_cliente: client.tom_de_voz_cliente || '',
     observacoes_cliente: client.observacoes_cliente || client.observacoes || '',
@@ -11956,6 +11957,43 @@ async function sendLemeChatMessage() {
   }
 }
 
+async function createCalendarMcpKey() {
+  const confirmed = window.confirm('Gerar uma nova chave para o MCP de Calendários? A chave anterior deixará de funcionar imediatamente.');
+  if (!confirmed) return;
+  try {
+    const data = await fetchApiJson('/api/calendar-mcp/key', {
+      method: 'POST',
+      body: JSON.stringify({ label: 'ChatGPT Calendários' })
+    });
+    const keyInput = document.getElementById('calendar_mcp_key');
+    const endpointInput = document.getElementById('calendar_mcp_endpoint');
+    if (keyInput) keyInput.value = data.api_key || '';
+    if (endpointInput) endpointInput.value = data.endpoint || `${location.origin}/mcp/calendar`;
+    toast('Nova chave criada. Copie agora; ela não será exibida novamente.');
+  } catch (error) {
+    toast(error.message || 'Não foi possível criar a chave do MCP.');
+  }
+}
+
+async function revokeCalendarMcpKeys() {
+  if (!window.confirm('Revogar o acesso do MCP de Calendários ao ChatGPT?')) return;
+  try {
+    await fetchApiJson('/api/calendar-mcp/keys', { method: 'DELETE' });
+    const keyInput = document.getElementById('calendar_mcp_key');
+    if (keyInput) keyInput.value = '';
+    toast('Acesso do MCP de Calendários revogado.');
+  } catch (error) {
+    toast(error.message || 'Não foi possível revogar o acesso.');
+  }
+}
+
+async function copyCalendarMcpValue(id, label) {
+  const value = String(document.getElementById(id)?.value || '').trim();
+  if (!value) return toast(`${label} ainda não está disponível.`);
+  await navigator.clipboard.writeText(value);
+  toast(`${label} copiado.`);
+}
+
 function renderConfigPage() {
   const s = getSettings();
   return `
@@ -11963,6 +12001,31 @@ function renderConfigPage() {
     <section class="card">
       <h2>Modo de funcionamento</h2>
       <p>Este painel usa PostgreSQL como banco principal. Os endpoints abaixo ficam apontando para a API própria do sistema. O n8n continua conectado apenas para automações externas.</p>
+      <div class="client-form-section full" style="margin-bottom:22px;">
+        <div class="client-section-title">
+          <span>MCP de Calendários</span>
+          <small>Acesso restrito para o ChatGPT ler e alterar apenas calendários e conteúdos editoriais.</small>
+        </div>
+        <div class="client-section-grid">
+          <label>Endpoint MCP
+            <div style="display:flex;gap:8px;">
+              <input class="input" id="calendar_mcp_endpoint" readonly value="${escapeAttr(`${location.origin}/mcp/calendar`)}">
+              <button class="btn secondary" type="button" onclick="copyCalendarMcpValue('calendar_mcp_endpoint','Endpoint')">Copiar</button>
+            </div>
+          </label>
+          <label>Chave de API — exibida apenas ao gerar
+            <div style="display:flex;gap:8px;">
+              <input class="input" id="calendar_mcp_key" type="password" readonly placeholder="Clique em Gerar nova chave">
+              <button class="btn secondary" type="button" onclick="copyCalendarMcpValue('calendar_mcp_key','Chave')">Copiar</button>
+            </div>
+          </label>
+        </div>
+        <div class="actions" style="justify-content:flex-start;">
+          <button class="btn" type="button" onclick="createCalendarMcpKey()">Gerar nova chave</button>
+          <button class="btn danger" type="button" onclick="revokeCalendarMcpKeys()">Revogar acesso</button>
+        </div>
+        <small>Essa integração não acessa senhas, contatos, credenciais, financeiro, CRM nem demais informações cadastrais dos clientes.</small>
+      </div>
       <div class="form-grid">
         <label>Modo da API
           <select class="select" id="set_apiMode"><option value="local" ${s.apiMode==='local'?'selected':''}>Local</option><option value="webhook" ${s.apiMode==='webhook'?'selected':''}>API própria / PostgreSQL</option></select>
@@ -12887,7 +12950,11 @@ function renderPostModal() {
             </label>`}
         ${editing ? renderPostPromptActions(editing) : `<div class="full prompt-helper-box"><strong>Prompts do ChatGPT</strong><small>Crie a publicação primeiro para copiar um prompt com as variáveis da demanda.</small></div>`}
         ${isLemePost ? renderLemePostArtGenerator() : ''}
+        <label class="full">Tema / direcionamento <textarea class="textarea" id="p_tema" rows="3">${escapeHtml(editing?.tema || '')}</textarea></label>
+        <label class="full">Roteiro de Reels <textarea class="textarea" id="p_roteiro" rows="9" placeholder="O roteiro criado pelo ChatGPT aparecerá aqui.">${escapeHtml(editing?.roteiro || '')}</textarea></label>
+        <label class="full">Texto do carrossel <textarea class="textarea" id="p_texto_carrossel" rows="9" placeholder="Organize por capa e slides.">${escapeHtml(editing?.texto_carrossel || '')}</textarea></label>
         <label class="full">Legenda <textarea class="textarea" id="p_legenda">${escapeHtml(editing?.legenda || '')}</textarea></label>
+        <label class="full">Observações <textarea class="textarea" id="p_observacoes" rows="4">${escapeHtml(editing?.observacoes || '')}</textarea></label>
       </div>
     </div>
       ${editing ? `
@@ -12938,6 +13005,7 @@ function collectPost() {
     status: val('p_status'),
     responsavel_id: val('p_responsavel_id'),
     texto_carrossel: val('p_texto_carrossel'),
+    roteiro: val('p_roteiro'),
     legenda: captionInput?.value || '',
     observacoes: val('p_observacoes'),
     drive_folder_url: val('p_drive_folder_url'),
