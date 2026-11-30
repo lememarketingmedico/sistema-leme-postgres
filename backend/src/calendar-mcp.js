@@ -186,7 +186,7 @@ function applyEditorialFields(base, input, creating = false) {
 }
 
 export function registerCalendarMcp(app, deps) {
-  const { query, upsertPublicacao, upsertCliente, upsertLemeProfile, broadcastRealtime, queueCalendarMonth } = deps;
+  const { query, upsertPublicacao, broadcastRealtime, queueCalendarMonth } = deps;
 
   async function ensureTables() {
     await query(`CREATE TABLE IF NOT EXISTS calendar_mcp_keys (
@@ -239,27 +239,29 @@ export function registerCalendarMcp(app, deps) {
   async function callTool(name, args = {}, key) {
     if (name === 'list_calendar_clients') {
       const includeInactive = args.include_inactive === true;
-      const rows = await query('SELECT registro_id,nome_cliente,especialidade,cidade,status,data FROM clientes ORDER BY nome_cliente');
+      const rows = await query(`SELECT registro_id,nome_cliente,status,
+        LEAST(5,GREATEST(1,COALESCE(NULLIF(data->>'weekly_posts_count','')::int,3))) AS weekly_posts_count
+        FROM clientes ORDER BY nome_cliente`);
       const clients = rows.rows
-        .filter(row => includeInactive || String(row.status || row.data?.status || 'Ativo') === 'Ativo')
+        .filter(row => includeInactive || String(row.status || 'Ativo') === 'Ativo')
         .map(row => ({
           id: row.registro_id,
-          name: row.nome_cliente || row.data?.nome_cliente || 'Cliente',
-          specialty: row.especialidade || row.data?.especialidade || '',
-          city: row.cidade || row.data?.cidade || '',
-          status: row.status || row.data?.status || 'Ativo',
-          weekly_posts_count: Math.min(5, Math.max(1, Number(row.data?.weekly_posts_count) || 3)),
+          name: row.nome_cliente || 'Cliente',
+          status: row.status || 'Ativo',
+          weekly_posts_count: Number(row.weekly_posts_count) || 3,
           calendar_enabled: true,
           is_leme: false
         }));
       if (args.include_leme !== false) {
-        const found = await query("SELECT nome,data FROM leme_profile WHERE registro_id='leme' LIMIT 1");
+        const found = await query(`SELECT nome,
+          COALESCE(NULLIF(data->>'weekly_posts_count','')::int,3) AS weekly_posts_count,
+          COALESCE(NULLIF(data->>'calendar_enabled','')::boolean,false) AS calendar_enabled
+          FROM leme_profile WHERE registro_id='leme' LIMIT 1`);
         if (found.rows[0]) {
-          const profile = found.rows[0].data || {};
           clients.push({
-            id: 'leme-interno', name: profile.nome || found.rows[0].nome || 'LEME', specialty: 'Marketing médico', city: '', status: 'Ativo',
-            weekly_posts_count: Math.min(5, Math.max(1, Number(profile.weekly_posts_count) || 3)),
-            calendar_enabled: profile.calendar_enabled === true, is_leme: true
+            id: 'leme-interno', name: found.rows[0].nome || 'LEME', status: 'Ativo',
+            weekly_posts_count: Math.min(5, Math.max(1, Number(found.rows[0].weekly_posts_count) || 3)),
+            calendar_enabled: found.rows[0].calendar_enabled === true, is_leme: true
           });
         }
       }
@@ -290,8 +292,8 @@ export function registerCalendarMcp(app, deps) {
         ids = found.rows.map(row => row.registro_id);
       }
       if (args.include_leme === true && !ids.includes('leme-interno')) {
-        const leme = await query("SELECT data FROM leme_profile WHERE registro_id='leme' LIMIT 1");
-        if (leme.rows[0]?.data?.calendar_enabled === true) ids.push('leme-interno');
+        const leme = await query("SELECT COALESCE(NULLIF(data->>'calendar_enabled','')::boolean,false) AS calendar_enabled FROM leme_profile WHERE registro_id='leme' LIMIT 1");
+        if (leme.rows[0]?.calendar_enabled === true) ids.push('leme-interno');
       }
       const queued = [];
       const failed = [];
@@ -354,18 +356,21 @@ export function registerCalendarMcp(app, deps) {
       const count = Number(args.weekly_posts_count);
       if (!Number.isInteger(count) || count < 1 || count > 5) throw new Error('weekly_posts_count deve estar entre 1 e 5.');
       if (clientId === 'leme-interno') {
-        const found = await query("SELECT data FROM leme_profile WHERE registro_id='leme' LIMIT 1");
+        const found = await query("SELECT COALESCE(NULLIF(data->>'calendar_enabled','')::boolean,false) AS calendar_enabled FROM leme_profile WHERE registro_id='leme' LIMIT 1");
         if (!found.rows[0]) throw new Error('Calendário da LEME não encontrado.');
-        const profile = { ...(found.rows[0].data || {}), weekly_posts_count: count, updated_at: new Date().toISOString() };
-        if (Object.prototype.hasOwnProperty.call(args, 'calendar_enabled')) profile.calendar_enabled = args.calendar_enabled === true;
-        await upsertLemeProfile(profile);
+        const enabled = Object.prototype.hasOwnProperty.call(args, 'calendar_enabled')
+          ? args.calendar_enabled === true
+          : found.rows[0].calendar_enabled === true;
+        await query(`UPDATE leme_profile SET
+          data=jsonb_set(jsonb_set(COALESCE(data,'{}'::jsonb),'{weekly_posts_count}',to_jsonb($1::int),true),'{calendar_enabled}',to_jsonb($2::boolean),true),
+          updated_at=now() WHERE registro_id='leme'`, [count, enabled]);
         broadcastRealtime('leme_profile', 'updated', 'leme');
-        return { client_id: clientId, weekly_posts_count: count, calendar_enabled: profile.calendar_enabled === true };
+        return { client_id: clientId, weekly_posts_count: count, calendar_enabled: enabled };
       }
-      const found = await query('SELECT data FROM clientes WHERE registro_id=$1 LIMIT 1', [clientId]);
+      const found = await query(`UPDATE clientes SET
+        data=jsonb_set(COALESCE(data,'{}'::jsonb),'{weekly_posts_count}',to_jsonb($2::int),true),
+        updated_at=now() WHERE registro_id=$1 RETURNING registro_id`, [clientId, count]);
       if (!found.rows[0]) throw new Error('Calendário não encontrado.');
-      const client = { ...(found.rows[0].data || {}), id: clientId, registro_id: clientId, weekly_posts_count: count, updated_at: new Date().toISOString() };
-      await upsertCliente(client);
       broadcastRealtime('clientes', 'updated', clientId);
       return { client_id: clientId, weekly_posts_count: count, calendar_enabled: true };
     }
