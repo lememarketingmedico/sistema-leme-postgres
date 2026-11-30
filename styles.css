@@ -2954,6 +2954,20 @@ body.dark-theme .kanban-drop-zone.drop-target-hover {
   margin-left: auto;
 }
 
+.calendar-automation-notice {
+  margin: 0 24px 16px;
+  padding: 12px 14px;
+  border: 1px solid rgba(245, 158, 11, .32);
+  border-radius: 12px;
+  background: rgba(245, 158, 11, .08);
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.calendar-automation-notice strong {
+  color: #fbbf24;
+}
+
 @media (max-width: 760px) {
   .daily-publications-hero {
     align-items: flex-start;
