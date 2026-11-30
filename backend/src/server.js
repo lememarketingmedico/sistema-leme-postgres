@@ -36,6 +36,7 @@ const realtimeClients = new Set();
 const DEFAULT_N8N_CHAT_WEBHOOK_URL = 'https://n8n.adati.app.br/webhook/chat-ia-leme-teste';
 const DEFAULT_N8N_ANALYTICS_REPORT_WEBHOOK = 'https://n8n.adati.app.br/webhook/leme-analytics-report';
 const DEFAULT_N8N_INTEGRATED_REPORT_WEBHOOK = 'https://n8n.adati.app.br/webhook/leme-relatorio-integrado';
+const DEFAULT_N8N_CALENDAR_GENERATION_WEBHOOK = 'https://n8n.adati.app.br/webhook/leme-criar-calendario-mensal';
 const SYSTEM_TIME_ZONE = 'America/Sao_Paulo';
 const ANALYTICS_API_PREFIX = '/wp-json/leme/v1/analytics';
 
@@ -1291,7 +1292,14 @@ app.post('/webhook/listar-movimentacoes-financeiras', async (_req, res) => res.j
 app.post('/webhook/crm-listar-prospects', async (_req, res) => res.json(ok({ data: await listTable('crm_prospects') })));
 app.post('/webhook/crm-listar-acoes', async (_req, res) => res.json(ok({ data: await listTable('crm_acoes') })));
 
-app.get('/api/sync', async (_req, res) => res.json(ok({
+app.get('/api/sync', async (req, res) => res.json(ok({
+  calendar_generation_request: {
+    client_id: String(req.query.calendar_client_id || '').trim(),
+    year: Number(req.query.calendar_year || 0),
+    month: Number(req.query.calendar_month || 0),
+    requested_by: String(req.query.calendar_requested_by || '').trim(),
+    request_id: String(req.query.calendar_request_id || '').trim()
+  },
   colaboradores: await listTable('colaboradores'),
   clientes: await listTable('clientes'),
   leme_profile: await listTable('leme_profile'),
@@ -1321,11 +1329,72 @@ app.get('/api/system-health', async (_req, res) => {
   `);
   const sessions = await query(`SELECT COUNT(*)::int AS ativas FROM user_sessions WHERE revoked_at IS NULL AND expires_at > now()`);
   res.json(ok({
-    version: '112.50.0',
+    version: '112.53.0',
     banco: dbSize.rows[0],
     tabelas: tables.rows,
     sessoes_ativas: sessions.rows[0]?.ativas || 0,
     at: nowIso()
+  }));
+});
+
+app.post('/api/clients/:clientId/calendar/generate', rateLimit({ windowMs: 60_000, max: 12, keyPrefix: 'calendar-generate' }), async (req, res) => {
+  const clientId = String(req.params.clientId || '').trim();
+  const year = Number(req.body?.year);
+  const month = Number(req.body?.month);
+
+  if (!Number.isInteger(year) || year < 2024 || year > 2100) fail('Informe um ano válido.');
+  if (!Number.isInteger(month) || month < 1 || month > 12) fail('Informe um mês válido.');
+
+  const client = await getClientRow(clientId);
+  const secret = String(process.env.N8N_LEME_SECRET || '').trim();
+  if (!secret) fail('Configure N8N_LEME_SECRET no backend.', 503);
+
+  const monthKey = `${year}-${String(month).padStart(2, '0')}`;
+  const nextMonth = month === 12
+    ? `${year + 1}-01-01`
+    : `${year}-${String(month + 1).padStart(2, '0')}-01`;
+  const existing = await query(
+    `SELECT COUNT(*)::int AS total FROM publicacoes
+     WHERE cliente_id = $1 AND data_publicacao >= $2::date AND data_publicacao < $3::date`,
+    [clientId, `${monthKey}-01`, nextMonth]
+  );
+
+  const requestId = crypto.randomUUID();
+  const url = String(process.env.N8N_CALENDAR_GENERATION_WEBHOOK || DEFAULT_N8N_CALENDAR_GENERATION_WEBHOOK).trim();
+  let response;
+  try {
+    response = await fetchWithTimeout(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-LEME-N8N-KEY': secret },
+      body: JSON.stringify({
+        action: 'generate_client_calendar_month',
+        client_id: clientId,
+        client_name: client.nome_cliente,
+        year,
+        month,
+        month_key: monthKey,
+        request_id: requestId,
+        requested_by: String(req.auth?.usuario || req.auth?.colaborador_id || 'sistema_leme')
+      })
+    }, 12_000);
+  } catch {
+    fail('O n8n não respondeu ao pedido de criação do calendário.', 502);
+  }
+
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok || result?.ok === false) {
+    fail(String(result?.error || result?.message || `O n8n respondeu ${response.status}.`), 502);
+  }
+
+  res.status(202).json(ok({
+    queued: true,
+    request_id: requestId,
+    client_id: clientId,
+    client_name: client.nome_cliente,
+    year,
+    month,
+    month_key: monthKey,
+    existing_publications: Number(existing.rows[0]?.total || 0)
   }));
 });
 
