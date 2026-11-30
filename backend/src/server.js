@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { query, runMigrations, pool } from './db.js';
 import { registerSocialFeed } from './social-feed.js';
 import { registerCommentMonitoring } from './social-comments.js';
+import { registerCalendarMcp } from './calendar-mcp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1348,7 +1349,7 @@ app.get('/api/system-health', async (_req, res) => {
   `);
   const sessions = await query(`SELECT COUNT(*)::int AS ativas FROM user_sessions WHERE revoked_at IS NULL AND expires_at > now()`);
   res.json(ok({
-    version: '112.54.0',
+    version: '112.55.0',
     banco: dbSize.rows[0],
     tabelas: tables.rows,
     sessoes_ativas: sessions.rows[0]?.ativas || 0,
@@ -1356,11 +1357,10 @@ app.get('/api/system-health', async (_req, res) => {
   }));
 });
 
-app.post('/api/clients/:clientId/calendar/generate', rateLimit({ windowMs: 60_000, max: 12, keyPrefix: 'calendar-generate' }), async (req, res) => {
-  const clientId = String(req.params.clientId || '').trim();
-  const year = Number(req.body?.year);
-  const month = Number(req.body?.month);
-
+async function queueCalendarMonth({ clientId, year, month, requestedBy = 'sistema_leme' }) {
+  clientId = String(clientId || '').trim();
+  year = Number(year);
+  month = Number(month);
   if (!Number.isInteger(year) || year < 2024 || year > 2100) fail('Informe um ano válido.');
   if (!Number.isInteger(month) || month < 1 || month > 12) fail('Informe um mês válido.');
 
@@ -1395,7 +1395,7 @@ app.post('/api/clients/:clientId/calendar/generate', rateLimit({ windowMs: 60_00
         weekly_posts_count: Math.min(5, Math.max(1, Number(client.weekly_posts_count) || 3)),
         is_leme: clientId === 'leme-interno',
         request_id: requestId,
-        requested_by: String(req.auth?.usuario || req.auth?.colaborador_id || 'sistema_leme')
+        requested_by: String(requestedBy || 'sistema_leme')
       })
     }, 12_000);
   } catch {
@@ -1407,7 +1407,7 @@ app.post('/api/clients/:clientId/calendar/generate', rateLimit({ windowMs: 60_00
     fail(String(result?.error || result?.message || `O n8n respondeu ${response.status}.`), 502);
   }
 
-  res.status(202).json(ok({
+  return {
     queued: true,
     request_id: requestId,
     client_id: clientId,
@@ -1416,7 +1416,17 @@ app.post('/api/clients/:clientId/calendar/generate', rateLimit({ windowMs: 60_00
     month,
     month_key: monthKey,
     existing_publications: Number(existing.rows[0]?.total || 0)
-  }));
+  };
+}
+
+app.post('/api/clients/:clientId/calendar/generate', rateLimit({ windowMs: 60_000, max: 12, keyPrefix: 'calendar-generate' }), async (req, res) => {
+  const result = await queueCalendarMonth({
+    clientId: req.params.clientId,
+    year: req.body?.year,
+    month: req.body?.month,
+    requestedBy: req.auth?.usuario || req.auth?.colaborador_id || 'sistema_leme'
+  });
+  res.status(202).json(ok(result));
 });
 
 app.get('/api/clients/:clientId/integrations/site', async (req, res) => {
@@ -5130,6 +5140,15 @@ app.post('/api/automations/integrated-reports/report-status',async(req,res)=>{
   res.json(ok({delivery:integratedDeliveryPublic(delivery)}));
 });
 
+registerCalendarMcp(app, {
+  query,
+  upsertPublicacao,
+  upsertCliente,
+  upsertLemeProfile,
+  broadcastRealtime,
+  queueCalendarMonth
+});
+
 
 app.use((req, res, next) => {
   if (/\.(?:html|js|css)$/i.test(req.path) || req.path === '/') {
@@ -5272,4 +5291,4 @@ await repairCrudWrapperRows();
 await repairPlaintextPasswords();
 await repairPlaintextClientSecrets();
 await seedIfEmpty();
-app.listen(PORT, () => console.log(`Sistema LEME v112.50.0 rodando na porta ${PORT} com comentários Meta, cofre de acessos e Local Radar rápido`));
+app.listen(PORT, () => console.log(`Sistema LEME v112.55.0 rodando na porta ${PORT} com MCP restrito de calendários`));
