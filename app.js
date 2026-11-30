@@ -6757,8 +6757,11 @@ function safeExternalUrl(value) {
 async function copyCalendarPromptAndOpen(clientId) {
   const client=getClients().find(item=>String(item.id||item.registro_id)===String(clientId));
   if(!client) return toast('Cliente não encontrado.');
-  const now=getSaoPauloNow();
-  const target=new Date(now.getFullYear(),now.getMonth()+1,1,12,0,0);
+  // O prompt deve sempre acompanhar o mês que está visível no calendário.
+  // Usar a data atual aqui fazia novembro/2026 gerar dezembro/2026 mesmo
+  // quando o usuário já havia navegado para janeiro/2027.
+  const visibleMonth=getClientCalendarMonthReference();
+  const target=new Date(visibleMonth.getFullYear(),visibleMonth.getMonth(),1,12,0,0);
   const month=new Intl.DateTimeFormat('pt-BR',{month:'long',timeZone:'America/Sao_Paulo'}).format(target);
   const monthLabel=month.charAt(0).toUpperCase()+month.slice(1);
   const base=String(client.calendar_prompt||'').trim()||`Atue como estrategista de conteúdo especializado em marketing médico. Crie os títulos e temas do calendário editorial de {{nome_cliente}}, da especialidade {{especialidade}}, para {{mes}} de {{ano}}. Considere datas relevantes, dúvidas reais dos pacientes, autoridade médica, educação em saúde, relacionamento e conversão ética. Entregue uma lista organizada por semana, com título, objetivo e formato sugerido para cada publicação. Evite temas genéricos, promessas de resultado e repetições.`;
@@ -8601,7 +8604,7 @@ function renderClientInfos(client, posts) {
             <label>Slug Ebook <input class="input" id="edit_slug_ebook" value="${escapeAttr(client.slug_ebook||'')}"></label>
             <label class="wide">Prompt personalizado do calendário
               <textarea class="input" id="edit_calendar_prompt" rows="7" placeholder="Use {{nome_cliente}}, {{especialidade}}, {{mes}}, {{ano}} e {{cidade}}.">${escapeHtml(client.calendar_prompt||'')}</textarea>
-              <small>O botão preenche automaticamente o próximo mês, copia o prompt e abre o projeto do ChatGPT.</small>
+              <small>O botão usa o mês exibido no calendário, copia o prompt e abre o projeto do ChatGPT.</small>
             </label>
           </div>
         </div>
