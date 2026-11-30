@@ -1,9 +1,13 @@
 import crypto from 'node:crypto';
 
 const MCP_PROTOCOL_VERSION = '2025-06-18';
-const MCP_SERVER_INFO = { name: 'leme-calendar', version: '1.0.0' };
+const MCP_SERVER_INFO = { name: 'leme-calendar', version: '1.1.0' };
 const MAX_RANGE_DAYS = 120;
 const MAX_BATCH = 100;
+const PUBLIC_ORIGIN = String(process.env.PUBLIC_BASE_URL || 'https://sistema.lememarketingmedico.com.br').replace(/\/$/, '');
+const MCP_RESOURCE_URL = `${PUBLIC_ORIGIN}/mcp/calendar`;
+const OAUTH_ISSUER = PUBLIC_ORIGIN;
+const OAUTH_SCOPES = ['calendar:read', 'calendar:write'];
 
 const TOOLS = [
   {
@@ -120,8 +124,40 @@ const TOOLS = [
   }
 ];
 
+const READ_ONLY_TOOLS = new Set(['list_calendar_clients', 'get_calendar']);
+for (const tool of TOOLS) {
+  tool.securitySchemes = [{
+    type: 'oauth2',
+    scopes: READ_ONLY_TOOLS.has(tool.name) ? ['calendar:read'] : ['calendar:read', 'calendar:write']
+  }];
+}
+
 function keyHash(value) {
   return crypto.createHash('sha256').update(String(value || '')).digest('hex');
+}
+
+function pkceChallenge(value) {
+  return crypto.createHash('sha256').update(String(value || '')).digest('base64url');
+}
+
+function scopesFrom(value) {
+  const scopes = [...new Set(String(value || '').split(/\s+/).map(item => item.trim()).filter(Boolean))];
+  if (!scopes.length || scopes.some(scope => !OAUTH_SCOPES.includes(scope))) throw new Error('Escopo OAuth inválido.');
+  return scopes;
+}
+
+function safeChatGptRedirect(value) {
+  try {
+    const url = new URL(String(value || ''));
+    return url.protocol === 'https:' && ['chatgpt.com', 'www.chatgpt.com'].includes(url.hostname) &&
+      (url.pathname === '/connector_platform_oauth_redirect' || url.pathname.startsWith('/connector/oauth/'));
+  } catch {
+    return false;
+  }
+}
+
+function oauthChallenge() {
+  return `Bearer resource_metadata="${PUBLIC_ORIGIN}/.well-known/oauth-protected-resource", scope="${OAUTH_SCOPES.join(' ')}"`;
 }
 
 function jsonRpc(id, result) {
@@ -206,6 +242,48 @@ export function registerCalendarMcp(app, deps) {
       summary jsonb NOT NULL DEFAULT '{}'::jsonb,
       created_at timestamptz NOT NULL DEFAULT now()
     )`);
+    await query(`CREATE TABLE IF NOT EXISTS calendar_mcp_oauth_clients (
+      client_id text PRIMARY KEY,
+      client_name text NOT NULL DEFAULT 'ChatGPT',
+      redirect_uris jsonb NOT NULL DEFAULT '[]'::jsonb,
+      created_at timestamptz NOT NULL DEFAULT now()
+    )`);
+    await query(`CREATE TABLE IF NOT EXISTS calendar_mcp_oauth_codes (
+      code_hash text PRIMARY KEY,
+      client_id text NOT NULL,
+      redirect_uri text NOT NULL,
+      code_challenge text NOT NULL,
+      resource text NOT NULL,
+      scopes text[] NOT NULL,
+      colaborador_id text NOT NULL,
+      usuario text NOT NULL DEFAULT '',
+      created_at timestamptz NOT NULL DEFAULT now(),
+      expires_at timestamptz NOT NULL,
+      used_at timestamptz
+    )`);
+    await query(`CREATE TABLE IF NOT EXISTS calendar_mcp_oauth_access_tokens (
+      id text UNIQUE NOT NULL,
+      token_hash text PRIMARY KEY,
+      client_id text NOT NULL,
+      resource text NOT NULL,
+      scopes text[] NOT NULL,
+      colaborador_id text NOT NULL,
+      usuario text NOT NULL DEFAULT '',
+      created_at timestamptz NOT NULL DEFAULT now(),
+      expires_at timestamptz NOT NULL,
+      revoked_at timestamptz
+    )`);
+    await query(`CREATE TABLE IF NOT EXISTS calendar_mcp_oauth_refresh_tokens (
+      token_hash text PRIMARY KEY,
+      client_id text NOT NULL,
+      resource text NOT NULL,
+      scopes text[] NOT NULL,
+      colaborador_id text NOT NULL,
+      usuario text NOT NULL DEFAULT '',
+      created_at timestamptz NOT NULL DEFAULT now(),
+      expires_at timestamptz NOT NULL,
+      revoked_at timestamptz
+    )`);
   }
 
   async function authenticate(req) {
@@ -215,6 +293,13 @@ export function registerCalendarMcp(app, deps) {
       ? auth.slice(7).trim()
       : String(req.headers['x-api-key'] || req.headers['x-leme-calendar-key'] || '').trim();
     if (!token) return null;
+    const oauth = await query(`SELECT id,client_id,scopes,colaborador_id,usuario
+      FROM calendar_mcp_oauth_access_tokens
+      WHERE token_hash=$1 AND resource=$2 AND revoked_at IS NULL AND expires_at>now() LIMIT 1`, [keyHash(token), MCP_RESOURCE_URL]);
+    if (oauth.rows[0]) {
+      const row = oauth.rows[0];
+      return { id: `oauth:${row.id}`, label: 'ChatGPT Web', type: 'oauth', scopes: row.scopes || [], colaborador_id: row.colaborador_id, usuario: row.usuario };
+    }
     const found = await query('SELECT id, label FROM calendar_mcp_keys WHERE key_hash=$1 AND revoked_at IS NULL LIMIT 1', [keyHash(token)]);
     const key = found.rows[0] || null;
     if (key) await query('UPDATE calendar_mcp_keys SET last_used_at=now() WHERE id=$1', [key.id]);
@@ -237,6 +322,10 @@ export function registerCalendarMcp(app, deps) {
   }
 
   async function callTool(name, args = {}, key) {
+    if (key?.type === 'oauth') {
+      const required = READ_ONLY_TOOLS.has(name) ? 'calendar:read' : 'calendar:write';
+      if (!Array.isArray(key.scopes) || !key.scopes.includes(required)) throw new Error(`A conexão não possui o escopo ${required}.`);
+    }
     if (name === 'list_calendar_clients') {
       const includeInactive = args.include_inactive === true;
       const rows = await query(`SELECT registro_id,nome_cliente,status,
@@ -378,6 +467,157 @@ export function registerCalendarMcp(app, deps) {
     throw new Error(`Ferramenta desconhecida: ${name}`);
   }
 
+  app.get('/.well-known/oauth-protected-resource', (_req, res) => {
+    res.json({
+      resource: MCP_RESOURCE_URL,
+      authorization_servers: [OAUTH_ISSUER],
+      scopes_supported: OAUTH_SCOPES,
+      resource_documentation: `${PUBLIC_ORIGIN}/#config`
+    });
+  });
+
+  app.get('/.well-known/oauth-authorization-server', (_req, res) => {
+    res.json({
+      issuer: OAUTH_ISSUER,
+      authorization_endpoint: `${PUBLIC_ORIGIN}/oauth/authorize`,
+      token_endpoint: `${PUBLIC_ORIGIN}/oauth/token`,
+      registration_endpoint: `${PUBLIC_ORIGIN}/oauth/register`,
+      response_types_supported: ['code'],
+      grant_types_supported: ['authorization_code', 'refresh_token'],
+      token_endpoint_auth_methods_supported: ['none'],
+      code_challenge_methods_supported: ['S256'],
+      scopes_supported: OAUTH_SCOPES
+    });
+  });
+
+  app.post('/oauth/register', async (req, res) => {
+    await ensureTables();
+    const redirectUris = Array.isArray(req.body?.redirect_uris) ? [...new Set(req.body.redirect_uris.map(String))] : [];
+    if (!redirectUris.length || redirectUris.some(uri => !safeChatGptRedirect(uri))) {
+      return res.status(400).json({ error: 'invalid_redirect_uri', error_description: 'Somente callbacks oficiais do ChatGPT são aceitos.' });
+    }
+    if (req.body?.token_endpoint_auth_method && req.body.token_endpoint_auth_method !== 'none') {
+      return res.status(400).json({ error: 'invalid_client_metadata', error_description: 'Este servidor usa cliente público com PKCE.' });
+    }
+    const clientId = `leme_chatgpt_${crypto.randomBytes(24).toString('base64url')}`;
+    const clientName = String(req.body?.client_name || 'ChatGPT').slice(0, 120);
+    await query('INSERT INTO calendar_mcp_oauth_clients(client_id,client_name,redirect_uris) VALUES($1,$2,$3)', [clientId, clientName, redirectUris]);
+    res.status(201).json({
+      client_id: clientId,
+      client_id_issued_at: Math.floor(Date.now() / 1000),
+      client_name: clientName,
+      redirect_uris: redirectUris,
+      grant_types: ['authorization_code', 'refresh_token'],
+      response_types: ['code'],
+      token_endpoint_auth_method: 'none'
+    });
+  });
+
+  async function validateAuthorization(input = {}) {
+    const clientId = String(input.client_id || '');
+    const redirectUri = String(input.redirect_uri || '');
+    const resource = String(input.resource || '');
+    const challenge = String(input.code_challenge || '');
+    if (input.response_type !== 'code') throw new Error('response_type inválido.');
+    if (input.code_challenge_method !== 'S256' || !challenge) throw new Error('PKCE S256 é obrigatório.');
+    if (resource !== MCP_RESOURCE_URL) throw new Error('Recurso OAuth inválido.');
+    const client = await query('SELECT redirect_uris FROM calendar_mcp_oauth_clients WHERE client_id=$1 LIMIT 1', [clientId]);
+    if (!client.rows[0] || !(client.rows[0].redirect_uris || []).includes(redirectUri) || !safeChatGptRedirect(redirectUri)) {
+      throw new Error('Cliente ou callback OAuth inválido.');
+    }
+    const scopes = scopesFrom(input.scope);
+    return { clientId, redirectUri, resource, challenge, scopes, state: String(input.state || '') };
+  }
+
+  app.get('/oauth/authorize', async (req, res) => {
+    await ensureTables();
+    let request;
+    try {
+      request = await validateAuthorization(req.query || {});
+    } catch (error) {
+      return res.status(400).type('html').send(`<h1>Não foi possível conectar</h1><p>${String(error.message || error).replace(/[<>&]/g, '')}</p>`);
+    }
+    const payload = JSON.stringify({
+      response_type: 'code', client_id: request.clientId, redirect_uri: request.redirectUri,
+      resource: request.resource, code_challenge: request.challenge, code_challenge_method: 'S256',
+      scope: request.scopes.join(' '), state: request.state
+    }).replace(/</g, '\\u003c');
+    res.set('X-Frame-Options', 'DENY');
+    res.set('Cache-Control', 'no-store');
+    res.type('html').send(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Conectar LEME Calendários</title><style>
+      :root{color-scheme:dark}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b1622;color:#fff;font-family:Inter,system-ui,sans-serif}.card{width:min(560px,calc(100% - 40px));background:#132334;border:1px solid #29445f;border-radius:20px;padding:32px;box-shadow:0 24px 80px #0008}.brand{color:#79bff0;font-weight:800;letter-spacing:.08em;text-transform:uppercase;font-size:12px}h1{margin:10px 0 8px;font-size:28px}.muted{color:#b9cee0;line-height:1.55}.permissions{margin:24px 0;padding:18px;background:#0d1b29;border-radius:14px}.permissions strong{display:block;margin-bottom:10px}.permissions li{margin:8px 0;color:#d9e8f4}.notice{font-size:13px;color:#9fb7ca}.actions{display:flex;gap:12px;margin-top:24px}.btn{border:0;border-radius:12px;padding:13px 18px;font-weight:800;cursor:pointer}.primary{background:#2698d4;color:#fff}.secondary{background:#24394d;color:#fff}.btn:disabled{opacity:.45;cursor:not-allowed}.error{color:#ff9b9b;margin-top:14px;min-height:20px}a{color:#79bff0}</style></head><body><main class="card"><div class="brand">LEME Marketing Médico</div><h1>Conectar calendários ao ChatGPT</h1><p class="muted">O ChatGPT solicita acesso somente à área editorial dos calendários.</p><div class="permissions"><strong>Permissões solicitadas</strong><ul><li>Consultar calendários e publicações</li><li>Criar e editar títulos, datas, formatos e conteúdos</li><li>Gerar calendários mensais pela automação oficial</li></ul></div><p class="notice">Senhas, contatos, financeiro, CRM e credenciais dos clientes permanecem inacessíveis.</p><div class="actions"><button id="approve" class="btn primary">Autorizar acesso</button><button class="btn secondary" onclick="window.close()">Cancelar</button></div><div id="status" class="error"></div></main><script>
+      const oauth=${payload};const button=document.getElementById('approve');const status=document.getElementById('status');let session=null;try{session=JSON.parse(localStorage.getItem('lemeflow_session_v1')||'null')}catch{}if(!session?.token){button.disabled=true;status.innerHTML='Entre primeiro no <a href="/" target="_blank">Sistema LEME</a> em outra aba e depois recarregue esta página.'}button.onclick=async()=>{button.disabled=true;status.textContent='Autorizando…';try{const response=await fetch('/oauth/authorize/approve',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+session.token},body:JSON.stringify(oauth)});const data=await response.json();if(!response.ok)throw new Error(data.error_description||data.error||'Falha ao autorizar.');location.href=data.redirect}catch(error){status.textContent=error.message;button.disabled=false}};
+    </script></body></html>`);
+  });
+
+  app.post('/oauth/authorize/approve', async (req, res) => {
+    await ensureTables();
+    let request;
+    try {
+      request = await validateAuthorization(req.body || {});
+    } catch (error) {
+      return res.status(400).json({ error: 'invalid_request', error_description: error.message || String(error) });
+    }
+    const auth = String(req.headers.authorization || '');
+    const sessionToken = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
+    const session = await query(`SELECT colaborador_id,usuario FROM user_sessions
+      WHERE token_hash=$1 AND revoked_at IS NULL AND expires_at>now() LIMIT 1`, [keyHash(sessionToken)]);
+    if (!session.rows[0]) return res.status(401).json({ error: 'login_required', error_description: 'Entre novamente no Sistema LEME.' });
+    const code = crypto.randomBytes(32).toString('base64url');
+    await query(`INSERT INTO calendar_mcp_oauth_codes
+      (code_hash,client_id,redirect_uri,code_challenge,resource,scopes,colaborador_id,usuario,expires_at)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,now()+interval '5 minutes')`, [
+      keyHash(code), request.clientId, request.redirectUri, request.challenge, request.resource, request.scopes,
+      session.rows[0].colaborador_id, session.rows[0].usuario || ''
+    ]);
+    const redirect = new URL(request.redirectUri);
+    redirect.searchParams.set('code', code);
+    if (request.state) redirect.searchParams.set('state', request.state);
+    res.json({ redirect: redirect.toString() });
+  });
+
+  async function issueOauthTokens(record) {
+    const accessToken = `leme_oauth_${crypto.randomBytes(32).toString('base64url')}`;
+    const refreshToken = `leme_refresh_${crypto.randomBytes(40).toString('base64url')}`;
+    const accessId = crypto.randomUUID();
+    await query(`INSERT INTO calendar_mcp_oauth_access_tokens
+      (id,token_hash,client_id,resource,scopes,colaborador_id,usuario,expires_at)
+      VALUES($1,$2,$3,$4,$5,$6,$7,now()+interval '1 hour')`, [accessId, keyHash(accessToken), record.client_id, record.resource, record.scopes, record.colaborador_id, record.usuario || '']);
+    await query(`INSERT INTO calendar_mcp_oauth_refresh_tokens
+      (token_hash,client_id,resource,scopes,colaborador_id,usuario,expires_at)
+      VALUES($1,$2,$3,$4,$5,$6,now()+interval '30 days')`, [keyHash(refreshToken), record.client_id, record.resource, record.scopes, record.colaborador_id, record.usuario || '']);
+    return { access_token: accessToken, token_type: 'Bearer', expires_in: 3600, refresh_token: refreshToken, scope: (record.scopes || []).join(' ') };
+  }
+
+  app.post('/oauth/token', async (req, res) => {
+    await ensureTables();
+    res.set('Cache-Control', 'no-store');
+    const grantType = String(req.body?.grant_type || '');
+    const clientId = String(req.body?.client_id || '');
+    const resource = String(req.body?.resource || '');
+    if (resource !== MCP_RESOURCE_URL) return res.status(400).json({ error: 'invalid_target', error_description: 'Recurso OAuth inválido.' });
+    if (grantType === 'authorization_code') {
+      const code = await query(`SELECT * FROM calendar_mcp_oauth_codes
+        WHERE code_hash=$1 AND client_id=$2 AND redirect_uri=$3 AND resource=$4
+          AND used_at IS NULL AND expires_at>now() LIMIT 1`, [keyHash(req.body?.code), clientId, String(req.body?.redirect_uri || ''), resource]);
+      const record = code.rows[0];
+      if (!record || pkceChallenge(req.body?.code_verifier) !== record.code_challenge) {
+        return res.status(400).json({ error: 'invalid_grant', error_description: 'Código inválido, expirado ou PKCE incorreto.' });
+      }
+      await query('UPDATE calendar_mcp_oauth_codes SET used_at=now() WHERE code_hash=$1', [record.code_hash]);
+      return res.json(await issueOauthTokens(record));
+    }
+    if (grantType === 'refresh_token') {
+      const refreshed = await query(`SELECT * FROM calendar_mcp_oauth_refresh_tokens
+        WHERE token_hash=$1 AND client_id=$2 AND resource=$3 AND revoked_at IS NULL AND expires_at>now() LIMIT 1`, [keyHash(req.body?.refresh_token), clientId, resource]);
+      const record = refreshed.rows[0];
+      if (!record) return res.status(400).json({ error: 'invalid_grant', error_description: 'Refresh token inválido ou expirado.' });
+      await query('UPDATE calendar_mcp_oauth_refresh_tokens SET revoked_at=now() WHERE token_hash=$1', [record.token_hash]);
+      return res.json(await issueOauthTokens(record));
+    }
+    return res.status(400).json({ error: 'unsupported_grant_type' });
+  });
+
   app.get('/api/calendar-mcp/status', async (_req, res) => {
     await ensureTables();
     const result = await query('SELECT id,label,created_by,created_at,last_used_at FROM calendar_mcp_keys WHERE revoked_at IS NULL ORDER BY created_at DESC');
@@ -406,8 +646,12 @@ export function registerCalendarMcp(app, deps) {
     if (req.method !== 'POST') return res.status(405).set('Allow', 'POST, OPTIONS').json(rpcError(null, -32000, 'Use POST para este endpoint MCP.'));
     const key = await authenticate(req);
     if (!key) {
-      res.set('WWW-Authenticate', 'Bearer realm="LEME Calendar MCP"');
-      return res.status(401).json(rpcError(req.body?.id, -32001, 'Chave do MCP Calendários ausente ou inválida.'));
+      const challenge = oauthChallenge();
+      res.set('WWW-Authenticate', challenge);
+      return res.status(401).json({
+        ...rpcError(req.body?.id, -32001, 'Conecte sua conta do Sistema LEME para usar os calendários.'),
+        _meta: { 'mcp/www_authenticate': [challenge] }
+      });
     }
 
     const message = req.body || {};
