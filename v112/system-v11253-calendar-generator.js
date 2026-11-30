@@ -15,6 +15,9 @@
   }
 
   function currentClientName(clientId) {
+    if (String(clientId) === 'leme-interno' && typeof window.getLemeCalendarClient === 'function') {
+      return window.getLemeCalendarClient()?.nome_cliente || 'LEME';
+    }
     const clients = typeof window.getClients === 'function' ? window.getClients() : [];
     const client = clients.find(item => String(item.registro_id || item.id || '') === String(clientId));
     return client?.nome_cliente || 'este cliente';
@@ -87,7 +90,7 @@
     const month = ref.getMonth() + 1;
     const clientId = String(client.registro_id || client.id || '');
     const isLemeInternal = Boolean(client.is_leme) || clientId === 'leme-interno';
-    if (!clientId || isLemeInternal) return html;
+    if (!clientId || (isLemeInternal && client.calendar_enabled !== true)) return html;
 
     const key = requestKey(clientId, year, month);
     const pending = pendingMonths.has(key);
