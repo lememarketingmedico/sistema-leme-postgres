@@ -501,7 +501,7 @@ export function registerCalendarMcp(app, deps) {
     }
     const clientId = `leme_chatgpt_${crypto.randomBytes(24).toString('base64url')}`;
     const clientName = String(req.body?.client_name || 'ChatGPT').slice(0, 120);
-    await query('INSERT INTO calendar_mcp_oauth_clients(client_id,client_name,redirect_uris) VALUES($1,$2,$3)', [clientId, clientName, redirectUris]);
+    await query('INSERT INTO calendar_mcp_oauth_clients(client_id,client_name,redirect_uris) VALUES($1,$2,$3::jsonb)', [clientId, clientName, JSON.stringify(redirectUris)]);
     res.status(201).json({
       client_id: clientId,
       client_id_issued_at: Math.floor(Date.now() / 1000),
