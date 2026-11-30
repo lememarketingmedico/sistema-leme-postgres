@@ -367,6 +367,25 @@ async function getClientRow(clientId) {
   };
 }
 
+async function getCalendarTargetRow(clientId) {
+  const id = String(clientId || '').trim();
+  if (id !== 'leme-interno') return getClientRow(id);
+
+  const found = await query('SELECT registro_id, nome, data FROM leme_profile WHERE registro_id = $1 LIMIT 1', ['leme']);
+  const profile = found.rows[0]?.data || {};
+  if (!found.rows[0]) fail('Informações da LEME não encontradas.', 404);
+  if (profile.calendar_enabled !== true) fail('O calendário da LEME está desativado.', 409);
+
+  return {
+    ...profile,
+    id: 'leme-interno',
+    registro_id: 'leme-interno',
+    nome_cliente: profile.nome || found.rows[0].nome || 'LEME',
+    weekly_posts_count: Math.min(5, Math.max(1, Number(profile.weekly_posts_count) || 3)),
+    is_leme: true
+  };
+}
+
 async function getClientIntegration(clientId, required = false) {
   const found = await query('SELECT * FROM client_integrations WHERE client_id = $1 LIMIT 1', [String(clientId || '')]);
   if (!found.rows[0] && required) fail('LEME Analytics ainda não está conectado para este cliente.', 409);
@@ -1329,7 +1348,7 @@ app.get('/api/system-health', async (_req, res) => {
   `);
   const sessions = await query(`SELECT COUNT(*)::int AS ativas FROM user_sessions WHERE revoked_at IS NULL AND expires_at > now()`);
   res.json(ok({
-    version: '112.53.0',
+    version: '112.54.0',
     banco: dbSize.rows[0],
     tabelas: tables.rows,
     sessoes_ativas: sessions.rows[0]?.ativas || 0,
@@ -1345,7 +1364,7 @@ app.post('/api/clients/:clientId/calendar/generate', rateLimit({ windowMs: 60_00
   if (!Number.isInteger(year) || year < 2024 || year > 2100) fail('Informe um ano válido.');
   if (!Number.isInteger(month) || month < 1 || month > 12) fail('Informe um mês válido.');
 
-  const client = await getClientRow(clientId);
+  const client = await getCalendarTargetRow(clientId);
   const secret = String(process.env.N8N_LEME_SECRET || '').trim();
   if (!secret) fail('Configure N8N_LEME_SECRET no backend.', 503);
 
@@ -1373,6 +1392,8 @@ app.post('/api/clients/:clientId/calendar/generate', rateLimit({ windowMs: 60_00
         year,
         month,
         month_key: monthKey,
+        weekly_posts_count: Math.min(5, Math.max(1, Number(client.weekly_posts_count) || 3)),
+        is_leme: clientId === 'leme-interno',
         request_id: requestId,
         requested_by: String(req.auth?.usuario || req.auth?.colaborador_id || 'sistema_leme')
       })
