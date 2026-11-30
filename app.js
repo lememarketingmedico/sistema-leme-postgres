@@ -803,6 +803,25 @@ function getClients() {
 }
 function setClients(data) { save(STORAGE_KEYS.clients, data); }
 
+function normalizeWeeklyPostsCount(value, fallback = 3) {
+  const count = Number(value);
+  return Number.isInteger(count) && count >= 1 && count <= 5 ? count : fallback;
+}
+
+function weeklyPostsOptions(value) {
+  const selected = normalizeWeeklyPostsCount(value);
+  const labels = {
+    1: '1 por semana — quarta-feira',
+    2: '2 por semana — terça e quinta',
+    3: '3 por semana — segunda, quarta e sexta',
+    4: '4 por semana — segunda, terça, quinta e sexta',
+    5: '5 por semana — segunda a sexta'
+  };
+  return Object.entries(labels)
+    .map(([count, label]) => `<option value="${count}" ${Number(count) === selected ? 'selected' : ''}>${label}</option>`)
+    .join('');
+}
+
 function getLemeProfile() {
   const stored = load(STORAGE_KEYS.lemeProfile, null);
   return {
@@ -842,6 +861,8 @@ function getLemeCalendarClient() {
     banco_google: driveFolder,
     responsavel_id: '',
     status: 'Ativo',
+    calendar_enabled: profile.calendar_enabled === true,
+    weekly_posts_count: normalizeWeeklyPostsCount(profile.weekly_posts_count),
     is_leme: true
   };
 }
@@ -5081,6 +5102,16 @@ function renderLemeInformation(profile, posts) {
             <label>E-mail de contato <input class="input" id="leme_email_contato" value="${escapeAttr(profile.email_contato || '')}"></label>
             <label>Site <input class="input" id="leme_site" value="${escapeAttr(profile.site || '')}" placeholder="https://..."></label>
             <label class="full">Endereço <input class="input" id="leme_endereco" value="${escapeAttr(profile.endereco || '')}"></label>
+            <label>Publicações por semana
+              <select class="select" id="leme_weekly_posts_count">${weeklyPostsOptions(profile.weekly_posts_count)}</select>
+              <small>Usado quando o calendário interno estiver ativo.</small>
+            </label>
+            <label>Automação do calendário
+              <span style="display:flex;align-items:center;gap:10px;min-height:42px;">
+                <input type="checkbox" id="leme_calendar_enabled" ${profile.calendar_enabled === true ? 'checked' : ''}>
+                <span>Criar publicações automaticamente</span>
+              </span>
+            </label>
           </div>
         </div>
 
@@ -5173,6 +5204,8 @@ function collectLemeInformation() {
     email_contato: val('leme_email_contato'),
     site: val('leme_site'),
     endereco: val('leme_endereco'),
+    calendar_enabled: document.getElementById('leme_calendar_enabled')?.checked === true,
+    weekly_posts_count: normalizeWeeklyPostsCount(val('leme_weekly_posts_count')),
     instagram: val('leme_instagram'),
     instagram_login: val('leme_instagram_login'),
     instagram_senha: val('leme_instagram_senha'),
@@ -8534,6 +8567,10 @@ function renderClientInfos(client, posts) {
             </label>
             <label>Início do Trabalho <input class="input" type="date" id="edit_inicio_trabalho" value="${escapeAttr(client.inicio_trabalho||'')}"></label>
             <label>Aniversário do doutor <input class="input" type="date" id="edit_aniversario_doutor" value="${escapeAttr(client.aniversario_doutor||client.aniversario||'')}"></label>
+            <label>Publicações por semana
+              <select class="select" id="edit_weekly_posts_count">${weeklyPostsOptions(client.weekly_posts_count)}</select>
+              <small>Define os dias criados automaticamente no calendário e no Drive.</small>
+            </label>
           </div>
         </div>
 
@@ -8703,6 +8740,7 @@ async function saveClientEdit(id) {
     chatgpt_project_url: val('edit_chatgpt_project_url'),
     projeto_chatgpt: val('edit_chatgpt_project_url'),
     calendar_prompt: val('edit_calendar_prompt'),
+    weekly_posts_count: normalizeWeeklyPostsCount(val('edit_weekly_posts_count')),
     status: val('edit_status'),
     updated_at: now
   };
@@ -8821,6 +8859,42 @@ function getClientCalendarMonthReference() {
   return ref;
 }
 
+async function toggleLemeCalendarEnabled() {
+  const previous = { ...getLemeProfile() };
+  const enabled = previous.calendar_enabled === true;
+  const now = new Date().toISOString();
+  const profile = {
+    ...previous,
+    calendar_enabled: !enabled,
+    weekly_posts_count: normalizeWeeklyPostsCount(previous.weekly_posts_count),
+    id: 'leme',
+    registro_id: 'leme',
+    status: 'Ativo',
+    created_at: previous.created_at || now,
+    updated_at: now
+  };
+
+  setLemeProfile(profile);
+  render({ skipAutoSync: true });
+  toast(profile.calendar_enabled ? 'Ativando calendário da LEME...' : 'Desativando calendário da LEME...');
+
+  const result = await maybeWebhook('saveLemeProfile', {
+    action: 'save_leme_profile',
+    source: 'sistema_leme',
+    triggered_at: now,
+    leme: profile
+  });
+
+  if (!result?.ok) {
+    setLemeProfile(previous);
+    render({ skipAutoSync: true });
+    return toast(result?.error || 'Não foi possível alterar o calendário da LEME.');
+  }
+
+  await syncFromN8n({ silent: true, render: true });
+  toast(profile.calendar_enabled ? 'Calendário da LEME ativado.' : 'Calendário da LEME desativado.');
+}
+
 function renderClientCalendar(client, posts) {
   const ref = getClientCalendarMonthReference();
 
@@ -8844,10 +8918,13 @@ function renderClientCalendar(client, posts) {
         </div>
 
         <div class="calendar-month-actions">
+          ${isLemeCalendar ? `<button class="btn ${client.calendar_enabled === true ? '' : 'secondary'}" onclick="toggleLemeCalendarEnabled()">${client.calendar_enabled === true ? 'Calendário ativo' : 'Calendário desativado'}</button>` : ''}
           <button class="btn secondary" onclick="changeMonth(-1)">Anterior</button>
           <button class="btn secondary" onclick="changeMonth(1)">Próximo</button>
         </div>
       </div>
+
+      ${isLemeCalendar && client.calendar_enabled !== true ? '<div class="calendar-automation-notice"><strong>Calendário automático desativado.</strong> As publicações existentes continuam visíveis, mas o n8n não criará novos meses para a LEME.</div>' : ''}
 
       <div class="calendar-board">
         <div class="month-side" style="padding-left:18px;">${monthName}</div>
@@ -12285,6 +12362,10 @@ function renderClientModal() {
             <label>Responsável <select class="select" id="c_responsavel_id">${collaboratorOptions()}</select></label>
             <label>Início do Trabalho <input class="input" type="date" id="c_inicio_trabalho"></label>
             <label>Aniversário do doutor <input class="input" type="date" id="c_aniversario_doutor"></label>
+            <label>Publicações por semana
+              <select class="select" id="c_weekly_posts_count">${weeklyPostsOptions(3)}</select>
+              <small>O padrão é segunda, quarta e sexta.</small>
+            </label>
           </div>
         </div>
 
@@ -12427,6 +12508,7 @@ async function createClient() {
     link_relatorio: val('c_link_relatorio'),
     chatgpt_project_url: val('c_chatgpt_project_url'),
     projeto_chatgpt: val('c_chatgpt_project_url'),
+    weekly_posts_count: normalizeWeeklyPostsCount(val('c_weekly_posts_count')),
     status: val('c_status'),
     created_at: now,
     updated_at: now
