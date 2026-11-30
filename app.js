@@ -12004,7 +12004,7 @@ function renderConfigPage() {
       <div class="client-form-section full" style="margin-bottom:22px;">
         <div class="client-section-title">
           <span>MCP de Calendários</span>
-          <small>Acesso restrito para o ChatGPT ler e alterar apenas calendários e conteúdos editoriais.</small>
+          <small>Acesso restrito para o ChatGPT no navegador ler e alterar apenas calendários e conteúdos editoriais.</small>
         </div>
         <div class="client-section-grid">
           <label>Endpoint MCP
@@ -12013,16 +12013,10 @@ function renderConfigPage() {
               <button class="btn secondary" type="button" onclick="copyCalendarMcpValue('calendar_mcp_endpoint','Endpoint')">Copiar</button>
             </div>
           </label>
-          <label>Chave de API — exibida apenas ao gerar
-            <div style="display:flex;gap:8px;">
-              <input class="input" id="calendar_mcp_key" type="password" readonly placeholder="Clique em Gerar nova chave">
-              <button class="btn secondary" type="button" onclick="copyCalendarMcpValue('calendar_mcp_key','Chave')">Copiar</button>
-            </div>
-          </label>
+          <div><strong>Conexão pelo navegador</strong><p style="margin:8px 0 0;">Use o botão Conectar do plugin. O sistema abrirá uma tela de autorização usando seu login atual, sem pedir uma chave manual.</p></div>
         </div>
         <div class="actions" style="justify-content:flex-start;">
-          <button class="btn" type="button" onclick="createCalendarMcpKey()">Gerar nova chave</button>
-          <button class="btn danger" type="button" onclick="revokeCalendarMcpKeys()">Revogar acesso</button>
+          <button class="btn" type="button" onclick="window.open('https://chatgpt.com/plugins/plugins_6b0d7ec9a71c8191b3dd4f8774bb8f4a','_blank','noopener')">Abrir LEME Calendários no ChatGPT</button>
         </div>
         <small>Essa integração não acessa senhas, contatos, credenciais, financeiro, CRM nem demais informações cadastrais dos clientes.</small>
       </div>
