@@ -1,7 +1,14 @@
 import crypto from 'node:crypto';
+import {
+  STUDIO_MCP_TOOLS,
+  STUDIO_READ_ONLY_TOOLS,
+  callStudioMcpTool,
+  ensureLemeStudioTables,
+  queryStudioPublications
+} from './leme-studio.js';
 
 const MCP_PROTOCOL_VERSION = '2025-06-18';
-const MCP_SERVER_INFO = { name: 'leme-calendar', version: '1.1.0' };
+const MCP_SERVER_INFO = { name: 'leme-calendar', version: '1.2.0' };
 const MAX_RANGE_DAYS = 120;
 const MAX_BATCH = 100;
 const PUBLIC_ORIGIN = String(process.env.PUBLIC_BASE_URL || 'https://sistema.lememarketingmedico.com.br').replace(/\/$/, '');
@@ -69,7 +76,9 @@ const TOOLS = [
             properties: {
               client_id: { type: 'string' }, date: { type: 'string', description: 'YYYY-MM-DD' }, title: { type: 'string' },
               theme: { type: 'string' }, format: { type: 'string' }, status: { type: 'string' }, caption: { type: 'string' },
-              script: { type: 'string' }, carousel_text: { type: 'string' }, notes: { type: 'string' }
+              script: { type: 'string' }, carousel_text: { type: 'string' }, notes: { type: 'string' },
+              art_responsible_id: { type: 'string', description: 'Responsável específico pela arte; vazio usa o padrão do cliente.' },
+              slide_count: { type: 'integer', minimum: 1, maximum: 30 }
             }, additionalProperties: false
           }
         }
@@ -90,7 +99,9 @@ const TOOLS = [
             properties: {
               id: { type: 'string' }, date: { type: 'string', description: 'YYYY-MM-DD' }, title: { type: 'string' }, theme: { type: 'string' },
               format: { type: 'string' }, status: { type: 'string' }, caption: { type: 'string' }, script: { type: 'string' },
-              carousel_text: { type: 'string' }, notes: { type: 'string' }
+              carousel_text: { type: 'string' }, notes: { type: 'string' },
+              art_responsible_id: { type: 'string', description: 'Responsável específico pela arte; vazio usa o padrão do cliente.' },
+              slide_count: { type: 'integer', minimum: 1, maximum: 30 }
             }, additionalProperties: false
           }
         }
@@ -121,10 +132,11 @@ const TOOLS = [
         calendar_enabled: { type: 'boolean', description: 'Válido somente para client_id leme-interno.' }
       }, additionalProperties: false
     }
-  }
+  },
+  ...STUDIO_MCP_TOOLS
 ];
 
-const READ_ONLY_TOOLS = new Set(['list_calendar_clients', 'get_calendar']);
+const READ_ONLY_TOOLS = new Set(['list_calendar_clients', 'get_calendar', ...STUDIO_READ_ONLY_TOOLS]);
 for (const tool of TOOLS) {
   tool.securitySchemes = [{
     type: 'oauth2',
@@ -196,6 +208,8 @@ function publicationView(record = {}) {
     script: String(record.roteiro || ''),
     carousel_text: String(record.texto_carrossel || ''),
     notes: String(record.observacoes || ''),
+    art_responsible_id: String(record.responsavel_arte_id || record.responsavel_id || ''),
+    slide_count: Math.max(1, Math.min(30, Number(record.quantidade_slides || record.slide_count || 1) || 1)),
     updated_at: record.updated_at || null
   };
 }
@@ -204,7 +218,8 @@ function applyEditorialFields(base, input, creating = false) {
   const result = { ...base };
   const mapping = {
     date: 'data_publicacao', title: 'titulo', theme: 'tema', format: 'formato', status: 'status', caption: 'legenda',
-    script: 'roteiro', carousel_text: 'texto_carrossel', notes: 'observacoes'
+    script: 'roteiro', carousel_text: 'texto_carrossel', notes: 'observacoes',
+    art_responsible_id: 'responsavel_arte_id', slide_count: 'quantidade_slides'
   };
   for (const [source, target] of Object.entries(mapping)) {
     if (Object.prototype.hasOwnProperty.call(input, source)) result[target] = input[source];
@@ -217,6 +232,8 @@ function applyEditorialFields(base, input, creating = false) {
     result.roteiro = result.roteiro || '';
     result.texto_carrossel = result.texto_carrossel || '';
     result.observacoes = result.observacoes || '';
+    result.responsavel_arte_id = result.responsavel_arte_id || '';
+    result.quantidade_slides = Math.max(1, Math.min(30, Number(result.quantidade_slides || 1) || 1));
   }
   return result;
 }
@@ -225,6 +242,7 @@ export function registerCalendarMcp(app, deps) {
   const { query, upsertPublicacao, broadcastRealtime, queueCalendarMonth } = deps;
 
   async function ensureTables() {
+    await ensureLemeStudioTables(query);
     await query(`CREATE TABLE IF NOT EXISTS calendar_mcp_keys (
       id text PRIMARY KEY,
       key_hash text UNIQUE NOT NULL,
@@ -366,8 +384,7 @@ export function registerCalendarMcp(app, deps) {
       const endTime = new Date(`${end}T00:00:00Z`).getTime();
       const days = Math.round((endTime - startTime) / 86400000) + 1;
       if (days < 1 || days > MAX_RANGE_DAYS) throw new Error(`O período deve ter entre 1 e ${MAX_RANGE_DAYS} dias.`);
-      const found = await query('SELECT registro_id,data FROM publicacoes WHERE cliente_id=$1 AND data_publicacao BETWEEN $2::date AND $3::date ORDER BY data_publicacao,registro_id', [clientId, start, end]);
-      const publications = found.rows.map(row => publicationView({ ...(row.data || {}), registro_id: row.registro_id }));
+      const publications = await queryStudioPublications(query, { client_id: clientId, start_date: start, end_date: end, limit: 200 });
       return { client_id: clientId, start_date: start, end_date: end, publications, count: publications.length };
     }
 
@@ -464,6 +481,8 @@ export function registerCalendarMcp(app, deps) {
       return { client_id: clientId, weekly_posts_count: count, calendar_enabled: true };
     }
 
+    const studio = await callStudioMcpTool(query, name, args, key);
+    if (studio.handled) return studio.data;
     throw new Error(`Ferramenta desconhecida: ${name}`);
   }
 
@@ -544,8 +563,8 @@ export function registerCalendarMcp(app, deps) {
     }).replace(/</g, '\\u003c');
     res.set('X-Frame-Options', 'DENY');
     res.set('Cache-Control', 'no-store');
-    res.type('html').send(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Conectar LEME Calendários</title><style>
-      :root{color-scheme:dark}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b1622;color:#fff;font-family:Inter,system-ui,sans-serif}.card{width:min(560px,calc(100% - 40px));background:#132334;border:1px solid #29445f;border-radius:20px;padding:32px;box-shadow:0 24px 80px #0008}.brand{color:#79bff0;font-weight:800;letter-spacing:.08em;text-transform:uppercase;font-size:12px}h1{margin:10px 0 8px;font-size:28px}.muted{color:#b9cee0;line-height:1.55}.permissions{margin:24px 0;padding:18px;background:#0d1b29;border-radius:14px}.permissions strong{display:block;margin-bottom:10px}.permissions li{margin:8px 0;color:#d9e8f4}.notice{font-size:13px;color:#9fb7ca}.actions{display:flex;gap:12px;margin-top:24px}.btn{border:0;border-radius:12px;padding:13px 18px;font-weight:800;cursor:pointer}.primary{background:#2698d4;color:#fff}.secondary{background:#24394d;color:#fff}.btn:disabled{opacity:.45;cursor:not-allowed}.error{color:#ff9b9b;margin-top:14px;min-height:20px}a{color:#79bff0}</style></head><body><main class="card"><div class="brand">LEME Marketing Médico</div><h1>Conectar calendários ao ChatGPT</h1><p class="muted">O ChatGPT solicita acesso somente à área editorial dos calendários.</p><div class="permissions"><strong>Permissões solicitadas</strong><ul><li>Consultar calendários e publicações</li><li>Criar e editar títulos, datas, formatos e conteúdos</li><li>Gerar calendários mensais pela automação oficial</li></ul></div><p class="notice">Senhas, contatos, financeiro, CRM e credenciais dos clientes permanecem inacessíveis.</p><div class="actions"><button id="approve" class="btn primary">Autorizar acesso</button><button class="btn secondary" onclick="window.close()">Cancelar</button></div><div id="status" class="error"></div></main><script>
+    res.type('html').send(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Conectar LEME Calendários e Studio</title><style>
+      :root{color-scheme:dark}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b1622;color:#fff;font-family:Inter,system-ui,sans-serif}.card{width:min(560px,calc(100% - 40px));background:#132334;border:1px solid #29445f;border-radius:20px;padding:32px;box-shadow:0 24px 80px #0008}.brand{color:#79bff0;font-weight:800;letter-spacing:.08em;text-transform:uppercase;font-size:12px}h1{margin:10px 0 8px;font-size:28px}.muted{color:#b9cee0;line-height:1.55}.permissions{margin:24px 0;padding:18px;background:#0d1b29;border-radius:14px}.permissions strong{display:block;margin-bottom:10px}.permissions li{margin:8px 0;color:#d9e8f4}.notice{font-size:13px;color:#9fb7ca}.actions{display:flex;gap:12px;margin-top:24px}.btn{border:0;border-radius:12px;padding:13px 18px;font-weight:800;cursor:pointer}.primary{background:#2698d4;color:#fff}.secondary{background:#24394d;color:#fff}.btn:disabled{opacity:.45;cursor:not-allowed}.error{color:#ff9b9b;margin-top:14px;min-height:20px}a{color:#79bff0}</style></head><body><main class="card"><div class="brand">LEME Marketing Médico</div><h1>Conectar calendários e Studio ao ChatGPT</h1><p class="muted">O ChatGPT solicita acesso somente à área editorial e à pré-produção de PSDs.</p><div class="permissions"><strong>Permissões solicitadas</strong><ul><li>Consultar calendários, publicações e responsáveis</li><li>Consultar identidades e referências visuais</li><li>Criar e editar conteúdos editoriais</li><li>Enviar instruções declarativas para a fila de PSDs</li><li>Acompanhar geração e solicitar reprocessamento</li></ul></div><p class="notice">Senhas, contatos, financeiro, CRM e credenciais dos clientes permanecem inacessíveis. O ChatGPT não envia código executável às estações.</p><div class="actions"><button id="approve" class="btn primary">Autorizar acesso</button><button class="btn secondary" onclick="window.close()">Cancelar</button></div><div id="status" class="error"></div></main><script>
       const oauth=${payload};const button=document.getElementById('approve');const status=document.getElementById('status');let session=null;try{session=JSON.parse(localStorage.getItem('lemeflow_session_v1')||'null')}catch{}if(!session?.token){button.disabled=true;status.innerHTML='Entre primeiro no <a href="/" target="_blank">Sistema LEME</a> em outra aba e depois recarregue esta página.'}button.onclick=async()=>{button.disabled=true;status.textContent='Autorizando…';try{const response=await fetch('/oauth/authorize/approve',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+session.token},body:JSON.stringify(oauth)});const data=await response.json();if(!response.ok)throw new Error(data.error_description||data.error||'Falha ao autorizar.');location.href=data.redirect}catch(error){status.textContent=error.message;button.disabled=false}};
     </script></body></html>`);
   });

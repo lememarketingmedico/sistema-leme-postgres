@@ -450,3 +450,107 @@ CREATE INDEX IF NOT EXISTS idx_integrated_deliveries_status ON integrated_report
 CREATE INDEX IF NOT EXISTS idx_integrated_configs_schedule ON integrated_report_configs (enabled, report_day, report_time);
 CREATE INDEX IF NOT EXISTS idx_client_sites_client ON client_sites (client_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_site_feed_posts_site_order ON site_feed_posts (site_id, sort_order, created_at);
+
+-- v112.58 — LEME Studio: identidades visuais, referências, estações e fila de PSDs.
+CREATE TABLE IF NOT EXISTS studio_visual_identities (
+  id TEXT PRIMARY KEY,
+  client_id TEXT NOT NULL UNIQUE REFERENCES clientes(registro_id) ON DELETE CASCADE,
+  version INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL DEFAULT 'Ativa',
+  primary_fonts JSONB NOT NULL DEFAULT '[]'::jsonb,
+  secondary_fonts JSONB NOT NULL DEFAULT '[]'::jsonb,
+  palette JSONB NOT NULL DEFAULT '[]'::jsonb,
+  gradients JSONB NOT NULL DEFAULT '[]'::jsonb,
+  typography JSONB NOT NULL DEFAULT '{}'::jsonb,
+  layout_rules JSONB NOT NULL DEFAULT '{}'::jsonb,
+  assets JSONB NOT NULL DEFAULT '[]'::jsonb,
+  visual_characteristics TEXT NOT NULL DEFAULT '',
+  language_preferences TEXT NOT NULL DEFAULT '',
+  text_instructions TEXT NOT NULL DEFAULT '',
+  composition_instructions TEXT NOT NULL DEFAULT '',
+  restrictions TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS studio_visual_references (
+  id TEXT PRIMARY KEY,
+  identity_id TEXT NOT NULL REFERENCES studio_visual_identities(id) ON DELETE CASCADE,
+  category TEXT NOT NULL,
+  name TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  mime_type TEXT NOT NULL DEFAULT '',
+  file_name TEXT NOT NULL DEFAULT '',
+  file_size BIGINT NOT NULL DEFAULT 0,
+  file_content BYTEA,
+  preview_mime_type TEXT NOT NULL DEFAULT '',
+  preview_content BYTEA,
+  composition_metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS studio_workstations (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  collaborator_id TEXT NOT NULL DEFAULT '',
+  token_hash TEXT UNIQUE NOT NULL,
+  status TEXT NOT NULL DEFAULT 'Offline',
+  available BOOLEAN NOT NULL DEFAULT false,
+  executor_version TEXT NOT NULL DEFAULT '',
+  capabilities JSONB NOT NULL DEFAULT '{}'::jsonb,
+  last_seen_at TIMESTAMPTZ,
+  registered_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS studio_jobs (
+  id TEXT PRIMARY KEY,
+  publication_id TEXT NOT NULL REFERENCES publicacoes(registro_id) ON DELETE CASCADE,
+  client_id TEXT NOT NULL REFERENCES clientes(registro_id) ON DELETE CASCADE,
+  responsible_id TEXT NOT NULL DEFAULT '',
+  workstation_id TEXT REFERENCES studio_workstations(id) ON DELETE SET NULL,
+  publication_date DATE,
+  title TEXT NOT NULL DEFAULT '',
+  format TEXT NOT NULL DEFAULT '',
+  artboard_count INTEGER NOT NULL DEFAULT 1,
+  identity_id TEXT REFERENCES studio_visual_identities(id) ON DELETE SET NULL,
+  identity_version INTEGER NOT NULL DEFAULT 1,
+  contract_version TEXT NOT NULL DEFAULT '1.0',
+  instructions JSONB NOT NULL,
+  status TEXT NOT NULL DEFAULT 'Aguardando geração',
+  progress INTEGER NOT NULL DEFAULT 0,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  output_version INTEGER NOT NULL DEFAULT 1,
+  output_policy TEXT NOT NULL DEFAULT 'new_version',
+  generated_file_name TEXT NOT NULL DEFAULT '',
+  generated_file_fingerprint TEXT NOT NULL DEFAULT '',
+  error_message TEXT NOT NULL DEFAULT '',
+  dedupe_key TEXT NOT NULL,
+  locked_by TEXT NOT NULL DEFAULT '',
+  lock_expires_at TIMESTAMPTZ,
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  started_at TIMESTAMPTZ,
+  completed_at TIMESTAMPTZ,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS studio_job_events (
+  id BIGSERIAL PRIMARY KEY,
+  job_id TEXT NOT NULL REFERENCES studio_jobs(id) ON DELETE CASCADE,
+  event_type TEXT NOT NULL,
+  message TEXT NOT NULL DEFAULT '',
+  data JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_studio_identity_client ON studio_visual_identities(client_id);
+CREATE INDEX IF NOT EXISTS idx_studio_reference_identity_category ON studio_visual_references(identity_id, category, sort_order);
+CREATE INDEX IF NOT EXISTS idx_studio_jobs_queue ON studio_jobs(status, workstation_id, responsible_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_studio_jobs_publication ON studio_jobs(publication_id, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_studio_jobs_active_dedupe ON studio_jobs(dedupe_key)
+  WHERE status IN ('Aguardando geração','Aguardando computador','Gerando PSD');

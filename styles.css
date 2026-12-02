@@ -4,6 +4,59 @@
   font-display: swap;
 }
 
+/* V112.58 — LEME Studio */
+.studio-topbar p:not(.eyebrow) { color: var(--muted); max-width: 780px; margin: 8px 0 0; }
+.studio-metrics { margin-bottom: 16px; }
+.studio-filter-card { margin-bottom: 16px; padding: 16px; }
+.studio-filters { display: grid; grid-template-columns: repeat(6, minmax(130px, 1fr)); gap: 12px; align-items: end; }
+.studio-filters label { display: grid; gap: 6px; color: var(--muted); font-size: 12px; font-weight: 700; }
+.studio-filter-actions { display: flex; gap: 8px; grid-column: span 2; }
+.studio-tabs { margin: 0 0 12px; overflow-x: auto; flex-wrap: nowrap; }
+.studio-content-card { min-height: 280px; }
+.studio-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 14px; }
+.studio-grid .card { margin: 0; padding: 18px; }
+.studio-card-head { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; }
+.studio-card-head h3 { margin: 3px 0 0; }
+.studio-mini-list { display: flex; flex-wrap: wrap; gap: 7px; margin: 14px 0; }
+.studio-mini-list span { border: 1px solid var(--line); background: var(--surface-2); border-radius: 999px; padding: 5px 9px; font-size: 11px; color: var(--muted); }
+.studio-new-identity, .studio-new-workstation { display: grid; align-content: start; gap: 12px; border-style: dashed; }
+.studio-workstation-card small { color: var(--muted); }
+.studio-online-dot { width: 12px; height: 12px; border-radius: 50%; background: #687586; box-shadow: 0 0 0 5px color-mix(in srgb, #687586 18%, transparent); }
+.studio-online-dot.online { background: #22c987; box-shadow: 0 0 0 5px color-mix(in srgb, #22c987 18%, transparent); }
+.studio-token-box { display: grid; gap: 8px; padding: 12px; border: 1px solid #d29b32; background: color-mix(in srgb, #d29b32 12%, var(--surface)); border-radius: 12px; }
+.studio-token-box code { overflow-wrap: anywhere; user-select: all; font-size: 12px; }
+.studio-jobs-table td { vertical-align: top; }
+.studio-jobs-table td small { display: block; color: var(--muted); margin-top: 5px; }
+.studio-status { display: inline-flex; align-items: center; border-radius: 999px; padding: 5px 9px; font-weight: 800; font-size: 11px; white-space: nowrap; }
+.studio-status.is-success { color: #6fe0b1; background: color-mix(in srgb, #179a66 20%, transparent); }
+.studio-status.is-error { color: #ff9f9f; background: color-mix(in srgb, #b83c4a 22%, transparent); }
+.studio-status.is-running { color: #82cdf4; background: color-mix(in srgb, #1676a8 25%, transparent); }
+.studio-status.is-waiting { color: #e5c378; background: color-mix(in srgb, #a37a25 22%, transparent); }
+.studio-error-text { color: #ff9f9f !important; max-width: 240px; }
+.studio-identity-modal { width: min(1120px, calc(100vw - 32px)); max-width: 1120px; max-height: calc(100vh - 30px); overflow: auto; }
+.studio-identity-form .studio-json { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.45; }
+.studio-reference-section { margin-top: 24px; padding-top: 22px; border-top: 1px solid var(--line); }
+.studio-reference-upload { display: grid; grid-template-columns: 1.1fr 1fr 1fr 1fr; gap: 10px; margin: 14px 0; }
+.studio-reference-upload textarea { grid-column: span 3; }
+.studio-reference-list { display: grid; gap: 8px; }
+.studio-reference-list article { display: flex; justify-content: space-between; gap: 14px; align-items: center; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); }
+.studio-reference-list article small { display: block; color: var(--muted); margin-top: 4px; }
+.studio-reference-list article > div:last-child { display: flex; gap: 7px; }
+
+@media (max-width: 1100px) {
+  .studio-filters { grid-template-columns: repeat(3, minmax(130px, 1fr)); }
+  .studio-reference-upload { grid-template-columns: 1fr 1fr; }
+  .studio-reference-upload textarea { grid-column: span 2; }
+}
+
+@media (max-width: 680px) {
+  .studio-filters { grid-template-columns: 1fr; }
+  .studio-filter-actions { grid-column: auto; }
+  .studio-reference-upload { grid-template-columns: 1fr; }
+  .studio-reference-upload textarea { grid-column: auto; }
+  .studio-reference-list article { align-items: flex-start; flex-direction: column; }
+}
+
 :root {
   --bg: #edf1f5;
   --surface: #ffffff;

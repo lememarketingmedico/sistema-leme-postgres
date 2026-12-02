@@ -1,11 +1,12 @@
 {
   "name": "sistema-leme-postgres",
-  "version": "112.57.0",
+  "version": "112.58.0",
   "private": true,
   "type": "module",
   "scripts": {
     "start": "node backend/scripts/start-v11114.js",
     "dev": "NODE_ENV=development node backend/scripts/start-v11114.js",
+    "test": "node --test backend/src/*.test.js",
     "migrate": "node backend/scripts/migrate.js",
     "import:json": "node backend/scripts/import-json.js"
   },

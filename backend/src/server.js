@@ -13,6 +13,7 @@ import { query, runMigrations, pool } from './db.js';
 import { registerSocialFeed } from './social-feed.js';
 import { registerCommentMonitoring } from './social-comments.js';
 import { registerCalendarMcp } from './calendar-mcp.js';
+import { registerLemeStudio } from './leme-studio.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -123,7 +124,12 @@ app.get('/google-business-callback', googleBusinessOAuthCallbackHandler);
 // Compatibilidade com a URI usada no antigo Local Radar.
 app.get('/api/google/callback', googleBusinessOAuthCallbackHandler);
 
-app.use(['/api', '/webhook'], (req, res, next) => Promise.resolve(requireAuth(req, res, next)).catch(next));
+app.use(['/api', '/webhook'], (req, res, next) => {
+  // Os executores locais usam uma chave individual por estação e fazem somente
+  // conexões de saída. Cada endpoint abaixo autentica novamente a estação.
+  if (req.originalUrl.startsWith('/api/studio/executor/')) return next();
+  return Promise.resolve(requireAuth(req, res, next)).catch(next);
+});
 
 registerSocialFeed(app,{
   query,pool,getClientRow,getClientIntegration,normalizeSiteUrl,encryptIntegrationSecret,decryptIntegrationSecret,
@@ -1349,7 +1355,7 @@ app.get('/api/system-health', async (_req, res) => {
   `);
   const sessions = await query(`SELECT COUNT(*)::int AS ativas FROM user_sessions WHERE revoked_at IS NULL AND expires_at > now()`);
   res.json(ok({
-    version: '112.57.0',
+    version: '112.58.0',
     banco: dbSize.rows[0],
     tabelas: tables.rows,
     sessoes_ativas: sessions.rows[0]?.ativas || 0,
@@ -5149,6 +5155,13 @@ registerCalendarMcp(app, {
   queueCalendarMonth
 });
 
+registerLemeStudio(app, {
+  query,
+  ok,
+  fail,
+  broadcastRealtime
+});
+
 
 app.use((req, res, next) => {
   if (/\.(?:html|js|css)$/i.test(req.path) || req.path === '/') {
@@ -5291,4 +5304,4 @@ await repairCrudWrapperRows();
 await repairPlaintextPasswords();
 await repairPlaintextClientSecrets();
 await seedIfEmpty();
-app.listen(PORT, () => console.log(`Sistema LEME v112.57.0 rodando na porta ${PORT} com OAuth web para o MCP de calendários`));
+app.listen(PORT, () => console.log(`Sistema LEME v112.58.0 rodando na porta ${PORT} com LEME Studio e MCP editorial`));
