@@ -497,7 +497,7 @@ export function registerLemeStudio(app, deps) {
   app.get('/api/studio/overview', async (req, res) => {
     await ready();
     const filters = req.query || {};
-    const [identities,jobs,cloud]=await Promise.all([listIdentities(query,{client_id:filters.client_id}),listJobs(query,{...filters,cloud_only:true}),cloudOverview(query)]);
+    const [identities,jobs,cloud]=await Promise.all([listIdentities(query),listJobs(query,{...filters,cloud_only:true}),cloudOverview(query)]);
     res.json(ok({ identities, jobs, cloud, statuses: STUDIO_JOB_STATUSES, reference_categories: REFERENCE_CATEGORIES }));
   });
   app.get('/api/studio/visual-identities', async (req, res) => { await ready(); const identities = await listIdentities(query, req.query); res.json(ok({ identities })); });

@@ -31,7 +31,7 @@ de publicação. O usuário abre o PSD para finalizar no Photoshop.
    `{"MinhaFonte-Regular":"MinhaFonte.ttf"}`. Não use fontes de clientes sem
    licença adequada. DejaVuSans e DejaVuSans-Bold estão disponíveis para testes.
    O worker não substitui fontes ausentes.
-5. Abra **LEME Studio → Gerador e armazenamento**. Confirme comunicação online
+5. Abra **LEME Studio** e confira o indicador **Gerador**. Confirme comunicação online
    após ambos os deploys. A presença de configuração R2 não prova conectividade.
 
 `STUDIO_RENDER_TIMEOUT_SECONDS` limita a execução entre 10 e 110 segundos (padrão 90).
@@ -47,9 +47,15 @@ outra chave no R2; um PUT só pode criar objetos ausentes.
   contêm dados identificáveis de pacientes. PNG/JPG podem ser prévia; PSD precisa
   de imagem separada. A leitura automática de PSDs de referência não faz parte
   desta versão. As referências atuais continuam no banco, fora da retenção de PSDs.
-- Abra a publicação e clique **Gerar PSD pelo ChatGPT**; para lote, use **Gerar
-  PSDs do período** no calendário. Cole no projeto aberto e acompanhe a fila.
-  Opere só com post único e carrossel.
+- No projeto do cliente no ChatGPT, peça pelo MCP LEME Calendários: “Gere os
+  modelos-base de PSD para os posts únicos e carrosséis de [cliente], entre
+  [data inicial] e [data final]. Use as referências visuais e preserve o status
+  editorial.” Você escolhe a semana ou o mês pelas datas; o pedido não cria
+  agendamento recorrente.
+- Acompanhe em **Fila de geração**. Quando o PSD estiver pronto, aparece **Baixar
+  PSD** ao lado do link do Drive e um atalho no cartão do calendário. Não há um
+  botão de geração por publicação. O cadastro editorial antigo foi escondido
+  do painel sem apagar os dados; o conteúdo usa o contexto do projeto do cliente.
 - Atualize o catálogo de ferramentas da conexão LEME Calendários se os novos
   recursos não aparecerem. O endpoint e os escopos OAuth do calendário não mudaram;
   reconecte apenas se a conexão não carregar a lista atualizada.

@@ -2614,7 +2614,7 @@ function shouldPauseN8nSyncForEditing() {
     'finance-box',
     'finance-movement',
     'analytics-report',
-    'studio-identity','studio-editorial'
+    'studio-identity'
   ].includes(modalType) || modalType.startsWith('crm-');
 }
 
@@ -8932,7 +8932,6 @@ function renderClientCalendar(client, posts) {
         </div>
 
         <div class="calendar-month-actions">
-          ${!isLemeCalendar?`<button class="btn secondary" onclick="copyStudioPsdPrompt('${escapeAttr(client.id)}')">Gerar PSDs do período</button>`:''}
           ${isLemeCalendar ? `<button class="btn ${client.calendar_enabled === true ? '' : 'secondary'}" onclick="toggleLemeCalendarEnabled()">${client.calendar_enabled === true ? 'Calendário ativo' : 'Calendário desativado'}</button>` : ''}
           <button class="btn secondary" onclick="changeMonth(-1)">Anterior</button>
           <button class="btn secondary" onclick="changeMonth(1)">Próximo</button>
@@ -11514,7 +11513,6 @@ function renderPostPromptActions(post) {
             : '<option value="">Nenhum prompt ativo para este formato</option>'}
         </select>
         <button type="button" class="btn secondary" onclick="copyPromptForPostFromModal('${escapeAttr(post.id || post.registro_id || '')}')">Copiar prompt + abrir ChatGPT</button>
-        ${studioPsdEligible(post)?`<button type="button" class="btn" onclick="copyStudioPsdPrompt('${escapeAttr(post.cliente_id)}','${escapeAttr(post.registro_id||post.id)}')">Gerar PSD pelo ChatGPT</button>`:''}
       </div>
     </div>`;
 }
@@ -12432,7 +12430,7 @@ async function loadLemeStudio(options = {}) {
 }
 
 function setStudioTab(tab) {
-  state.studio.tab = ['identities','editorial','queue','generator','history'].includes(tab) ? tab : 'identities';
+  state.studio.tab = ['identities','queue','history'].includes(tab) ? tab : 'identities';
   render({ skipAutoSync: true });
 }
 
@@ -12457,13 +12455,12 @@ function renderStudioIdentities() {
     ${identities.length ? identities.map(identity => `<article class="card studio-identity-card">
       <div class="studio-card-head"><div><p class="eyebrow">Versão ${Number(identity.version || 1)}</p><h3>${escapeHtml(identity.client_name || studioClientName(identity.client_id))}</h3></div><span class="badge">${escapeHtml(identity.status || 'Ativa')}</span></div>
       <p>${Number(identity.reference_count || 0)} referência(s) visual(is)</p>
-      <div class="studio-mini-list"><span>${(identity.primary_fonts || []).length} fontes principais</span><span>${(identity.palette || []).length} cores</span></div>
-      <button class="btn" onclick="openStudioIdentityEditor('${escapeAttr(identity.client_id)}')">Editar identidade</button>
+      <button class="btn" onclick="openStudioIdentityEditor('${escapeAttr(identity.client_id)}')">Ver referências</button>
     </article>`).join('') : `<div class="empty">Nenhuma identidade cadastrada. Escolha um cliente abaixo para começar.</div>`}
     <article class="card studio-new-identity">
-      <p class="eyebrow">Novo cadastro</p><h3>Identidade visual por cliente</h3>
+      <p class="eyebrow">Por cliente</p><h3>Adicionar referências visuais</h3>
       <select class="select" id="studio_new_identity_client">${studioOptions(getClients().filter(c => String(c.status || 'Ativo') !== 'Encerrado'), '', 'id', 'nome_cliente', 'Selecione o cliente')}</select>
-      <button class="btn" onclick="openStudioIdentityEditor(val('studio_new_identity_client'))">Cadastrar identidade</button>
+      <button class="btn" onclick="openStudioIdentityEditor(val('studio_new_identity_client'))">Abrir referências</button>
     </article>
   </section>`;
 }
@@ -12501,46 +12498,58 @@ function renderLemeStudioPage() {
   const filters = studio.filters || {};
   const cloud=studio.cloud||{};
   return `<section class="topbar studio-topbar"><div><p class="eyebrow">Automação criativa</p><h1>LEME Studio</h1><p>Pré-produção gráfica no EasyPanel, com arquivos privados para download no calendário.</p></div><button class="btn secondary" onclick="loadLemeStudio()">Atualizar</button></section>
-    <section class="grid cols-3 studio-metrics">${metric('Identidades visuais',studio.identities.length,'Clientes cadastrados')}${metric('Identidades editoriais',cloud.editorial||0,'Clientes cadastrados')}${metric('Na fila',cloud.queued||0,'Aguardando geração')}${metric('Processando',cloud.running||0,'Gerando ou enviando')}${metric('PSDs disponíveis',cloud.available||0,`${cloud.expiring||0} expiram em até três dias`)}${metric('Falhas',cloud.failed||0,'Geração ou envio')}</section>
-    <section class="card studio-filter-card"><div class="studio-filters">
+    <section class="grid cols-3 studio-metrics">${metric('Na fila',Number(cloud.queued||0)+Number(cloud.running||0),'Aguardando ou processando')}${metric('PSDs prontos',cloud.available||0,`${cloud.expiring||0} expiram em até três dias`)}${metric('Gerador',cloud.worker_online?'Online':'Sem comunicação',cloud.r2_configured?'Armazenamento configurado':'Armazenamento pendente')}</section>
+    <div class="tabs studio-tabs">${[['identities','Referências visuais'],['queue','Fila de geração'],['history','Arquivos e histórico']].map(([k,label])=>`<button class="${studio.tab===k?'active':''}" onclick="setStudioTab('${k}')">${label}</button>`).join('')}</div>
+    ${studio.tab==='identities'?'<p class="studio-reference-guide">Use exemplos de artes aprovadas para mostrar o estilo visual. O contexto de conteúdo vem do projeto do cliente no ChatGPT.</p>':`<section class="card studio-filter-card"><div class="studio-filters">
       <label>Cliente<select class="select" onchange="updateStudioFilter('client_id',this.value)">${studioOptions(getClients(), filters.client_id, 'id', 'nome_cliente', 'Todos')}</select></label>
       <label>Responsável<select class="select" onchange="updateStudioFilter('responsible_id',this.value)">${studioOptions(getCollaborators(), filters.responsible_id, 'id', 'nome', 'Todos')}</select></label>
-      <label>Formato<select class="select" onchange="updateStudioFilter('format',this.value)"><option value="">Todos</option>${['Post único','Carrossel','Reels'].map(v=>`<option ${filters.format===v?'selected':''}>${v}</option>`).join('')}</select></label>
+      <label>Formato<select class="select" onchange="updateStudioFilter('format',this.value)"><option value="">Todos</option>${['Post único','Carrossel'].map(v=>`<option ${filters.format===v?'selected':''}>${v}</option>`).join('')}</select></label>
       <label>Status<select class="select" onchange="updateStudioFilter('status',this.value)"><option value="">Todos</option>${(studio.statuses||[]).map(v=>`<option ${filters.status===v?'selected':''}>${escapeHtml(v)}</option>`).join('')}</select></label>
       <label>De<input class="input" type="date" value="${escapeAttr(filters.start_date||'')}" onchange="updateStudioFilter('start_date',this.value)"></label>
       <label>Até<input class="input" type="date" value="${escapeAttr(filters.end_date||'')}" onchange="updateStudioFilter('end_date',this.value)"></label>
       <div class="studio-filter-actions"><button class="btn" onclick="applyStudioFilters()">Filtrar</button><button class="btn secondary" onclick="resetStudioFilters()">Limpar</button></div>
-    </div></section>
-    <div class="tabs studio-tabs">${[['identities','Identidades visuais'],['editorial','Identidades editoriais'],['queue','Fila de produção'],['history','PSDs gerados'],['generator','Gerador e armazenamento']].map(([k,label])=>`<button class="${studio.tab===k?'active':''}" onclick="setStudioTab('${k}')">${label}</button>`).join('')}</div>
-    <section class="card studio-content-card">${studio.tab==='identities'?renderStudioIdentities():studio.tab==='queue'?renderStudioQueue(false):studio.tab==='editorial'?`<div class="studio-grid"><div class="card studio-new-identity"><h3>Identidade editorial por cliente</h3><select id="studio_editorial_client" class="select">${studioOptions(getClients(),'','id','nome_cliente','Selecione o cliente')}</select><button class="btn" onclick="openStudioEditorial(val('studio_editorial_client'))">Editar identidade editorial</button></div></div>`:studio.tab==='generator'?`<div class="studio-grid">${metric('Gerador PSD',cloud.worker_online?'Online':'Sem comunicação','Serviço isolado no EasyPanel')}${metric('Cloudflare R2',cloud.r2_configured?'Configurado':'Pendente','Bucket privado')}${metric('Arquivos registrados',`${(Number(cloud.bytes||0)/1048576).toFixed(1)} MB`,'Estimativa dos objetos não expirados')}</div>`:renderStudioQueue(true)}</section>`;
+    </div></section>`}
+    <section class="card studio-content-card">${studio.tab==='identities'?renderStudioIdentities():renderStudioQueue(studio.tab==='history')}</section>`;
 }
 
 async function openStudioIdentityEditor(clientId) {
   if (!clientId) return toast('Selecione um cliente.');
-  let identity = (state.studio.identities || []).find(item => String(item.client_id) === String(clientId)) || null;
-  if (identity) {
-    try { identity = (await fetchApiJson(`/api/studio/visual-identities/${encodeURIComponent(clientId)}`)).identity; }
-    catch (error) { return toast(error.message); }
-  }
+  let identity = null;
+  try { identity = (await fetchApiJson(`/api/studio/visual-identities/${encodeURIComponent(clientId)}`)).identity; }
+  catch (error) { if(error.status!==404) return toast(error.message); }
   state.modal = { type: 'studio-identity', clientId, identity };
   render({ skipAutoSync: true });
 }
 
-function studioJson(id, fallback) {
-  const text = val(id); if (!text) return fallback;
-  try { return JSON.parse(text); } catch { throw new Error(`O campo ${id.replace('studio_','')} não contém JSON válido.`); }
+const studioFontName = row => typeof row==='string'?row:String(row?.name||row?.postscript||'');
+const studioColorHex = row => typeof row==='string'?row:String(row?.hex||row?.color||'');
+function studioVisualPayload(identity={}){
+  function fonts(id,old=[]){
+    return val(id).split(/\n/).map(x=>x.trim()).filter(Boolean).map(name=>old.find(row=>studioFontName(row)===name)||{name});
+  }
+  const currentColors=identity.palette||[];
+  const colors=val('studio_palette').split(/[\s,;]+/).filter(Boolean);
+  if(colors.some(hex=>!/^#[\da-f]{6}$/i.test(hex)&&!currentColors.some(row=>studioColorHex(row)===hex)))throw Error('Na paleta, use cores como #0A66C2 ou escolha pelo seletor.');
+  return {
+    status:identity.status||'Ativa',primary_fonts:fonts('studio_primary_fonts',identity.primary_fonts),
+    secondary_fonts:fonts('studio_secondary_fonts',identity.secondary_fonts),
+    palette:[...new Set(colors)].map(hex=>currentColors.find(row=>studioColorHex(row).toLowerCase()===hex.toLowerCase())||{hex}),
+    gradients:identity.gradients,typography:identity.typography,layout_rules:identity.layout_rules,assets:identity.assets,
+    visual_characteristics:val('studio_visual_characteristics'),composition_instructions:identity.composition_instructions,restrictions:identity.restrictions,
+    language_preferences:identity.language_preferences,text_instructions:identity.text_instructions
+  };
+}
+
+function addStudioPaletteColor(){
+  const field=document.getElementById('studio_palette');
+  const hex=val('studio_palette_picker').toUpperCase();
+  if(!field.value.toUpperCase().split(/[\s,;]+/).includes(hex))field.value=[field.value.trim(),hex].filter(Boolean).join(', ');
 }
 
 async function saveStudioIdentity() {
   const clientId = state.modal?.clientId; if (!clientId) return;
   try {
-    const payload = {
-      status: val('studio_identity_status') || 'Ativa', primary_fonts: studioJson('studio_primary_fonts', []), secondary_fonts: studioJson('studio_secondary_fonts', []),
-      palette: studioJson('studio_palette', []), gradients: studioJson('studio_gradients', []), typography: studioJson('studio_typography', {}),
-      layout_rules: studioJson('studio_layout_rules', {}), assets: studioJson('studio_assets', []), visual_characteristics: val('studio_visual_characteristics'),
-      language_preferences: val('studio_language_preferences'), text_instructions: val('studio_text_instructions'),
-      composition_instructions: val('studio_composition_instructions'), restrictions: val('studio_restrictions')
-    };
+    const payload = studioVisualPayload(state.modal.identity||{});
     const data = await fetchApiJson(`/api/studio/visual-identities/${encodeURIComponent(clientId)}`, { method: 'PUT', body: JSON.stringify(payload) });
     state.modal.identity = data.identity; state.studio.loaded = false; toast('Identidade visual salva e versionada.'); render({ skipAutoSync: true });
   } catch (error) { toast(error.message || 'Não foi possível salvar a identidade.'); }
@@ -12553,19 +12562,32 @@ function readStudioFile(input) {
   });
 }
 
-async function uploadStudioReference() {
-  const identity = state.modal?.identity; if (!identity?.id) return toast('Salve a identidade antes de adicionar referências.');
+async function uploadStudioReference(button) {
+  const modal=state.modal;
+  if(!modal?.clientId||button.disabled)return;
+  button.disabled=true;
   try {
+    const original=document.getElementById('studio_ref_file').files[0];
+    const preview=document.getElementById('studio_ref_preview').files[0];
+    const approved=document.getElementById('studio_ref_approve').checked;
+    if(!original)return toast('Selecione um arquivo de referência.');
+    if(original.size>14*1048576||(preview&&preview.size>3*1048576))return toast('O arquivo pode ter até 14 MB e a prévia, até 3 MB.');
+    if(approved&&!preview&&(/\.psd$/i.test(original.name)||original.size>2*1048576))return toast('Para o ChatGPT ver a arte, anexe também uma prévia PNG ou JPG de até 2 MB.');
+    if(approved&&preview?.size>2*1048576)return toast('Para o ChatGPT, a prévia precisa ter até 2 MB.');
+    const settings={category:val('studio_ref_category'),name:val('studio_ref_name')||original.name,description:val('studio_ref_description'),mcp_approved:approved};
+    const initial=modal.identity?.id?null:studioVisualPayload(modal.identity||{});
     const [fileData, previewData] = await Promise.all([readStudioFile(document.getElementById('studio_ref_file')), readStudioFile(document.getElementById('studio_ref_preview'))]);
-    if (!fileData && !previewData) return toast('Escolha um arquivo ou uma prévia.');
+    const identity=modal.identity?.id?modal.identity:(await fetchApiJson(`/api/studio/visual-identities/${encodeURIComponent(modal.clientId)}`,{method:'PUT',body:JSON.stringify(initial)})).identity;
+    modal.identity=identity;
     await fetchApiJson(`/api/studio/visual-identities/${encodeURIComponent(identity.id)}/references`, { method: 'POST', body: JSON.stringify({
-      category: val('studio_ref_category'), name: val('studio_ref_name') || fileData?.file?.name || 'Referência', description: val('studio_ref_description'),
+      ...settings,
       file_name: fileData?.file?.name || '', mime_type: fileData?.file?.type || '', file_base64: fileData?.dataUrl || '',
       preview_mime_type: previewData?.file?.type || '', preview_base64: previewData?.dataUrl || ''
     }) });
-    const refreshed = await fetchApiJson(`/api/studio/visual-identities/${encodeURIComponent(identity.client_id)}`); state.modal.identity = refreshed.identity;
-    state.studio.loaded = false; toast('Referência adicionada.'); render({ skipAutoSync: true });
+    const refreshed = await fetchApiJson(`/api/studio/visual-identities/${encodeURIComponent(identity.client_id)}`); modal.identity = refreshed.identity;
+    state.studio.loaded = false; toast('Referência adicionada.'); if(state.modal===modal)render({ skipAutoSync: true });
   } catch (error) { toast(error.message || 'Não foi possível enviar a referência.'); }
+  finally{button.disabled=false;}
 }
 
 async function deleteStudioReference(id) {
@@ -12601,28 +12623,43 @@ async function retryStudioJob(id) {
 
 function renderStudioIdentityModal() {
   const identity = state.modal?.identity || {}; const clientId = state.modal?.clientId || '';
-  const json = value => escapeHtml(JSON.stringify(value || (Array.isArray(value) ? [] : {}), null, 2));
   const refs = identity.references || [];
-  return `<div class="modal-backdrop" onclick="handleModalBackdropClick(event)"><div class="modal studio-identity-modal"><div class="modal-header"><div><p class="eyebrow">LEME Studio</p><h2>${escapeHtml(studioClientName(clientId))}</h2><small>Identidade visual versionada ${identity.version ? `· versão ${identity.version}` : ''}</small></div><button class="close" onclick="closeModal()">×</button></div>
-    <div class="form-grid studio-identity-form"><label>Status<select class="select" id="studio_identity_status"><option ${identity.status!=='Inativa'?'selected':''}>Ativa</option><option ${identity.status==='Inativa'?'selected':''}>Inativa</option></select></label>
-      <label class="full">Fontes principais <textarea class="textarea studio-json" id="studio_primary_fonts" rows="5" placeholder='[{"name":"Poppins","postscript":"Poppins-Bold","role":"títulos"}]'>${json(identity.primary_fonts || [])}</textarea></label>
-      <label class="full">Fontes secundárias <textarea class="textarea studio-json" id="studio_secondary_fonts" rows="4">${json(identity.secondary_fonts || [])}</textarea></label>
-      <label>Paleta HEX <textarea class="textarea studio-json" id="studio_palette" rows="5" placeholder='[{"name":"Azul","hex":"#123456","role":"fundo"}]'>${json(identity.palette || [])}</textarea></label>
-      <label>Degradês <textarea class="textarea studio-json" id="studio_gradients" rows="5">${json(identity.gradients || [])}</textarea></label>
-      <label>Tipografia e tamanhos <textarea class="textarea studio-json" id="studio_typography" rows="6">${json(identity.typography || {})}</textarea></label>
-      <label>Pranchetas, margens e alinhamentos <textarea class="textarea studio-json" id="studio_layout_rules" rows="6">${json(identity.layout_rules || {})}</textarea></label>
-      <label class="full">Logotipos e elementos gráficos <textarea class="textarea studio-json" id="studio_assets" rows="5">${json(identity.assets || [])}</textarea></label>
-      <label class="full">Características visuais<textarea class="textarea" id="studio_visual_characteristics" rows="4">${escapeHtml(identity.visual_characteristics || '')}</textarea></label>
-      <label class="full">Preferências de linguagem<textarea class="textarea" id="studio_language_preferences" rows="4">${escapeHtml(identity.language_preferences || '')}</textarea></label>
-      <label class="full">Instruções para os textos<textarea class="textarea" id="studio_text_instructions" rows="5">${escapeHtml(identity.text_instructions || '')}</textarea></label>
-      <label class="full">Instruções para composição<textarea class="textarea" id="studio_composition_instructions" rows="5">${escapeHtml(identity.composition_instructions || '')}</textarea></label>
-      <label class="full">Restrições e itens a evitar<textarea class="textarea" id="studio_restrictions" rows="4">${escapeHtml(identity.restrictions || '')}</textarea></label>
-    </div><div class="modal-actions"><button class="btn secondary" onclick="closeModal()">Fechar</button><button class="btn" onclick="saveStudioIdentity()">Salvar nova versão</button></div>
-    <section class="studio-reference-section"><div class="section-title"><div><p class="eyebrow">Modelos por função</p><h3>Referências visuais</h3><small>Capa, desenvolvimento, destaque e fechamento podem usar composições diferentes.</small></div></div>
-      ${identity.id ? `<div class="studio-reference-upload"><input class="input" id="studio_ref_name" placeholder="Nome do modelo"><select class="select" id="studio_ref_category">${(state.studio.referenceCategories||['Post único','Capa de carrossel','Slide de desenvolvimento','Slide de destaque','Slide de fechamento','Outros modelos personalizados']).map(item=>`<option>${escapeHtml(item)}</option>`).join('')}</select><input class="input" id="studio_ref_file" type="file" accept="image/png,image/jpeg,.psd"><input class="input" id="studio_ref_preview" type="file" accept="image/png,image/jpeg"><textarea class="textarea" id="studio_ref_description" placeholder="Quando e como usar este modelo"></textarea><button class="btn" onclick="uploadStudioReference()">Adicionar referência</button></div>` : `<div class="empty">Salve a identidade para liberar o envio de referências.</div>`}
-      <div class="studio-reference-list">${refs.map(ref=>`<article><div><strong>${escapeHtml(ref.name)}</strong><small>${escapeHtml(ref.category)} · ${escapeHtml(ref.file_name || 'somente prévia')}</small></div><div>${ref.preview_available?`<button class="btn small secondary" onclick="openStudioReference('${escapeAttr(ref.id)}','preview')">Prévia</button>`:''}${ref.file_name?`<button class="btn small secondary" onclick="openStudioReference('${escapeAttr(ref.id)}','file')">Baixar</button>`:''}<button class="btn small secondary" onclick="deleteStudioReference('${escapeAttr(ref.id)}')">Excluir</button></div></article>`).join('') || '<div class="empty">Nenhuma referência cadastrada.</div>'}</div>
-      ${refs.length?`<div class="studio-reference-upload"><label>Compartilhamento com o ChatGPT <select class="select" id="studio_mcp_ref">${refs.map(r=>`<option value="${escapeAttr(r.id)}">${escapeHtml(r.name)} · ${r.mcp_approved?'Autorizada':'Privada'}</option>`).join('')}</select></label><button class="btn secondary" onclick="toggleStudioReferenceApproval(val('studio_mcp_ref'),true)">Autorizar referência</button><button class="btn secondary" onclick="toggleStudioReferenceApproval(val('studio_mcp_ref'),false)">Retirar autorização</button></div>`:''}
-    </section></div></div>`;
+  return `<div class="modal-backdrop" onclick="handleModalBackdropClick(event)"><div class="modal studio-identity-modal"><div class="modal-header">
+      <div><p class="eyebrow">Referências visuais</p><h2>${escapeHtml(studioClientName(clientId))}</h2></div><button class="close" onclick="closeModal()">×</button>
+    </div>
+    <section class="studio-reference-section">
+      <h3>Adicionar exemplo de arte</h3>
+      <p>PNG ou JPG é o suficiente para o ChatGPT ver o estilo. Se quiser guardar o PSD original, anexe também uma prévia em PNG ou JPG.</p>
+      <div class="form-grid">
+        <label>Categoria<select class="select" id="studio_ref_category">${(state.studio.referenceCategories?.length?state.studio.referenceCategories:['Post único','Capa de carrossel','Slide de desenvolvimento','Slide de destaque','Slide de fechamento','Outros modelos personalizados']).map(item=>`<option>${escapeHtml(item)}</option>`).join('')}</select></label>
+        <label>Nome (opcional)<input class="input" id="studio_ref_name" placeholder="Ex.: capa com foto de fundo"></label>
+        <label>Referência · PNG, JPG ou PSD<input class="input" id="studio_ref_file" type="file" accept="image/png,image/jpeg,.psd"></label>
+        <label>Prévia do PSD · PNG ou JPG<input class="input" id="studio_ref_preview" type="file" accept="image/png,image/jpeg"></label>
+        <label class="full">Nota de uso (opcional)<input class="input" id="studio_ref_description" placeholder="Ex.: usar como base para capas"></label>
+        <div class="full"><label class="studio-reference-consent"><input type="checkbox" id="studio_ref_approve"> Autorizo o ChatGPT a consultar esta referência. Ela não contém dados identificáveis de pacientes.</label></div>
+        <div class="full"><button class="btn" onclick="uploadStudioReference(this)">Enviar referência</button></div>
+      </div>
+      <h3>Exemplos salvos</h3>
+      <div class="studio-reference-list">${refs.map(ref=>`<article>
+        <div><strong>${escapeHtml(ref.name)}</strong><small>${escapeHtml(ref.category)} · ${ref.mcp_approved?'Disponível no ChatGPT':'Privada'}</small></div>
+        <div>
+          ${ref.preview_available?`<button class="btn small secondary" onclick="openStudioReference('${escapeAttr(ref.id)}','preview')">Ver</button>`:''}
+          ${ref.file_name?`<button class="btn small secondary" onclick="openStudioReference('${escapeAttr(ref.id)}','file')">Baixar</button>`:''}
+          ${ref.mcp_approved||ref.preview_available?`<button class="btn small secondary" onclick="toggleStudioReferenceApproval('${escapeAttr(ref.id)}',${!ref.mcp_approved})">${ref.mcp_approved?'Tornar privada':'Autorizar no ChatGPT'}</button>`:''}
+          <button class="btn small secondary" onclick="deleteStudioReference('${escapeAttr(ref.id)}')">Excluir</button>
+        </div></article>`).join('') || '<div class="empty">Nenhum exemplo enviado ainda.</div>'}</div>
+    </section>
+    <details class="studio-reference-section studio-visual-details">
+      <summary>Fontes, cores e notas visuais (opcional)</summary>
+      <div class="form-grid">
+        <label>Fontes principais<textarea class="textarea" id="studio_primary_fonts" rows="3" placeholder="Ex.: Montserrat Bold (uma por linha)">${escapeHtml((identity.primary_fonts||[]).map(studioFontName).join('\n'))}</textarea></label>
+        <label>Fontes secundárias<textarea class="textarea" id="studio_secondary_fonts" rows="3" placeholder="Ex.: Lato Regular (uma por linha)">${escapeHtml((identity.secondary_fonts||[]).map(studioFontName).join('\n'))}</textarea></label>
+        <label class="full">Cores da marca<input class="input" id="studio_palette" placeholder="Ex.: #0A66C2, #FFFFFF" value="${escapeAttr((identity.palette||[]).map(studioColorHex).filter(Boolean).join(', '))}"></label>
+        <div class="studio-color-picker full"><input type="color" id="studio_palette_picker" value="#0a66c2" aria-label="Escolher cor da marca"><button class="btn small secondary" onclick="addStudioPaletteColor()">Adicionar cor</button></div>
+        <label class="full">Notas visuais<textarea class="textarea" id="studio_visual_characteristics" rows="3" placeholder="Ex.: usar fundo claro e títulos grandes">${escapeHtml(identity.visual_characteristics || '')}</textarea></label>
+      </div>
+      <div class="modal-actions"><button class="btn" onclick="saveStudioIdentity()">Salvar fontes, cores e notas</button></div>
+    </details></div></div>`;
 }
 
 function renderModal() {
@@ -12641,7 +12678,6 @@ function renderModal() {
   if (state.modal.type === 'analytics-city') return renderSiteAnalyticsCityModal();
   if (state.modal.type === 'analytics-report') return renderSiteAnalyticsReportModal();
   if (state.modal.type === 'studio-identity') return renderStudioIdentityModal();
-  if (state.modal.type === 'studio-editorial') return renderStudioEditorialModal();
   if (String(state.modal.type || '').startsWith('crm-') && typeof window.crmRenderModal === 'function') return window.crmRenderModal();
   return '';
 }
@@ -13181,8 +13217,10 @@ function renderPostModal() {
           : `<label>Cliente <select class="select" id="p_cliente_id" onchange="syncResponsibleFromClient()"><option value="">Selecione</option>${getClients().map(c => `<option value="${c.id}" ${preClientId===c.id?'selected':''}>${escapeHtml(c.nome_cliente)}</option>`).join('')}</select></label>`}
         <label>Data de publicação <input class="input" type="date" id="p_data_publicacao" value="${escapeAttr(preDate)}"></label>
         <label class="full">Título <textarea class="textarea post-title-textarea" id="p_titulo" rows="2" oninput="autoGrowTextarea(this); syncLemeArtTextFromPostTitle(this.value)">${escapeHtml(editing?.titulo || '')}</textarea></label>
-        <label>Link da pasta no Drive <input class="input" id="p_drive_folder_url" value="${escapeAttr(editing?.drive_folder_url || '')}" placeholder="Cole o link da pasta ou deixe o n8n preencher"></label>
-        ${renderStudioPsdSlot(editing)}
+        <div class="full studio-post-files">
+          <label>Link da pasta no Drive <input class="input" id="p_drive_folder_url" value="${escapeAttr(editing?.drive_folder_url || '')}" placeholder="Cole o link da pasta ou deixe o n8n preencher"></label>
+          ${renderStudioPsdSlot(editing)}
+        </div>
         <label>Formato <select class="select post-visual-select post-format-select ${postFormatClass(selectedFormat)}" id="p_formato" onchange="updatePostVisualSelect(this, 'format')">${FORMATS.map(f => `<option value="${escapeAttr(f)}" ${selectedFormat===f?'selected':''}>${escapeHtml(f)}</option>`).join('')}</select></label>
         <label>Status <select class="select post-visual-select post-status-select ${calendarStatusClass(selectedStatus)}" id="p_status" onchange="updatePostVisualSelect(this, 'status')">${STATUS.map(s => `<option value="${escapeAttr(s)}" ${selectedStatus===s?'selected':''}>${escapeHtml(s)}</option>`).join('')}</select></label>
         <label>${isLemePost ? 'Colaborador' : 'Responsável'} <select class="select" id="p_responsavel_id">${collaboratorOptions(preResp)}</select></label>
