@@ -1,8 +1,10 @@
 import crypto from 'node:crypto';
+import { psdFormat, fingerprintSql, effectiveStatusSql, editorialView, validateCloudLayout, cloudOverview, canUse } from './studio-cloud.js';
 
 export const STUDIO_JOB_STATUSES = [
   'Aguardando geração', 'Aguardando computador', 'Gerando PSD',
-  'PSD preparado', 'Erro na geração', 'Cancelado'
+  'PSD preparado', 'Erro na geração', 'Cancelado', 'Enviando ao armazenamento',
+  'PSD disponível','Erro de upload','PSD desatualizado','Arquivo expirado'
 ];
 
 const ACTIVE_JOB_STATUSES = ['Aguardando geração', 'Aguardando computador', 'Gerando PSD'];
@@ -14,6 +16,14 @@ const SLIDE_ROLES = ['post_unico', 'capa', 'desenvolvimento', 'destaque', 'fecha
 
 export const STUDIO_MCP_TOOLS = [
   {
+    name:'get_editorial_identity', description:'Consulta somente os campos editoriais autorizados de um cliente, incluindo tom, exemplos e aprendizados.',
+    annotations:{readOnlyHint:true}, inputSchema:{type:'object',required:['client_id'],properties:{client_id:{type:'string'}},additionalProperties:false}
+  },
+  {
+    name:'record_editorial_learning', description:'Registra um aprendizado editorial já aprovado pelo usuário. Nunca inclua dados identificáveis de pacientes ou informações privadas.',
+    annotations:{readOnlyHint:false,destructiveHint:false}, inputSchema:{type:'object',required:['client_id','learning','approved'],properties:{client_id:{type:'string'},learning:{type:'string',maxLength:2000},approved:{type:'boolean'}},additionalProperties:false}
+  },
+  {
     name: 'search_calendar_publications',
     description: 'Consulta publicações de um período em uma única operação, com filtros por cliente, responsável pela arte, formato e status. Retorna dados editoriais, identidade visual e preparação do PSD, nunca credenciais ou contatos.',
     annotations: { readOnlyHint: true },
@@ -24,7 +34,7 @@ export const STUDIO_MCP_TOOLS = [
         end_date: { type: 'string', description: 'YYYY-MM-DD; intervalo máximo de 120 dias.' },
         client_id: { type: 'string' }, responsible_id: { type: 'string' },
         format: { type: 'string' }, status: { type: 'string' },
-        psd_status: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 200 }
+        eligible_only:{type:'boolean'}, psd_status: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 200 }
       }, additionalProperties: false
     }
   },
@@ -60,7 +70,7 @@ export const STUDIO_MCP_TOOLS = [
   },
   {
     name: 'enqueue_psd_jobs',
-    description: 'Envia uma ou várias publicações para a fila de geração de PSD. Exige instruções JSON declarativas v1.0 validadas; não aceita scripts, comandos ou código arbitrário.',
+    description: 'Enfileira PSDs em nuvem. instructions: contract_version "1.0", artboards:[{name,role,width,height,background:{color,gradient:{start,end,angle,scale,opacity}},text_layers:[{name,content,font_postscript,x,y,size,color,max_width,line_height,alignment,z}],graphic_elements:[{name,type,x,y,width,height,color,gradient,z}],photo_placeholders:[]}]. Coordenadas relativas; y do texto é topo. Formas rectangle, ellipse, line. Respeite slide_count. Não aceita código. force_new_version é só para regeneração explícita.',
     annotations: { readOnlyHint: false, destructiveHint: false },
     inputSchema: {
       type: 'object', required: ['jobs'],
@@ -100,7 +110,7 @@ export const STUDIO_MCP_TOOLS = [
 
 export const STUDIO_READ_ONLY_TOOLS = new Set([
   'search_calendar_publications', 'list_visual_identities', 'get_visual_identity',
-  'list_visual_references', 'list_studio_workstations', 'get_psd_job_status'
+  'list_visual_references', 'list_studio_workstations', 'get_psd_job_status','get_editorial_identity'
 ]);
 
 function cleanText(value, max = 10000) { return String(value ?? '').trim().slice(0, max); }
@@ -119,7 +129,13 @@ function bufferFromBase64(value, maxBytes = 14 * 1024 * 1024) {
   if (!buffer.length || buffer.length > maxBytes) throw new Error(`Arquivo inválido ou acima de ${Math.round(maxBytes / 1024 / 1024)} MB.`);
   return buffer;
 }
-function normalizeNameSql(column) { return `lower(translate(${column}, 'ÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇ', 'AAAAAEEEEIIIIOOOOOUUUUC'))`; }
+function referenceMime(bytes) {
+  if(!bytes)return '';
+  if(bytes.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex')))return 'image/png';
+  if(bytes.subarray(0,3).equals(Buffer.from('ffd8ff','hex')))return 'image/jpeg';
+  if(bytes.subarray(0,6).equals(Buffer.from('384250530001','hex')))return 'image/vnd.adobe.photoshop';
+  return '';
+}
 
 export async function ensureLemeStudioTables(query) {
   await query(`CREATE TABLE IF NOT EXISTS studio_visual_identities (
@@ -173,24 +189,6 @@ export async function ensureLemeStudioTables(query) {
   await query('CREATE INDEX IF NOT EXISTS idx_studio_jobs_publication ON studio_jobs(publication_id,created_at DESC)');
   await query(`CREATE UNIQUE INDEX IF NOT EXISTS idx_studio_jobs_active_dedupe ON studio_jobs(dedupe_key)
     WHERE status IN ('Aguardando geração','Aguardando computador','Gerando PSD')`);
-  await seedInitialResponsibles(query);
-}
-
-async function seedInitialResponsibles(query) {
-  const collaboratorRows = await query(`SELECT registro_id,nome FROM colaboradores WHERE status='Ativo'`);
-  const find = (...terms) => collaboratorRows.rows.find(row => terms.some(term => cleanText(row.nome).toLocaleLowerCase('pt-BR').startsWith(term)));
-  const matheus = find('matheus');
-  const luiz = find('luiz', 'luis');
-  const assignments = [
-    [matheus, ['gabriel jose', 'dr. fabricio gomes', 'dr. sergio tome', 'dra. anna vitoria pedrini']],
-    [luiz, ['dr. diogo martins', 'gastrocentro araguari', 'rafael godoy', 'rafael godoi', 'dra. nathalia naves', 'dr. tulio teixeira']]
-  ];
-  for (const [responsible, names] of assignments) {
-    if (!responsible) continue;
-    await query(`UPDATE clientes SET responsavel_id=$1,
-      data=jsonb_set(COALESCE(data,'{}'::jsonb),'{responsavel_id}',to_jsonb($1::text),true),updated_at=now()
-      WHERE COALESCE(responsavel_id,'')='' AND ${normalizeNameSql('nome_cliente')} = ANY($2::text[])`, [responsible.registro_id, names]);
-  }
 }
 
 export function validateStudioContract(input) {
@@ -229,7 +227,7 @@ export function validateStudioContract(input) {
           font: cleanText(text.font, 200), font_postscript: cleanText(text.font_postscript, 200), size,
           color: cleanText(text.color, 32), x: Number(text.x || 0), y: Number(text.y || 0),
           width: Number(text.width || 0), height: Number(text.height || 0), alignment: cleanText(text.alignment, 20) || 'left',
-          line_height: Number(text.line_height || 0), max_width: Number(text.max_width || 0), highlights: asArray(text.highlights)
+          line_height: Number(text.line_height || 0), max_width: Number(text.max_width || 0), highlights: asArray(text.highlights),z:Number(text.z??20)
         };
       }),
       graphic_elements: asArray(item.graphic_elements).slice(0, 100).map(element => asObject(element)),
@@ -252,12 +250,13 @@ function identityView(row, references = []) {
 }
 
 function referenceView(row, includePreview = false) {
-  const preview = includePreview && row.preview_content && Number(row.preview_size || row.preview_content.length || 0) <= 2 * 1024 * 1024
-    ? `data:${row.preview_mime_type || 'image/png'};base64,${Buffer.from(row.preview_content).toString('base64')}` : '';
+  const mime=includePreview&&referenceMime(row.preview_content);
+  const preview = (mime==='image/png'||mime==='image/jpeg') && Number(row.preview_size || 0) <= 2 * 1024 * 1024
+    ? `data:${mime};base64,${Buffer.from(row.preview_content).toString('base64')}` : '';
   return {
     id: row.id, identity_id: row.identity_id, category: row.category, name: row.name, description: row.description,
     mime_type: row.mime_type, file_name: row.file_name, file_size: Number(row.file_size || 0),
-    preview_available: Boolean(row.preview_content), preview_data_url: preview,
+    preview_available: Boolean(row.has_preview||row.preview_content), preview_data_url: preview,mcp_approved:row.mcp_approved===true,
     composition_metadata: row.composition_metadata || {}, sort_order: Number(row.sort_order || 0), created_at: row.created_at
   };
 }
@@ -276,7 +275,8 @@ function jobView(row) {
     responsible_id: row.responsible_id, responsible_name: row.responsible_name || '', workstation_id: row.workstation_id,
     workstation_name: row.workstation_name || '', publication_date: row.publication_date, title: row.title, format: row.format,
     artboard_count: Number(row.artboard_count || 1), identity_id: row.identity_id, identity_version: Number(row.identity_version || 1),
-    contract_version: row.contract_version, instructions: row.instructions, status: row.status, progress: Number(row.progress || 0),
+    contract_version: row.contract_version, ...(row.execution_mode==='cloud'?{}:{instructions:row.instructions}), status: row.display_status||row.status, progress: Number(row.progress || 0),
+    execution_mode:row.execution_mode||'local',file_bytes:Number(row.file_bytes||0),expires_at:row.expires_at||null,
     attempts: Number(row.attempts || 0), output_version: Number(row.output_version || 1), output_policy: row.output_policy,
     generated_file_name: row.generated_file_name, error_message: row.error_message, created_at: row.created_at,
     started_at: row.started_at, completed_at: row.completed_at, updated_at: row.updated_at
@@ -293,6 +293,7 @@ export async function queryStudioPublications(query, filters = {}) {
   if (filters.format) add('lower(p.formato)=lower(?)', cleanText(filters.format, 80));
   if (filters.status) add('lower(p.status)=lower(?)', cleanText(filters.status, 80));
   if (filters.psd_status) add("COALESCE(j.status,'Não preparado')=?", cleanText(filters.psd_status, 80));
+  if (filters.eligible_only===true) where.push("vi.id IS NOT NULL AND lower(p.formato) IN ('post único','carrossel')");
   const limit = Math.min(200, Math.max(1, Number(filters.limit || 200)));
   values.push(limit);
   const rows = await query(`SELECT p.registro_id,p.cliente_id,p.data_publicacao,p.titulo,p.formato,p.status,p.responsavel_id,p.data,p.updated_at,
@@ -303,11 +304,11 @@ export async function queryStudioPublications(query, filters = {}) {
     LEFT JOIN colaboradores cr ON cr.registro_id=c.responsavel_id
     LEFT JOIN colaboradores ar ON ar.registro_id=COALESCE(NULLIF(p.data->>'responsavel_arte_id',''),NULLIF(p.responsavel_id,''),c.responsavel_id)
     LEFT JOIN studio_visual_identities vi ON vi.client_id=p.cliente_id AND vi.status='Ativa'
-    LEFT JOIN LATERAL (SELECT id,status,progress FROM studio_jobs sj WHERE sj.publication_id=p.registro_id ORDER BY created_at DESC LIMIT 1) j ON true
+    LEFT JOIN LATERAL (SELECT id,${effectiveStatusSql('sj','p')} AS status,progress FROM studio_jobs sj WHERE sj.publication_id=p.registro_id ORDER BY created_at DESC LIMIT 1) j ON true
     ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY p.data_publicacao,p.registro_id LIMIT $${values.length}`, values);
   return rows.rows.map(row => ({
     id: row.registro_id, client_id: row.cliente_id, client_name: row.nome_cliente || '', specialty: row.especialidade || '',
-    title: row.titulo || '', theme: row.data?.tema || '', date: String(row.data_publicacao || '').slice(0, 10), format: row.formato || '', status: row.status || '',
+    title: row.titulo || '', theme: row.data?.tema || '', date: row.data_publicacao instanceof Date?row.data_publicacao.toISOString().slice(0,10):String(row.data_publicacao || '').slice(0, 10), format: row.formato || '', status: row.status || '',
     client_responsible_id: row.client_responsible_id || '', client_responsible_name: row.client_responsible_name || '',
     art_responsible_id: row.data?.responsavel_arte_id || row.responsavel_id || row.client_responsible_id || '', art_responsible_name: row.art_responsible_name || '',
     slide_count: Math.max(1, Number(row.data?.quantidade_slides || row.data?.slide_count || (String(row.formato).toLowerCase().includes('carrossel') ? 4 : 1)) || 1),
@@ -326,12 +327,16 @@ async function listIdentities(query, filters = {}) {
   return rows.rows.map(row => identityView({ ...row, client_name: row.nome_cliente }));
 }
 
-async function getIdentity(query, clientId, includePreviews = false, category = '') {
+async function getIdentity(query, clientId, includePreviews = false, category = '', approvedOnly=false) {
   const found = await query(`SELECT vi.*,c.nome_cliente FROM studio_visual_identities vi JOIN clientes c ON c.registro_id=vi.client_id WHERE vi.client_id=$1 LIMIT 1`, [clientId]);
   if (!found.rows[0]) return null;
   const params = [found.rows[0].id]; let filter = '';
   if (category) { params.push(category); filter = ' AND category=$2'; }
-  const refs = await query(`SELECT *,octet_length(preview_content) AS preview_size FROM studio_visual_references WHERE identity_id=$1${filter} ORDER BY category,sort_order,created_at`, params);
+  if(approvedOnly) filter+=' AND mcp_approved=true';
+  const refs = await query(`SELECT id,identity_id,category,name,description,mime_type,file_name,file_size,preview_mime_type,
+    CASE WHEN ${includePreviews?'octet_length(preview_content)<=2097152':'false'} THEN preview_content END AS preview_content,
+    (preview_content IS NOT NULL) AS has_preview,octet_length(preview_content) AS preview_size,
+    mcp_approved,composition_metadata,sort_order,created_at FROM studio_visual_references WHERE identity_id=$1${filter} ORDER BY category,sort_order,created_at LIMIT 100`, params);
   return identityView({ ...found.rows[0], client_name: found.rows[0].nome_cliente }, refs.rows.map(row => referenceView(row, includePreviews)));
 }
 
@@ -347,7 +352,8 @@ async function listWorkstations(query, filters = {}) {
 async function listJobs(query, filters = {}) {
   const values = []; const where = [];
   const add = (column, value) => { values.push(value); where.push(`${column}=$${values.length}`); };
-  if (filters.status) add('j.status', filters.status);
+  if (filters.status) add(effectiveStatusSql('j','p'), filters.status);
+  if (filters.cloud_only) where.push("j.execution_mode='cloud'");
   if (filters.publication_id) add('j.publication_id', filters.publication_id);
   if (filters.client_id) add('j.client_id', filters.client_id);
   if (filters.responsible_id) add('j.responsible_id', filters.responsible_id);
@@ -357,8 +363,8 @@ async function listJobs(query, filters = {}) {
   if (filters.end_date) { values.push(dateOnly(filters.end_date, 'end_date')); where.push(`j.publication_date<=$${values.length}::date`); }
   if (Array.isArray(filters.job_ids) && filters.job_ids.length) { values.push(filters.job_ids); where.push(`j.id=ANY($${values.length}::text[])`); }
   values.push(Math.min(200, Math.max(1, Number(filters.limit || 100))));
-  const rows = await query(`SELECT j.*,c.nome_cliente,r.nome AS responsible_name,w.name AS workstation_name
-    FROM studio_jobs j LEFT JOIN clientes c ON c.registro_id=j.client_id LEFT JOIN colaboradores r ON r.registro_id=j.responsible_id
+  const rows = await query(`SELECT j.*,c.nome_cliente AS client_name,r.nome AS responsible_name,w.name AS workstation_name,${effectiveStatusSql('j','p')} AS display_status
+    FROM studio_jobs j JOIN publicacoes p ON p.registro_id=j.publication_id LEFT JOIN clientes c ON c.registro_id=j.client_id LEFT JOIN colaboradores r ON r.registro_id=j.responsible_id
     LEFT JOIN studio_workstations w ON w.id=j.workstation_id ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
     ORDER BY j.created_at DESC LIMIT $${values.length}`, values);
   return rows.rows.map(jobView);
@@ -368,32 +374,38 @@ export async function enqueueStudioJobs(query, items, actor = 'sistema') {
   if (!Array.isArray(items) || !items.length || items.length > 50) throw new Error('Informe de 1 a 50 demandas.');
   const created = []; const skipped = [];
   for (const item of items) {
-    const publicationId = cleanText(item.publication_id, 160);
+    const publicationId = cleanText(item?.publication_id, 160);
     const found = await query(`SELECT p.registro_id,p.cliente_id,p.data_publicacao,p.titulo,p.formato,p.responsavel_id,p.data,c.responsavel_id AS client_responsible_id,
-      vi.id AS identity_id,vi.version AS identity_version FROM publicacoes p JOIN clientes c ON c.registro_id=p.cliente_id
+      vi.id AS identity_id,vi.version AS identity_version,${fingerprintSql('p')} AS fingerprint FROM publicacoes p JOIN clientes c ON c.registro_id=p.cliente_id
       LEFT JOIN studio_visual_identities vi ON vi.client_id=p.cliente_id AND vi.status='Ativa' WHERE p.registro_id=$1 LIMIT 1`, [publicationId]);
     const publication = found.rows[0];
-    if (!publication) throw new Error(`Publicação não encontrada: ${publicationId}`);
-    if (!publication.identity_id) throw new Error(`O cliente da publicação ${publicationId} não possui identidade visual ativa.`);
-    const instructions = validateStudioContract(item.instructions);
-    const responsibleId = publication.data?.responsavel_arte_id || publication.responsavel_id || publication.client_responsible_id || '';
-    let workstationId = cleanText(item.workstation_id, 160);
-    if (!workstationId && responsibleId) {
-      const workstation = await query(`SELECT id FROM studio_workstations WHERE collaborator_id=$1 ORDER BY available DESC,last_seen_at DESC NULLS LAST LIMIT 1`, [responsibleId]);
-      workstationId = workstation.rows[0]?.id || '';
+    if (!publication || !psdFormat(publication.formato) || !publication.identity_id || !publication.data_publicacao) {
+      skipped.push({publication_id:publicationId,reason:'Publicação não elegível: confira formato, data e identidade visual ativa.'}); continue;
     }
+    let instructions;
+    try { instructions=validateStudioContract(item?.instructions); validateCloudLayout(instructions); }
+    catch(e) { skipped.push({publication_id:publicationId,reason:e.message}); continue; }
+    if(instructions.artboards.length!==(publication.formato.toLowerCase()==='carrossel'?Number(publication.data?.quantidade_slides||publication.data?.slide_count||4):1)) {
+      skipped.push({publication_id:publicationId,reason:'Quantidade de pranchetas diferente da publicação.'}); continue;
+    }
+    const responsibleId = publication.data?.responsavel_arte_id || publication.responsavel_id || publication.client_responsible_id || '';
+    if(!responsibleId || !(await query('SELECT 1 FROM colaboradores WHERE registro_id=$1',[responsibleId])).rows.length){
+      skipped.push({publication_id:publicationId,reason:'Defina um responsável pela arte ou pelo cliente antes de gerar.'});continue;
+    }
+    const valid=await query(`SELECT id FROM studio_jobs WHERE publication_id=$1 AND status='PSD disponível' AND expires_at>now() AND publication_fingerprint=$2 LIMIT 1`,[publicationId,publication.fingerprint]);
+    if(valid.rows[0]&&item.force_new_version!==true){skipped.push({publication_id:publicationId,job_id:valid.rows[0].id,reason:'PSD válido já disponível.'});continue;}
     const latest = await query('SELECT COALESCE(MAX(output_version),0)::int AS version FROM studio_jobs WHERE publication_id=$1', [publicationId]);
     const outputVersion = Math.max(1, Number(latest.rows[0]?.version || 0) + 1);
-    const dedupeKey = sha(`${publicationId}:${publication.identity_id}:${publication.identity_version}:${JSON.stringify(instructions)}`);
+    const dedupeKey = sha(`cloud:${publicationId}:${publication.identity_id}:${publication.identity_version}:${JSON.stringify(instructions)}`);
     const active = await query('SELECT id,status FROM studio_jobs WHERE dedupe_key=$1 AND status=ANY($2::text[]) LIMIT 1', [dedupeKey, ACTIVE_JOB_STATUSES]);
     if (active.rows[0]) { skipped.push({ publication_id: publicationId, job_id: active.rows[0].id, reason: 'Demanda equivalente já está ativa.' }); continue; }
     const id = `studio_job_${crypto.randomUUID()}`;
-    const status = workstationId ? 'Aguardando geração' : 'Aguardando computador';
     const saved = await query(`INSERT INTO studio_jobs(id,publication_id,client_id,responsible_id,workstation_id,publication_date,title,format,artboard_count,
-      identity_id,identity_version,contract_version,instructions,status,output_version,output_policy,dedupe_key,created_by)
-      VALUES($1,$2,$3,$4,NULLIF($5,''),$6,$7,$8,$9,$10,$11,'1.0',$12::jsonb,$13,$14,'new_version',$15,$16) RETURNING *`,
-      [id, publicationId, publication.cliente_id, responsibleId, workstationId, publication.data_publicacao, publication.titulo, publication.formato,
-        instructions.artboards.length, publication.identity_id, publication.identity_version, JSON.stringify(instructions), status, outputVersion, dedupeKey, actor]);
+      identity_id,identity_version,contract_version,instructions,status,output_version,output_policy,dedupe_key,created_by,execution_mode,publication_fingerprint)
+      VALUES($1,$2,$3,$4,NULL,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,'Aguardando geração',$13,'new_version',$14,$15,'cloud',$16) ON CONFLICT DO NOTHING RETURNING *`,
+      [id, publicationId, publication.cliente_id, responsibleId, publication.data_publicacao, publication.titulo, publication.formato,
+        instructions.artboards.length, publication.identity_id, publication.identity_version,instructions.contract_version,JSON.stringify(instructions),outputVersion,dedupeKey,actor,publication.fingerprint]);
+    if(!saved.rows[0]){skipped.push({publication_id:publicationId,reason:'Já há uma geração concorrente. Consulte a fila.'});continue;}
     await query(`INSERT INTO studio_job_events(job_id,event_type,message,data) VALUES($1,'queued','Demanda adicionada à fila',$2::jsonb)`, [id, JSON.stringify({ actor })]);
     created.push(jobView(saved.rows[0]));
   }
@@ -406,6 +418,13 @@ async function retryJobs(query, ids, actor, createNewVersion = true) {
     const found = await query(`SELECT * FROM studio_jobs WHERE id=$1 LIMIT 1`, [id]);
     const old = found.rows[0];
     if (!old) throw new Error(`Demanda não encontrada: ${id}`);
+    if(old.execution_mode==='cloud'){
+      if(!['Erro na geração','Erro de upload','Arquivo expirado','Cancelado'].includes(old.status)&&!(old.expires_at&&new Date(old.expires_at)<new Date())) throw new Error('Demanda não pode ser reprocessada no estado atual.');
+      const current=(await query(`SELECT ${fingerprintSql('p')} AS fingerprint FROM publicacoes p WHERE registro_id=$1`,[old.publication_id])).rows[0];
+      if(current?.fingerprint!==old.publication_fingerprint) throw new Error('A publicação mudou. Envie instruções atualizadas.');
+      const job=await enqueueStudioJobs(query,[{publication_id:old.publication_id,instructions:old.instructions,force_new_version:true}],actor);
+      result.push(...job.created); continue;
+    }
     if (old.status !== 'Erro na geração' && old.status !== 'Cancelado') throw new Error(`A demanda ${id} não pode ser reprocessada no status atual.`);
     const outputVersion = createNewVersion === false ? old.output_version : Number(old.output_version || 1) + 1;
     const newId = `studio_job_${crypto.randomUUID()}`;
@@ -423,6 +442,18 @@ async function retryJobs(query, ids, actor, createNewVersion = true) {
 
 export async function callStudioMcpTool(query, name, args = {}, key = {}) {
   await ensureLemeStudioTables(query);
+  if(name==='get_editorial_identity'){
+    const row=(await query('SELECT content,updated_at FROM studio_editorial_identities WHERE client_id=$1',[cleanText(args.client_id,160)])).rows[0];
+    return {handled:true,data:{client_id:args.client_id,identity:row?editorialView(row.content):null,updated_at:row?.updated_at||null}};
+  }
+  if(name==='record_editorial_learning'){
+    const learning=cleanText(args.learning,2000);
+    if(args.approved!==true||!learning) throw new Error('Informe um aprendizado aprovado explicitamente.');
+    await query(`INSERT INTO studio_editorial_identities(client_id,content) VALUES($1,jsonb_build_object('aprendizados',$2::text))
+      ON CONFLICT(client_id) DO UPDATE SET content=jsonb_set(studio_editorial_identities.content,'{aprendizados}',
+       to_jsonb(right(concat_ws(E'\\n',studio_editorial_identities.content->>'aprendizados',$2),12000))),updated_at=now()`,[cleanText(args.client_id,160),learning]);
+    return {handled:true,data:{saved:true,client_id:args.client_id}};
+  }
   if (name === 'search_calendar_publications') {
     const start = dateOnly(args.start_date, 'start_date'); const end = dateOnly(args.end_date, 'end_date');
     const days = Math.round((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86400000) + 1;
@@ -431,11 +462,11 @@ export async function callStudioMcpTool(query, name, args = {}, key = {}) {
   }
   if (name === 'list_visual_identities') { const identities = await listIdentities(query, args); return { handled: true, data: { identities, count: identities.length } }; }
   if (name === 'get_visual_identity') {
-    const identity = await getIdentity(query, cleanText(args.client_id, 160));
+    const identity = await getIdentity(query, cleanText(args.client_id, 160),false,'',true);
     if (!identity) throw new Error('Identidade visual não encontrada.'); return { handled: true, data: { identity } };
   }
   if (name === 'list_visual_references') {
-    const identity = await getIdentity(query, cleanText(args.client_id, 160), args.include_previews === true, cleanText(args.category, 80));
+    const identity = await getIdentity(query, cleanText(args.client_id, 160), args.include_previews === true, cleanText(args.category, 80),true);
     if (!identity) throw new Error('Identidade visual não encontrada.'); return { handled: true, data: { client_id: identity.client_id, references: identity.references, count: identity.references.length } };
   }
   if (name === 'list_studio_workstations') { const workstations = await listWorkstations(query, { responsible_id: args.responsible_id, online_only: args.online_only === true }); return { handled: true, data: { workstations, count: workstations.length } }; }
@@ -466,8 +497,8 @@ export function registerLemeStudio(app, deps) {
   app.get('/api/studio/overview', async (req, res) => {
     await ready();
     const filters = req.query || {};
-    const [identities, workstations, jobs] = await Promise.all([listIdentities(query, { client_id: filters.client_id }), listWorkstations(query, { responsible_id: filters.responsible_id }), listJobs(query, filters)]);
-    res.json(ok({ identities, workstations, jobs, statuses: STUDIO_JOB_STATUSES, reference_categories: REFERENCE_CATEGORIES }));
+    const [identities,jobs,cloud]=await Promise.all([listIdentities(query,{client_id:filters.client_id}),listJobs(query,{...filters,cloud_only:true}),cloudOverview(query)]);
+    res.json(ok({ identities, jobs, cloud, statuses: STUDIO_JOB_STATUSES, reference_categories: REFERENCE_CATEGORIES }));
   });
   app.get('/api/studio/visual-identities', async (req, res) => { await ready(); const identities = await listIdentities(query, req.query); res.json(ok({ identities })); });
   app.get('/api/studio/visual-identities/:clientId', async (req, res) => {
@@ -495,20 +526,30 @@ export function registerLemeStudio(app, deps) {
     await ready(); const identityId = cleanText(req.params.identityId, 160); const identity = await query('SELECT id FROM studio_visual_identities WHERE id=$1 LIMIT 1',[identityId]);
     if (!identity.rows[0]) fail('Identidade visual não encontrada.',404);
     const body=asObject(req.body); const category=cleanText(body.category,80); if(!REFERENCE_CATEGORIES.includes(category)) fail('Categoria de referência inválida.');
-    const file=bufferFromBase64(body.file_base64); const preview=bufferFromBase64(body.preview_base64,3*1024*1024); if(!file&&!preview) fail('Envie um arquivo ou uma prévia.');
+    const file=bufferFromBase64(body.file_base64); const fileMime=referenceMime(file);
+    const preview=bufferFromBase64(body.preview_base64,3*1024*1024)||(['image/png','image/jpeg'].includes(fileMime)&&file.length<=3*1024*1024?file:null);
+    const previewMime=referenceMime(preview);
+    if((!file&&!preview)||(file&&!fileMime)||(preview&&!['image/png','image/jpeg'].includes(previewMime))) fail('Envie um arquivo PNG, JPG ou PSD e use somente PNG ou JPG na prévia.');
     const id=`studio_ref_${crypto.randomUUID()}`;
-    const saved=await query(`INSERT INTO studio_visual_references(id,identity_id,category,name,description,mime_type,file_name,file_size,file_content,preview_mime_type,preview_content,composition_metadata,sort_order)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13) RETURNING *,octet_length(preview_content) AS preview_size`,[id,identityId,category,cleanText(body.name,200)||cleanText(body.file_name,200),
-        cleanText(body.description,2000),cleanText(body.mime_type,120),cleanText(body.file_name,240),file?.length||0,file,cleanText(body.preview_mime_type,120),preview,
-        JSON.stringify(asObject(body.composition_metadata)),Number(body.sort_order||0)]);
+    const saved=await query(`INSERT INTO studio_visual_references(id,identity_id,category,name,description,mime_type,file_name,file_size,file_content,preview_mime_type,preview_content,composition_metadata,sort_order,mcp_approved)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14) RETURNING *,octet_length(preview_content) AS preview_size`,[id,identityId,category,cleanText(body.name,200)||cleanText(body.file_name,200),
+        cleanText(body.description,2000),fileMime,cleanText(body.file_name,240),file?.length||0,file,previewMime,preview,
+        JSON.stringify(asObject(body.composition_metadata)),Number(body.sort_order||0),body.mcp_approved===true]);
     broadcastRealtime('studio_visual_references','created',id,{identity_id:identityId}); res.status(201).json(ok({reference:referenceView(saved.rows[0])}));
   });
   app.delete('/api/studio/references/:referenceId',async(req,res)=>{await ready();const removed=await query('DELETE FROM studio_visual_references WHERE id=$1 RETURNING id',[req.params.referenceId]);if(!removed.rows[0])fail('Referência não encontrada.',404);res.json(ok({deleted:true,id:removed.rows[0].id}));});
+  app.patch('/api/studio/references/:referenceId',async(req,res)=>{
+    const saved=await query('UPDATE studio_visual_references SET mcp_approved=$2 WHERE id=$1 RETURNING id',[req.params.referenceId,req.body?.mcp_approved===true]);
+    if(!saved.rowCount)fail('Referência não encontrada.',404);
+    res.json(ok());
+  });
   app.get('/api/studio/references/:referenceId/:kind(file|preview)',async(req,res)=>{
     await ready();const found=await query('SELECT file_content,mime_type,file_name,preview_content,preview_mime_type FROM studio_visual_references WHERE id=$1 LIMIT 1',[req.params.referenceId]);
     if(!found.rows[0])fail('Referência não encontrada.',404);const preview=req.params.kind==='preview';const content=preview?found.rows[0].preview_content:found.rows[0].file_content;
-    if(!content)fail('Arquivo não disponível.',404);res.type(preview?(found.rows[0].preview_mime_type||'image/png'):(found.rows[0].mime_type||'application/octet-stream'));
-    if(!preview)res.setHeader('Content-Disposition',`attachment; filename="${cleanText(found.rows[0].file_name,200).replace(/["\\]/g,'_')||'referencia'}"`);res.send(content);
+    const mime=referenceMime(content);
+    if(!content||(preview&&!['image/png','image/jpeg'].includes(mime)))fail('Arquivo não disponível.',404);
+    res.set('Cache-Control','private, no-store').type(preview?mime:'application/octet-stream');
+    if(!preview)res.attachment((cleanText(found.rows[0].file_name,200).split(/[/\\]/).pop()||'referencia')).type('application/octet-stream');res.send(content);
   });
   app.get('/api/studio/workstations',async(req,res)=>{await ready();res.json(ok({workstations:await listWorkstations(query,req.query)}));});
   app.post('/api/studio/workstations',async(req,res)=>{
@@ -525,7 +566,16 @@ export function registerLemeStudio(app, deps) {
   });
   app.get('/api/studio/jobs',async(req,res)=>{await ready();res.json(ok({jobs:await listJobs(query,req.query)}));});
   app.post('/api/studio/jobs',async(req,res)=>{await ready();const result=await enqueueStudioJobs(query,asArray(req.body?.jobs),req.auth?.colaborador_id||req.auth?.usuario||'sistema');broadcastRealtime('studio_jobs','queued','',{count:result.count});res.status(201).json(ok(result));});
-  app.post('/api/studio/jobs/retry',async(req,res)=>{await ready();const jobs=await retryJobs(query,req.body?.job_ids,req.auth?.colaborador_id||'sistema',req.body?.create_new_version!==false);broadcastRealtime('studio_jobs','retried','',{count:jobs.length});res.json(ok({jobs,count:jobs.length}));});
+  app.post('/api/studio/jobs/retry',async(req,res)=>{
+    await ready();
+    const ids=asArray(req.body?.job_ids).map(String).slice(0,50);
+    const rows=(await query(`SELECT j.id,COALESCE(NULLIF(p.data->>'responsavel_arte_id',''),NULLIF(p.responsavel_id,''),c.responsavel_id) AS owner_id
+      FROM studio_jobs j JOIN publicacoes p ON p.registro_id=j.publication_id JOIN clientes c ON c.registro_id=p.cliente_id WHERE j.id=ANY($1::text[])`,[ids])).rows;
+    if(!ids.length||rows.length!==new Set(ids).size||rows.some(row=>!canUse(req,row)))fail('Sem permissão para reprocessar a demanda.',403);
+    const jobs=await retryJobs(query,ids,req.auth.colaborador_id,req.body?.create_new_version!==false);
+    if(!jobs.length)fail('Não foi possível enfileirar outra versão.',409);
+    broadcastRealtime('studio_jobs','retried','',{count:jobs.length});res.json(ok({jobs,count:jobs.length}));
+  });
 
   app.post('/api/studio/executor/register',requireExecutor(async(req,res)=>{
     const station=req.studioStation;const version=cleanText(req.body?.executor_version,80);const saved=await query(`UPDATE studio_workstations SET status='Online',available=true,executor_version=$2,
@@ -539,9 +589,9 @@ export function registerLemeStudio(app, deps) {
   app.post('/api/studio/executor/jobs/reserve',requireExecutor(async(req,res)=>{
     const station=req.studioStation;if(!station.available) return res.json(ok({job:null,message:'Estação indisponível.'}));
     await query(`UPDATE studio_jobs SET status='Aguardando geração',locked_by='',lock_expires_at=NULL,error_message='Reserva expirada; devolvida à fila.',updated_at=now()
-      WHERE status='Gerando PSD' AND lock_expires_at<now()`);
+      WHERE execution_mode='local' AND status='Gerando PSD' AND lock_expires_at<now()`);
     const reserved=await query(`UPDATE studio_jobs SET status='Gerando PSD',locked_by=$1,lock_expires_at=now()+interval '5 minutes',started_at=COALESCE(started_at,now()),
-      attempts=attempts+1,updated_at=now() WHERE id=(SELECT id FROM studio_jobs WHERE status IN ('Aguardando geração','Aguardando computador')
+      attempts=attempts+1,updated_at=now() WHERE id=(SELECT id FROM studio_jobs WHERE execution_mode='local' AND status IN ('Aguardando geração','Aguardando computador')
       AND (workstation_id IS NULL OR workstation_id=$1) AND (responsible_id='' OR responsible_id=$2) ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *`,[station.id,station.collaborator_id]);
     const job=reserved.rows[0];if(job)await query(`INSERT INTO studio_job_events(job_id,event_type,message,data) VALUES($1,'reserved','Demanda reservada pela estação',$2::jsonb)`,[job.id,JSON.stringify({workstation_id:station.id})]);
     res.json(ok({job:job?jobView(job):null,lease_seconds:300}));

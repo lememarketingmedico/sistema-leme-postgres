@@ -1,0 +1,187 @@
+import crypto from 'node:crypto';
+import { S3Client, PutObjectCommand, HeadObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+
+export const CLOUD_ACTIVE = ['Aguardando geração','Gerando PSD','Enviando ao armazenamento'];
+export const psdFormat = value => ['post único','carrossel'].includes(String(value).toLowerCase());
+export const editorialFields = ['tom_de_voz','estilo','linguagem','legendas_aprovadas','carrosseis_aprovados','titulos','ganchos','texto_por_slide','estruturas','ctas','temas','correcoes','evitar','aprendizados','prompts'];
+export const editorialView = value => Object.fromEntries(editorialFields.map(k => [k, typeof value?.[k] === 'string' ? value[k].slice(0,12000) : '']));
+export function validateCloudLayout(contract){
+  const boards=contract.artboards;
+  const width=boards.reduce((n,b)=>n+b.width+64,-64),height=Math.max(...boards.map(b=>b.height));
+  if(boards.length>12||width>30000||height>3000||width*height>18000000) throw Error('O PSD excede os limites de dimensão ou pranchetas.');
+  let pixels=0,layers=0;
+  for(const b of boards){
+    pixels+=b.width*b.height;layers+=1;
+    for(const e of [...b.graphic_elements,...b.photo_placeholders]){
+      const w=e.w??e.width,h=e.h??e.height;
+      if(![e.x,e.y,w,h].every(Number.isFinite)||e.x<0||e.y<0||w<1||h<1||e.x+w>b.width||e.y+h>b.height||!['rectangle','ellipse','line'].includes(e.type||'rectangle')) throw Error('Forma inválida ou fora da prancheta.');
+      pixels+=w*h;layers++;
+    }
+    for(const t of b.text_layers){
+      if(!t.font_postscript||t.size<8||t.size>400||!Number.isFinite(t.size)||!Number.isFinite(t.x)||!Number.isFinite(t.y)||t.x<0||t.y<0||t.x>=b.width||t.y>=b.height) throw Error('Informe a fonte PostScript e a posição/tamanho válidos para cada texto.');
+      if(t.highlights.length>20||t.highlights.some(h=>typeof h?.text!=='string'||!h.text||!t.content.includes(h.text)||!/^#[\da-f]{6}$/i.test(h.color))) throw Error('Destaque inválido: indique texto presente na camada e cor em HEX.');
+      layers++;pixels+=Math.min(b.width-t.x,t.max_width||t.width||b.width)*Math.min(b.height-t.y,t.height||b.height);
+    }
+  }
+  if(layers>160||pixels>28000000) throw Error('A composição excede o orçamento de camadas ou memória.');
+}
+export const fingerprintSql = p => `md5(jsonb_build_array(${p}.cliente_id,${p}.titulo,${p}.formato,${p}.data_publicacao,${p}.data->>'tema',${p}.data->>'legenda',${p}.data->>'texto_carrossel',${p}.data->>'observacoes',${p}.data->>'quantidade_slides')::text)`;
+export const effectiveStatusSql = (j,p) => `CASE WHEN ${j}.status='PSD disponível' AND ${j}.expires_at<=now() THEN 'Arquivo expirado' WHEN ${j}.status='PSD disponível' AND ${j}.publication_fingerprint<>${fingerprintSql(p)} THEN 'PSD desatualizado' ELSE ${j}.status END`;
+const MAX_BYTES = 64 * 1024 * 1024;
+const MAX_ATTEMPTS = 3;
+let r2;
+function storage() {
+  if (process.env.R2_ENABLED !== 'true' || !['R2_ENDPOINT','R2_BUCKET','R2_ACCESS_KEY_ID','R2_SECRET_ACCESS_KEY'].every(k=>process.env[k])) return null;
+  return r2 ||= new S3Client({endpoint:process.env.R2_ENDPOINT,region:process.env.R2_REGION||'auto',forcePathStyle:true,
+    requestChecksumCalculation:'WHEN_REQUIRED',responseChecksumValidation:'WHEN_REQUIRED',
+    credentials:{accessKeyId:process.env.R2_ACCESS_KEY_ID,secretAccessKey:process.env.R2_SECRET_ACCESS_KEY}});
+}
+const bucket = () => process.env.R2_BUCKET;
+const pathSegment = value => Buffer.from(String(value)).toString('base64url');
+const safeName = s => String(s||'').replace(/[\u0000-\u001f\u007f/\\:*?"<>|]/g,' ').trim();
+const dayString = d => d instanceof Date ? d.toISOString().slice(0,10) : String(d).slice(0,10);
+const fileName = j => `${safeName(j.client_name).slice(0,70)} - ${dayString(j.publication_date).split('-').reverse().join('-')} - ${safeName(j.title).slice(0,95)} - v${j.output_version}.psd`;
+const ttl = () => Math.max(30,Math.min(300,Number(process.env.R2_DOWNLOAD_EXPIRY_SECONDS)||300));
+const downloadHeader = name => "attachment; filename=\"publicacao.psd\"; filename*=UTF-8''"+encodeURIComponent(name).replace(/['()*]/g,c=>'%'+c.charCodeAt(0).toString(16));
+function tokenMatches(header) {
+  const expected = process.env.STUDIO_WORKER_TOKEN || '';
+  const hash = v => crypto.createHash('sha256').update(v).digest();
+  return expected.length >= 32 && crypto.timingSafeEqual(hash('Bearer '+expected), hash(String(header||'')));
+}
+export const canUse = (req, row) => req.auth?.type === 'session' && !!req.auth.colaborador_id &&
+  (row.owner_id === req.auth.colaborador_id || String(process.env.STUDIO_ADMIN_COLLABORATOR_IDS||'').split(',').map(x=>x.trim()).includes(req.auth.colaborador_id));
+const fileView = j => ({id:j.id,publication_id:j.publication_id,status:j.display_status||j.status,size:Number(j.file_bytes||0),
+  version:j.output_version,artboards:j.artboard_count,created_at:j.completed_at,expires_at:j.expires_at,error:j.error_message||''});
+export async function cloudOverview(query){
+  return {...(await query(`SELECT
+    (SELECT count(*)::int FROM studio_editorial_identities) AS editorial,
+    COALESCE((SELECT last_seen_at>now()-interval '3 minutes' FROM studio_cloud_worker_state WHERE id=true),false) AS worker_online,
+    count(*) FILTER(WHERE j.status='Aguardando geração')::int AS queued,
+    count(*) FILTER(WHERE j.status IN ('Gerando PSD','Enviando ao armazenamento'))::int AS running,
+    count(*) FILTER(WHERE ${effectiveStatusSql('j','p')}='PSD disponível')::int AS available,
+    count(*) FILTER(WHERE j.status IN ('Erro na geração','Erro de upload'))::int AS failed,
+    count(*) FILTER(WHERE j.status='PSD disponível' AND j.expires_at BETWEEN now() AND now()+interval '3 days')::int AS expiring,
+    COALESCE(sum(j.file_bytes) FILTER(WHERE j.completed_at IS NOT NULL AND j.expires_at>now()),0) AS bytes
+    FROM studio_jobs j JOIN publicacoes p ON p.registro_id=j.publication_id WHERE j.execution_mode='cloud'`)).rows[0],r2_configured:!!storage()};
+}
+
+export function registerStudioCloud(app,{query,fail,ok,enqueue}) {
+  app.get('/api/studio/editorial/:clientId',async(req,res)=>{
+    const row=(await query('SELECT content FROM studio_editorial_identities WHERE client_id=$1',[req.params.clientId])).rows[0];
+    res.json(ok({identity:editorialView(row?.content)}));
+  });
+  app.put('/api/studio/editorial/:clientId',async(req,res)=>{
+    const owner=(await query('SELECT responsavel_id AS owner_id FROM clientes WHERE registro_id=$1',[req.params.clientId])).rows[0];
+    if(!owner||!canUse(req,owner)) fail('Sem permissão para editar esta identidade.',403);
+    const identity=editorialView(req.body?.identity);
+    await query(`INSERT INTO studio_editorial_identities(client_id,content) VALUES($1,$2)
+      ON CONFLICT(client_id) DO UPDATE SET content=EXCLUDED.content,updated_at=now()`,[req.params.clientId,identity]);
+    res.json(ok({identity}));
+  });
+  const worker = fn => async(req,res)=>{
+    res.set('Cache-Control','no-store');
+    if(!tokenMatches(req.headers.authorization)) fail('Gerador não autorizado.',401);
+    return fn(req,res);
+  };
+  const readJob = async(id,publication=false) => (await query(`SELECT j.*,c.nome_cliente AS client_name,
+    COALESCE(NULLIF(p.data->>'responsavel_arte_id',''),NULLIF(p.responsavel_id,''),c.responsavel_id) AS owner_id,
+    ${effectiveStatusSql('j','p')} AS display_status FROM studio_jobs j JOIN publicacoes p ON p.registro_id=j.publication_id
+    JOIN clientes c ON c.registro_id=p.cliente_id WHERE j.execution_mode='cloud' AND ${publication?'j.publication_id':'j.id'}=$1
+    ORDER BY j.output_version DESC LIMIT 1`,[id])).rows[0];
+  const uploaded = async j => {
+    try { return await storage().send(new HeadObjectCommand({Bucket:bucket(),Key:j.object_key}),{abortSignal:AbortSignal.timeout(10000)}); }
+    catch(e) {
+      if(e.$metadata?.httpStatusCode===404) return null;
+      fail('Não foi possível confirmar o arquivo no armazenamento.',503);
+    }
+  };
+  app.post('/api/studio/cloud-worker/reserve',worker(async(req,res)=>{
+    if(!storage()) fail('Armazenamento indisponível.',503);
+    await query(`INSERT INTO studio_cloud_worker_state(id,last_seen_at) VALUES(true,now()) ON CONFLICT(id) DO UPDATE SET last_seen_at=now()`);
+    await query(`UPDATE studio_jobs SET status=CASE WHEN attempts>=$1 THEN 'Erro na geração' ELSE 'Aguardando geração' END,
+      locked_by='',lock_expires_at=NULL,error_message='A geração excedeu o prazo.' WHERE execution_mode='cloud'
+      AND status IN ('Gerando PSD','Enviando ao armazenamento') AND lock_expires_at<=now()`,[MAX_ATTEMPTS]);
+    const lease=crypto.randomUUID();
+    const {rows}=await query(`WITH guard AS MATERIALIZED (SELECT pg_try_advisory_xact_lock(137908) AS locked),
+      next AS (SELECT id FROM studio_jobs WHERE execution_mode='cloud' AND status='Aguardando geração' AND (SELECT locked FROM guard)
+        AND NOT EXISTS(SELECT 1 FROM studio_jobs WHERE execution_mode='cloud' AND status IN ('Gerando PSD','Enviando ao armazenamento'))
+        ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+      UPDATE studio_jobs SET status='Gerando PSD', locked_by=$1,lock_expires_at=now()+interval '5 minutes',attempts=attempts+1,
+        started_at=now(),error_message='',updated_at=now() WHERE id IN (SELECT id FROM next) RETURNING id,instructions`,[lease]).catch(e=>{if(e.code==='23505')return {rows:[]};throw e;});
+    res.json(ok({job:rows[0]?{...rows[0],lease}:null}));
+  }));
+  const claim = async(req,states)=>{
+    const j=(await query(`SELECT * FROM studio_jobs WHERE id=$1 AND execution_mode='cloud' AND locked_by=$2
+      AND lock_expires_at>now() AND status=ANY($3::text[])`,[req.params.id,String(req.body?.lease||''),states])).rows[0];
+    if(!j) fail('Reserva inválida ou expirada.',409);
+    return j;
+  };
+  app.post('/api/studio/cloud-worker/:id/upload',worker(async(req,res)=>{
+    const j=await claim(req,['Gerando PSD']);
+    const bytes=req.body?.bytes; const digest=String(req.body?.sha256||'');
+    if(!Number.isSafeInteger(bytes)||bytes<26||bytes>MAX_BYTES||!/^[a-f0-9]{64}$/.test(digest)) fail('Metadados do PSD inválidos.');
+    const prefix=(process.env.R2_PSD_PREFIX||'psds/').replace(/\/+$/,'')+'/';
+    const key=`${prefix}${pathSegment(j.client_id)}/${dayString(j.publication_date).slice(0,7).replace('-','/')}/${pathSegment(j.publication_id)}/v${j.output_version}-${j.locked_by}.psd`;
+    const command=new PutObjectCommand({Bucket:bucket(),Key:key,ContentLength:bytes,IfNoneMatch:'*',Metadata:{sha256:digest}});
+    const headers=new Set(['content-length','if-none-match','x-amz-meta-sha256']);
+    const url=await getSignedUrl(storage(),command,{expiresIn:120,signableHeaders:headers,unhoistableHeaders:new Set(['x-amz-meta-sha256'])});
+    if(!(await query(`UPDATE studio_jobs SET status='Enviando ao armazenamento',object_key=$3,file_bytes=$4,generated_file_fingerprint=$5,updated_at=now()
+      WHERE id=$1 AND locked_by=$2 AND lock_expires_at>now() AND status='Gerando PSD'`,[j.id,j.locked_by,key,bytes,digest])).rowCount) fail('Reserva expirada.',409);
+    res.json(ok({url,headers:{'Content-Length':String(bytes),'If-None-Match':'*','x-amz-meta-sha256':digest}}));
+  }));
+  app.post('/api/studio/cloud-worker/:id/complete',worker(async(req,res)=>{
+    const j=await claim(req,['Enviando ao armazenamento']);
+    const head=await uploaded(j);
+    if(!head || Number(head.ContentLength)!==Number(j.file_bytes) || head.Metadata?.sha256!==j.generated_file_fingerprint) fail('Objeto ausente ou divergente.',409);
+    const full=await readJob(j.id);
+    const filename=fileName(full);
+    const days=Math.max(1,Math.min(30,Number(process.env.R2_RETENTION_DAYS)||30));
+    if(!(await query(`UPDATE studio_jobs SET status='PSD disponível',progress=100,generated_file_name=$3,completed_at=now(),error_message='',
+      updated_at=now(),expires_at=now()+$4::int*interval '1 day',locked_by='',lock_expires_at=NULL WHERE id=$1 AND locked_by=$2 AND lock_expires_at>now()
+      AND status='Enviando ao armazenamento'`,[j.id,j.locked_by,filename,days])).rowCount) fail('Reserva expirada.',409);
+    res.json(ok());
+  }));
+  app.post('/api/studio/cloud-worker/:id/error',worker(async(req,res)=>{
+    const j=await claim(req,['Gerando PSD','Enviando ao armazenamento']);
+    const uploading=j.status==='Enviando ao armazenamento';
+    const safeErrors={'font':'Fonte indisponível no gerador.','layout':'O texto ou elemento não cabe na prancheta.','contract':'O contrato contém uma composição não suportada.','timeout':'O gerador excedeu o prazo.'};
+    const error=uploading?'Falha ao enviar ou confirmar o arquivo no R2.':safeErrors[req.body?.code]||'Falha ao gerar o PSD.';
+    const status=uploading?(j.attempts<MAX_ATTEMPTS?'Aguardando geração':'Erro de upload'):'Erro na geração';
+    await query(`UPDATE studio_jobs SET status=$3,error_message=$4,locked_by='',lock_expires_at=NULL,updated_at=now()
+      WHERE id=$1 AND locked_by=$2 AND lock_expires_at>now()`,[j.id,j.locked_by,status,error]);
+    res.json(ok());
+  }));
+  app.post('/api/studio/psd-status',async(req,res)=>{
+    if(req.auth?.type!=='session') fail('Sessão obrigatória.',401);
+    res.set('Cache-Control','no-store');
+    const ids=Array.isArray(req.body?.ids)?req.body.ids.filter(v=>typeof v==='string'&&v.length<=160).slice(0,200):[];
+    const {rows}=await query(`SELECT DISTINCT ON (j.publication_id) j.id,j.publication_id,j.status,j.output_version,j.file_bytes,j.artboard_count,j.expires_at,j.completed_at,j.error_message,
+      COALESCE(NULLIF(p.data->>'responsavel_arte_id',''),NULLIF(p.responsavel_id,''),c.responsavel_id) AS owner_id,
+      ${effectiveStatusSql('j','p')} AS display_status FROM studio_jobs j JOIN publicacoes p ON p.registro_id=j.publication_id
+      JOIN clientes c ON c.registro_id=p.cliente_id WHERE j.execution_mode='cloud' AND j.publication_id=ANY($1::text[])
+      ORDER BY j.publication_id,j.output_version DESC`,[ids]);
+    res.json(ok({files:rows.filter(j=>canUse(req,j)).map(fileView)}));
+  });
+  app.post('/api/studio/publications/:id/download',async(req,res)=>{
+    res.set('Cache-Control','no-store');
+    const j=await readJob(req.body?.job_id||req.params.id,!req.body?.job_id);
+    if(!j||j.publication_id!==req.params.id||!canUse(req,j)) fail('PSD não encontrado para este usuário.',404);
+    if(j.display_status!=='PSD disponível') fail(j.display_status,409);
+    if(!storage()) fail('Armazenamento indisponível.',503);
+    if(!await uploaded(j)) {
+      await query("UPDATE studio_jobs SET status='Arquivo expirado' WHERE id=$1 AND status='PSD disponível'",[j.id]);
+      fail('Arquivo expirado. Gere uma nova versão.',410);
+    }
+    const url=await getSignedUrl(storage(),new GetObjectCommand({Bucket:bucket(),Key:j.object_key,ResponseContentDisposition:downloadHeader(j.generated_file_name)}),{expiresIn:ttl()});
+    res.json(ok({url}));
+  });
+  app.post('/api/studio/publications/:id/regenerate',async(req,res)=>{
+    const j=await readJob(req.params.id,true);
+    if(!j||!canUse(req,j)) fail('PSD não encontrado para este usuário.',404);
+    if(!['Arquivo expirado','Erro na geração','Erro de upload'].includes(j.display_status)) fail('Use o projeto do cliente para gerar instruções atualizadas.',409);
+    const current=(await query(`SELECT ${fingerprintSql('p')} AS fingerprint FROM publicacoes p WHERE registro_id=$1`,[j.publication_id])).rows[0];
+    if(current?.fingerprint!==j.publication_fingerprint) fail('O conteúdo mudou. Gere instruções atualizadas no ChatGPT.',409);
+    res.json(ok(await enqueue(query,[{publication_id:j.publication_id,instructions:j.instructions,force_new_version:true}],req.auth.colaborador_id)));
+  });
+}

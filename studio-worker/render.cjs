@@ -1,0 +1,138 @@
+'use strict';
+// Motor do piloto v0.3: os bitmaps são caches; camadas vetoriais e texto permanecem nativos.
+const fs=require('node:fs');
+const path=require('node:path');
+const assert=require('node:assert/strict');
+const {createCanvas,GlobalFonts}=require('@napi-rs/canvas');
+const {initializeCanvas,writePsdBuffer,readPsd}=require('ag-psd');
+initializeCanvas(createCanvas);
+const px=value=>({units:'Pixels',value});
+const rgb=h=>({r:parseInt(h.slice(1,3),16),g:parseInt(h.slice(3,5),16),b:parseInt(h.slice(5,7),16)});
+const validColor=v=>typeof v==='string'&&/^#[\da-f]{6}$/i.test(v);
+const palette=(value,fallback)=>{const c=value===''||value==null?fallback:value;assert(validColor(c),'Cor inválida');return c;};
+const fonts=new Map();
+for(const ps of ['DejaVuSans','DejaVuSans-Bold']){
+ const installed='/usr/share/fonts/truetype/dejavu/'+ps+'.ttf';
+ if(fs.existsSync(installed)&&GlobalFonts.registerFromPath(installed,ps))fonts.set(ps,ps);
+}
+const dir=process.env.STUDIO_FONTS_DIR||'/fonts';
+if(fs.existsSync(path.join(dir,'fonts.json'))) {
+ const manifest=JSON.parse(fs.readFileSync(path.join(dir,'fonts.json'),'utf8'));
+ for(const [postscript,file] of Object.entries(manifest)){
+  assert(typeof file==='string'&&path.basename(file)===file&&/\.(otf|ttf)$/i.test(file),'Arquivo de fonte inválido');
+  const alias='LEME_'+fonts.size;
+  if(GlobalFonts.registerFromPath(path.join(dir,file),alias)) fonts.set(postscript,alias);
+ }
+}
+function rect(name,x,y,w,h,color,gradient,shape='rectangle'){
+ const c=createCanvas(w,h),ctx=c.getContext('2d');
+ const corners=[[x,y],[x+w,y],[x+w,y+h],[x,y+h]];
+ let points=corners.map(([a,b])=>({linked:false,points:[a,b,a,b,a,b]}));
+ ctx.beginPath();
+ if(shape==='ellipse'){
+  const rx=w/2,ry=h/2,a=x+rx,b=y+ry,k=.55228475;
+  points=[
+   [a-k*rx,y,a,y,a+k*rx,y],[x+w,b-k*ry,x+w,b,x+w,b+k*ry],
+   [a+k*rx,y+h,a,y+h,a-k*rx,y+h],[x,b+k*ry,x,b,x,b-k*ry]
+  ].map(points=>({linked:true,points}));
+  ctx.ellipse(rx,ry,rx,ry,0,0,Math.PI*2);
+ }else ctx.rect(0,0,w,h);
+ const layer={name,left:x,top:y,canvas:c,vectorFill:{type:'color',color:rgb(color)},
+  vectorMask:{fillStartsWithAllPixels:false,paths:[{open:false,operation:'combine',fillRule:'non-zero',knots:points}]},
+  vectorStroke:{strokeEnabled:false,fillEnabled:true}};
+ if(shape!=='ellipse')layer.vectorOrigination={keyDescriptorList:[{keyShapeInvalidated:false,keyOriginType:1,keyOriginResolution:72,keyOriginShapeBoundingBox:{top:px(y),left:px(x),bottom:px(y+h),right:px(x+w)},keyOriginBoxCorners:corners.map(([x,y])=>({x,y})),transform:[1,0,0,1,0,0]}]};
+ ctx.fillStyle=color;ctx.fill();
+ if(gradient){
+  const angle=Number(gradient.angle??0),scale=Number(gradient.scale??1),opacity=Number(gradient.opacity??1);
+  const start=palette(gradient.start,color),end=palette(gradient.end);
+  assert(Number.isFinite(angle)&&scale>=.1&&scale<=3&&opacity>=0&&opacity<=1,'Degradê inválido');
+  const rad=angle*Math.PI/180,dx=Math.cos(rad)*w*scale/2,dy=-Math.sin(rad)*h*scale/2;
+  const g=ctx.createLinearGradient(w/2-dx,h/2-dy,w/2+dx,h/2+dy);g.addColorStop(0,start);g.addColorStop(1,end);ctx.fillStyle=g;ctx.globalAlpha=opacity;ctx.fill();
+  layer.effects={scale:1,gradientOverlay:[{present:true,showInDialog:true,enabled:true,blendMode:'normal',opacity,align:true,scale,angle,type:'linear',gradient:{name:'LEME — degradê',type:'solid',smoothness:1,colorStops:[{color:rgb(start),location:0,midpoint:.5},{color:rgb(end),location:1,midpoint:.5}],opacityStops:[{opacity:1,location:0,midpoint:.5},{opacity:1,location:1,midpoint:.5}]}}]};
+ }
+ return layer;
+}
+function textLayers(t,x,W,H){
+ const postscript=t.font_postscript||t.font, family=fonts.get(postscript);
+ assert(family,'STUDIO_FONT');
+ const color=palette(t.color,'#000000'), left=Math.round(t.x),top=Math.round(t.y);
+ const maxWidth=Math.min(W-left,t.max_width||t.width||W-left),size=Math.round(t.size);
+ const height=Math.min(H-top,t.height||H-top);
+ assert(size>=8&&size<=400&&left>=0&&top>=0&&maxWidth>0&&height>0,'STUDIO_LAYOUT');
+ const ctx=createCanvas(1,1).getContext('2d');
+ ctx.font=`${size}px "${family}"`;
+ const lines=[];
+ for(const paragraph of t.content.split('\n')){
+  let line='';
+  for(const word of paragraph.split(/\s+/)){
+   assert(ctx.measureText(word).width<=maxWidth,'STUDIO_LAYOUT');
+   if(line&&ctx.measureText(line+' '+word).width>maxWidth){lines.push(line);line=word;}
+   else line+=(line?' ':'')+word;
+  }
+  lines.push(line);
+ }
+ const leading=Number(t.line_height)||Math.ceil(size*1.25);
+ assert(leading>=size&&leading<=size*4&&lines.length*leading<=height,'STUDIO_LAYOUT');
+ const align=['left','center','right'].includes(t.alignment)?t.alignment:'left';
+ return lines.map((line,i)=>{
+  if(!line)return null;
+  const width=Math.ceil(ctx.measureText(line).width), offset=Math.round(align==='right'?maxWidth-width:align==='center'?(maxWidth-width)/2:0);
+  const c=createCanvas(Math.max(1,width),leading),cx=c.getContext('2d');
+  cx.font=ctx.font;cx.fillStyle=color;cx.fillText(line,0,size);
+  const ranges=(t.highlights||[]).map(h=>({start:line.indexOf(h.text),text:h.text,color:h.color})).filter(h=>h.start>=0&&h.text).sort((a,b)=>a.start-b.start);
+  const runs=[];let cursor=0;
+  for(const h of ranges){
+   if(h.start<cursor) continue;
+   if(h.start>cursor)runs.push({length:h.start-cursor,style:{fillColor:rgb(color)}});
+   runs.push({length:h.text.length,style:{fillColor:rgb(h.color)}});
+   cx.fillStyle=h.color;cx.fillText(h.text,ctx.measureText(line.slice(0,h.start)).width,size);
+   cursor=h.start+h.text.length;
+  }
+  if(runs.length&&cursor<line.length)runs.push({length:line.length-cursor,style:{fillColor:rgb(color)}});
+  return {name:lines.length===1?t.name:`${t.name} (${i+1})`,left:x+left+offset,top:top+i*leading,canvas:c,
+   text:{text:line,transform:[1,0,0,1,x+left+offset,top+i*leading+size],style:{font:{name:postscript},fontSize:size,fillColor:rgb(color)},...(runs.length?{styleRuns:runs}:{}),paragraphStyle:{justification:'left'}}};
+ }).filter(Boolean);
+}
+function render(contract){
+ assert(contract.contract_version==='1.0','Versão inválida');
+ let x=0,totalLayers=0,totalPixels=0;const layers=contract.artboards;
+ assert(layers.length>=1&&layers.length<=12,'Limite de pranchetas');
+ const width=layers.reduce((n,b)=>n+b.width+64,-64),height=Math.max(...layers.map(b=>b.height));
+ assert(width<=30000&&height<=3000&&width*height<=18000000,'Limite de canvas');
+ const preview=createCanvas(width,height),ctx=preview.getContext('2d');
+ const boards=layers.map(b=>{
+  const W=b.width,H=b.height;
+  const children=[rect('Fundo',x,0,W,H,palette(b.background?.color,'#FFFFFF'),b.background?.gradient)];
+  const make=(el,placeholder=false)=>{
+   const {x:a,y,w,h}=Object.fromEntries(['x','y','w','h'].map(k=>[k,Math.round(el[k]??el[{w:'width',h:'height'}[k]])]));
+   assert(a>=0&&y>=0&&w>0&&h>0&&a+w<=W&&y+h<=H,'STUDIO_LAYOUT');
+   const type=el.type||'rectangle';assert(['rectangle','ellipse','line'].includes(type),'Forma não suportada');
+   return rect(el.name|| (placeholder?'Espaço para foto':'Forma'),x+a,y,w,h,palette(el.color,placeholder?'#D3E4EF':'#000000'),el.gradient,type);
+  };
+  const top=[...(b.photo_placeholders||[]).map(el=>({layer:make(el,true),z:el.z??0})),...(b.graphic_elements||[]).map(el=>({layer:make(el),z:el.z??10})),
+   ...(b.text_layers||[]).flatMap(t=>textLayers(t,x,W,H).map(layer=>({layer,z:t.z??20})))].sort((a,b)=>a.z-b.z);
+  children.push(...top.map(o=>o.layer));
+  totalLayers+=children.length;totalPixels+=children.reduce((n,l)=>n+l.canvas.width*l.canvas.height,0);
+  assert(totalLayers<=180&&totalPixels<=28000000,'Composição excede orçamento');
+  for(const l of children)ctx.drawImage(l.canvas,l.left,l.top);
+  const board={name:b.name,opened:true,artboard:{rect:{left:x,top:0,right:x+W,bottom:H},color:rgb('#FFFFFF'),backgroundType:1},children};
+  x+=W+64;return board;
+ });
+ const buffer=writePsdBuffer({width,height,canvas:preview,artboards:{count:boards.length,autoExpandEnabled:true,autoNestEnabled:true,autoPositionEnabled:true},children:boards},{invalidateTextLayers:true});
+ assert(buffer.length<=64*1024*1024,'PSD muito grande');
+ const parsed=readPsd(buffer,{skipLayerImageData:true,skipCompositeImageData:true,skipThumbnail:true});
+ assert.equal(parsed.children.length,boards.length);
+ for(const [i,b] of parsed.children.entries()){
+  assert.deepEqual(b.artboard.rect,boards[i].artboard.rect);
+  assert.deepEqual(b.children.map(l=>l.name),boards[i].children.map(l=>l.name));
+  for(const [k,l] of b.children.entries()){
+   const expected=boards[i].children[k];
+   if(expected.text){assert.equal(l.text.text,expected.text.text);assert.equal(l.text.style.font.name,expected.text.style.font.name);}
+   else assert(l.vectorMask&&l.vectorFill);
+   if(expected.effects)assert(l.effects?.gradientOverlay?.[0]?.enabled);
+  }
+ }
+ return buffer;
+}
+module.exports={render};
+if(require.main===module)fs.writeFileSync(process.argv[3],render(JSON.parse(fs.readFileSync(process.argv[2],'utf8'))),{flag:'wx',mode:0o600});

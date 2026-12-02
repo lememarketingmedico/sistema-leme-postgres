@@ -8,7 +8,7 @@ import {
 } from './leme-studio.js';
 
 const MCP_PROTOCOL_VERSION = '2025-06-18';
-const MCP_SERVER_INFO = { name: 'leme-calendar', version: '1.2.0' };
+const MCP_SERVER_INFO = { name: 'leme-calendar', version: '1.3.0' };
 const MAX_RANGE_DAYS = 120;
 const MAX_BATCH = 100;
 const PUBLIC_ORIGIN = String(process.env.PUBLIC_BASE_URL || 'https://sistema.lememarketingmedico.com.br').replace(/\/$/, '');
@@ -181,8 +181,14 @@ function rpcError(id, code, message, data) {
 }
 
 function contentResult(data, message = '') {
+  const images=[];
+  if(Array.isArray(data?.references)) data={...data,references:data.references.map(({preview_data_url,...ref})=>{
+    const match=/^data:(image\/(?:png|jpeg));base64,([A-Za-z0-9+/=]+)$/.exec(preview_data_url||'');
+    if(match&&images.length<3) {images.push({type:'text',text:`Prévia autorizada: ${ref.name} (${ref.id})`},{type:'image',mimeType:match[1],data:match[2]});return {...ref,preview_included:true};}
+    return ref;
+  })};
   return {
-    content: [{ type: 'text', text: message || JSON.stringify(data, null, 2) }],
+    content: [{ type: 'text', text: message || JSON.stringify(data, null, 2) },...images],
     structuredContent: data
   };
 }

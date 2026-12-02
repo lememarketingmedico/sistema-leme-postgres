@@ -13,7 +13,8 @@ import { query, runMigrations, pool } from './db.js';
 import { registerSocialFeed } from './social-feed.js';
 import { registerCommentMonitoring } from './social-comments.js';
 import { registerCalendarMcp } from './calendar-mcp.js';
-import { registerLemeStudio } from './leme-studio.js';
+import { registerLemeStudio, enqueueStudioJobs } from './leme-studio.js';
+import { registerStudioCloud } from './studio-cloud.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -127,7 +128,11 @@ app.get('/api/google/callback', googleBusinessOAuthCallbackHandler);
 app.use(['/api', '/webhook'], (req, res, next) => {
   // Os executores locais usam uma chave individual por estação e fazem somente
   // conexões de saída. Cada endpoint abaixo autentica novamente a estação.
-  if (req.originalUrl.startsWith('/api/studio/executor/')) return next();
+  if (req.originalUrl.startsWith('/api/studio/executor/') || req.originalUrl.startsWith('/api/studio/cloud-worker/')) return next();
+  if (req.originalUrl.startsWith('/api/studio/')) return Promise.resolve(requireAuth(req,res,()=>{
+    if(req.auth?.type!=='session') return res.status(401).json({ok:false,error:'Sessão obrigatória.'});
+    next();
+  })).catch(next);
   return Promise.resolve(requireAuth(req, res, next)).catch(next);
 });
 
@@ -1355,7 +1360,7 @@ app.get('/api/system-health', async (_req, res) => {
   `);
   const sessions = await query(`SELECT COUNT(*)::int AS ativas FROM user_sessions WHERE revoked_at IS NULL AND expires_at > now()`);
   res.json(ok({
-    version: '112.58.0',
+    version: '112.59.0',
     banco: dbSize.rows[0],
     tabelas: tables.rows,
     sessoes_ativas: sessions.rows[0]?.ativas || 0,
@@ -5161,6 +5166,7 @@ registerLemeStudio(app, {
   fail,
   broadcastRealtime
 });
+registerStudioCloud(app,{query,ok,fail,enqueue:enqueueStudioJobs});
 
 
 app.use((req, res, next) => {
@@ -5304,4 +5310,4 @@ await repairCrudWrapperRows();
 await repairPlaintextPasswords();
 await repairPlaintextClientSecrets();
 await seedIfEmpty();
-app.listen(PORT, () => console.log(`Sistema LEME v112.58.0 rodando na porta ${PORT} com LEME Studio e MCP editorial`));
+app.listen(PORT, () => console.log(`Sistema LEME v112.59.0 rodando na porta ${PORT} com LEME Studio`));

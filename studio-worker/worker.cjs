@@ -1,0 +1,47 @@
+'use strict';
+const {mkdtemp,readFile,rm,statfs,writeFile}=require('node:fs/promises');
+const {tmpdir}=require('node:os');
+const path=require('node:path');
+const {execFile}=require('node:child_process');
+const {promisify}=require('node:util');
+const {createHash}=require('node:crypto');
+const base=new URL(process.env.STUDIO_SYSTEM_URL||'https://sistema.lememarketingmedico.com.br');
+const token=process.env.STUDIO_WORKER_TOKEN||'';
+if(token.length<32 || (base.protocol!=='https:' && !(base.protocol==='http:' && process.env.STUDIO_ALLOW_PRIVATE_HTTP==='true'))) throw Error('Configuração do gerador incompleta.');
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+const timeout=Math.max(10,Math.min(110,Number(process.env.STUDIO_RENDER_TIMEOUT_SECONDS)||90))*1000;
+async function api(route,body){
+ const r=await fetch(new URL('/api/studio/cloud-worker/'+route,base),{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(18000)});
+ if(!r.ok) throw Error('Servidor retornou '+r.status);
+ return r.json();
+}
+async function run(job){
+ const route=encodeURIComponent(job.id);
+ let tmp,code='contract';
+ try{
+  const disk=await statfs(tmpdir());
+  if(disk.bavail*disk.bsize<160*1024*1024) throw Error('Espaço temporário insuficiente');
+  tmp=await mkdtemp(path.join(tmpdir(),'leme-psd-'));
+  const input=path.join(tmp,'job.json'), output=path.join(tmp,'output.psd');
+  await writeFile(input,JSON.stringify(job.instructions),{mode:0o600});
+  try{await promisify(execFile)(process.execPath,['--max-old-space-size=384',path.join(__dirname,'render.cjs'),input,output],{timeout,killSignal:'SIGKILL',maxBuffer:16384});}
+  catch(e){code=e.killed?'timeout':/STUDIO_FONT/.test(e.stderr)?'font':/STUDIO_LAYOUT/.test(e.stderr)?'layout':'contract';throw Error('Geração recusada');}
+  const body=await readFile(output);
+  const upload=await api(route+'/upload',{lease:job.lease,bytes:body.length,sha256:createHash('sha256').update(body).digest('hex')});
+  const url=new URL(upload.url);
+  if(url.protocol!=='https:') throw Error('Destino de armazenamento inválido');
+  const put=await fetch(url,{method:'PUT',headers:upload.headers,body,redirect:'error',signal:AbortSignal.timeout(60000)});
+  if(!put.ok) throw Error('R2 recusou o envio');
+  await api(route+'/complete',{lease:job.lease});
+  console.log('PSD enviado',job.id);
+ }catch{
+  try{await api(route+'/error',{lease:job.lease,code});}catch{}
+  console.error('Demanda não concluída',job.id);
+ }finally{if(tmp) await rm(tmp,{recursive:true,force:true});}
+}
+(async()=>{
+ for(;;){
+  try{const {job}=await api('reserve',{});if(job) await run(job);else await wait(5000);}
+  catch(e){console.error('Gerador aguardando servidor:',e.message);await wait(15000);}
+ }
+})();

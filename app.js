@@ -2614,7 +2614,7 @@ function shouldPauseN8nSyncForEditing() {
     'finance-box',
     'finance-movement',
     'analytics-report',
-    'studio-identity'
+    'studio-identity','studio-editorial'
   ].includes(modalType) || modalType.startsWith('crm-');
 }
 
@@ -3796,6 +3796,7 @@ function render(options = {}) {
     applyTheme();
     initAutoGrowTextareas();
     initializeLemeArtCanvases();
+    if(document.querySelector('[data-studio-psd]')) setTimeout(refreshStudioPsdSlots,0);
     if(state.view==='dashboard'&&!state.dashboardNotes.loaded&&!state.dashboardNotes.loading) setTimeout(()=>loadDashboardNotes(),0);
     if(state.view==='studio'&&!state.studio.loaded&&!state.studio.loading) setTimeout(()=>loadLemeStudio(),0);
 
@@ -8931,6 +8932,7 @@ function renderClientCalendar(client, posts) {
         </div>
 
         <div class="calendar-month-actions">
+          ${!isLemeCalendar?`<button class="btn secondary" onclick="copyStudioPsdPrompt('${escapeAttr(client.id)}')">Gerar PSDs do período</button>`:''}
           ${isLemeCalendar ? `<button class="btn ${client.calendar_enabled === true ? '' : 'secondary'}" onclick="toggleLemeCalendarEnabled()">${client.calendar_enabled === true ? 'Calendário ativo' : 'Calendário desativado'}</button>` : ''}
           <button class="btn secondary" onclick="changeMonth(-1)">Anterior</button>
           <button class="btn secondary" onclick="changeMonth(1)">Próximo</button>
@@ -9005,6 +9007,7 @@ function renderClientCalendar(client, posts) {
                           <span class="status-chip ${calendarStatusClass(post.status)}">
                             ${escapeHtml(calendarStatusLabel(post.status))}
                           </span>
+                          ${renderStudioPsdSlot(post,true)}
                         </div>
 
                       </div>
@@ -11511,6 +11514,7 @@ function renderPostPromptActions(post) {
             : '<option value="">Nenhum prompt ativo para este formato</option>'}
         </select>
         <button type="button" class="btn secondary" onclick="copyPromptForPostFromModal('${escapeAttr(post.id || post.registro_id || '')}')">Copiar prompt + abrir ChatGPT</button>
+        ${studioPsdEligible(post)?`<button type="button" class="btn" onclick="copyStudioPsdPrompt('${escapeAttr(post.cliente_id)}','${escapeAttr(post.registro_id||post.id)}')">Gerar PSD pelo ChatGPT</button>`:''}
       </div>
     </div>`;
 }
@@ -12416,6 +12420,7 @@ async function loadLemeStudio(options = {}) {
     state.studio.workstations = data.workstations || [];
     state.studio.jobs = data.jobs || [];
     state.studio.statuses = data.statuses || [];
+    state.studio.cloud = data.cloud || {};
     state.studio.referenceCategories = data.reference_categories || [];
     state.studio.loaded = true;
   } catch (error) {
@@ -12427,7 +12432,7 @@ async function loadLemeStudio(options = {}) {
 }
 
 function setStudioTab(tab) {
-  state.studio.tab = ['identities', 'queue', 'workstations', 'history'].includes(tab) ? tab : 'identities';
+  state.studio.tab = ['identities','editorial','queue','generator','history'].includes(tab) ? tab : 'identities';
   render({ skipAutoSync: true });
 }
 
@@ -12464,14 +12469,14 @@ function renderStudioIdentities() {
 }
 
 function renderStudioQueue(includeFinished = false) {
-  const finished = new Set(['PSD preparado', 'Erro na geração', 'Cancelado']);
+  const finished = new Set(['PSD preparado','PSD disponível','PSD desatualizado','Arquivo expirado','Erro de upload','Erro na geração','Cancelado']);
   const jobs = (state.studio.jobs || []).filter(job => includeFinished ? finished.has(job.status) : !finished.has(job.status));
   if (!jobs.length) return `<div class="empty">${includeFinished ? 'Nenhuma produção concluída ou com erro neste filtro.' : 'A fila está vazia.'}</div>`;
-  return `<div class="table-scroll"><table class="table studio-jobs-table"><thead><tr><th>Publicação</th><th>Cliente</th><th>Responsável</th><th>Formato</th><th>Estação</th><th>Status</th><th>Versão</th><th></th></tr></thead><tbody>
+  return `<div class="table-scroll"><table class="table studio-jobs-table"><thead><tr><th>Publicação</th><th>Cliente</th><th>Responsável</th><th>Formato</th><th>Motor</th><th>Status</th><th>Versão</th><th></th></tr></thead><tbody>
     ${jobs.map(job => `<tr><td><strong>${escapeHtml(job.title || 'Sem título')}</strong><small>${brDate(job.publication_date)}</small></td><td>${escapeHtml(job.client_name || studioClientName(job.client_id))}</td>
       <td>${escapeHtml(job.responsible_name || studioCollaboratorName(job.responsible_id))}</td><td>${escapeHtml(job.format || '')}<small>${Number(job.artboard_count || 1)} prancheta(s)</small></td>
-      <td>${escapeHtml(job.workstation_name || 'Aguardando estação')}</td><td><span class="studio-status ${studioStatusClass(job.status)}">${escapeHtml(job.status)}</span>${job.status === 'Gerando PSD' ? `<small>${Number(job.progress || 0)}%</small>` : ''}${job.error_message ? `<small class="studio-error-text">${escapeHtml(job.error_message)}</small>` : ''}</td>
-      <td>v${Number(job.output_version || 1)}</td><td>${job.status === 'Erro na geração' ? `<button class="btn small" onclick="retryStudioJob('${escapeAttr(job.id)}')">Reprocessar</button>` : ''}</td></tr>`).join('')}
+      <td>${job.execution_mode==='cloud'?'EasyPanel':'Local (legado)'}</td><td><span class="studio-status ${studioStatusClass(job.status)}">${escapeHtml(job.status)}</span>${job.error_message ? `<small class="studio-error-text">${escapeHtml(job.error_message)}</small>` : ''}</td>
+      <td>v${Number(job.output_version || 1)}</td><td>${job.status==='PSD disponível'?`<button class="btn small" onclick="downloadStudioPsd('${escapeAttr(job.publication_id)}','${escapeAttr(job.id)}')">Baixar PSD</button>` : ['Erro na geração','Erro de upload','Arquivo expirado'].includes(job.status)?`<button class="btn small" onclick="retryStudioJob('${escapeAttr(job.id)}')">Reprocessar</button>`:''}</td></tr>`).join('')}
   </tbody></table></div>`;
 }
 
@@ -12494,10 +12499,9 @@ function renderLemeStudioPage() {
   const studio = state.studio;
   if (studio.loading && !studio.loaded) return `<section class="card"><div class="empty">Carregando LEME Studio...</div></section>`;
   const filters = studio.filters || {};
-  const activeJobs = (studio.jobs || []).filter(job => !['PSD preparado', 'Erro na geração', 'Cancelado'].includes(job.status)).length;
-  const online = (studio.workstations || []).filter(item => item.online).length;
-  return `<section class="topbar studio-topbar"><div><p class="eyebrow">Automação criativa</p><h1>LEME Studio</h1><p>Pré-produção de PSDs com instruções declarativas, identidades versionadas e processamento seguro nas estações da equipe.</p></div><button class="btn secondary" onclick="loadLemeStudio()">Atualizar</button></section>
-    <section class="grid cols-3 studio-metrics">${metric('Identidades', studio.identities.length, 'Clientes com identidade cadastrada')}${metric('Na fila', activeJobs, 'Demandas aguardando ou gerando')}${metric('Computadores online', online, `${studio.workstations.length} cadastrados`)}</section>
+  const cloud=studio.cloud||{};
+  return `<section class="topbar studio-topbar"><div><p class="eyebrow">Automação criativa</p><h1>LEME Studio</h1><p>Pré-produção gráfica no EasyPanel, com arquivos privados para download no calendário.</p></div><button class="btn secondary" onclick="loadLemeStudio()">Atualizar</button></section>
+    <section class="grid cols-3 studio-metrics">${metric('Identidades visuais',studio.identities.length,'Clientes cadastrados')}${metric('Identidades editoriais',cloud.editorial||0,'Clientes cadastrados')}${metric('Na fila',cloud.queued||0,'Aguardando geração')}${metric('Processando',cloud.running||0,'Gerando ou enviando')}${metric('PSDs disponíveis',cloud.available||0,`${cloud.expiring||0} expiram em até três dias`)}${metric('Falhas',cloud.failed||0,'Geração ou envio')}</section>
     <section class="card studio-filter-card"><div class="studio-filters">
       <label>Cliente<select class="select" onchange="updateStudioFilter('client_id',this.value)">${studioOptions(getClients(), filters.client_id, 'id', 'nome_cliente', 'Todos')}</select></label>
       <label>Responsável<select class="select" onchange="updateStudioFilter('responsible_id',this.value)">${studioOptions(getCollaborators(), filters.responsible_id, 'id', 'nome', 'Todos')}</select></label>
@@ -12507,8 +12511,8 @@ function renderLemeStudioPage() {
       <label>Até<input class="input" type="date" value="${escapeAttr(filters.end_date||'')}" onchange="updateStudioFilter('end_date',this.value)"></label>
       <div class="studio-filter-actions"><button class="btn" onclick="applyStudioFilters()">Filtrar</button><button class="btn secondary" onclick="resetStudioFilters()">Limpar</button></div>
     </div></section>
-    <div class="tabs studio-tabs"><button class="${studio.tab==='identities'?'active':''}" onclick="setStudioTab('identities')">Identidades visuais</button><button class="${studio.tab==='queue'?'active':''}" onclick="setStudioTab('queue')">Fila de produção</button><button class="${studio.tab==='workstations'?'active':''}" onclick="setStudioTab('workstations')">Computadores conectados</button><button class="${studio.tab==='history'?'active':''}" onclick="setStudioTab('history')">Histórico de produção</button></div>
-    <section class="card studio-content-card">${studio.tab==='identities'?renderStudioIdentities():studio.tab==='queue'?renderStudioQueue(false):studio.tab==='workstations'?renderStudioWorkstations():renderStudioQueue(true)}</section>`;
+    <div class="tabs studio-tabs">${[['identities','Identidades visuais'],['editorial','Identidades editoriais'],['queue','Fila de produção'],['history','PSDs gerados'],['generator','Gerador e armazenamento']].map(([k,label])=>`<button class="${studio.tab===k?'active':''}" onclick="setStudioTab('${k}')">${label}</button>`).join('')}</div>
+    <section class="card studio-content-card">${studio.tab==='identities'?renderStudioIdentities():studio.tab==='queue'?renderStudioQueue(false):studio.tab==='editorial'?`<div class="studio-grid"><div class="card studio-new-identity"><h3>Identidade editorial por cliente</h3><select id="studio_editorial_client" class="select">${studioOptions(getClients(),'','id','nome_cliente','Selecione o cliente')}</select><button class="btn" onclick="openStudioEditorial(val('studio_editorial_client'))">Editar identidade editorial</button></div></div>`:studio.tab==='generator'?`<div class="studio-grid">${metric('Gerador PSD',cloud.worker_online?'Online':'Sem comunicação','Serviço isolado no EasyPanel')}${metric('Cloudflare R2',cloud.r2_configured?'Configurado':'Pendente','Bucket privado')}${metric('Arquivos registrados',`${(Number(cloud.bytes||0)/1048576).toFixed(1)} MB`,'Estimativa dos objetos não expirados')}</div>`:renderStudioQueue(true)}</section>`;
 }
 
 async function openStudioIdentityEditor(clientId) {
@@ -12617,6 +12621,7 @@ function renderStudioIdentityModal() {
     <section class="studio-reference-section"><div class="section-title"><div><p class="eyebrow">Modelos por função</p><h3>Referências visuais</h3><small>Capa, desenvolvimento, destaque e fechamento podem usar composições diferentes.</small></div></div>
       ${identity.id ? `<div class="studio-reference-upload"><input class="input" id="studio_ref_name" placeholder="Nome do modelo"><select class="select" id="studio_ref_category">${(state.studio.referenceCategories||['Post único','Capa de carrossel','Slide de desenvolvimento','Slide de destaque','Slide de fechamento','Outros modelos personalizados']).map(item=>`<option>${escapeHtml(item)}</option>`).join('')}</select><input class="input" id="studio_ref_file" type="file" accept="image/png,image/jpeg,.psd"><input class="input" id="studio_ref_preview" type="file" accept="image/png,image/jpeg"><textarea class="textarea" id="studio_ref_description" placeholder="Quando e como usar este modelo"></textarea><button class="btn" onclick="uploadStudioReference()">Adicionar referência</button></div>` : `<div class="empty">Salve a identidade para liberar o envio de referências.</div>`}
       <div class="studio-reference-list">${refs.map(ref=>`<article><div><strong>${escapeHtml(ref.name)}</strong><small>${escapeHtml(ref.category)} · ${escapeHtml(ref.file_name || 'somente prévia')}</small></div><div>${ref.preview_available?`<button class="btn small secondary" onclick="openStudioReference('${escapeAttr(ref.id)}','preview')">Prévia</button>`:''}${ref.file_name?`<button class="btn small secondary" onclick="openStudioReference('${escapeAttr(ref.id)}','file')">Baixar</button>`:''}<button class="btn small secondary" onclick="deleteStudioReference('${escapeAttr(ref.id)}')">Excluir</button></div></article>`).join('') || '<div class="empty">Nenhuma referência cadastrada.</div>'}</div>
+      ${refs.length?`<div class="studio-reference-upload"><label>Compartilhamento com o ChatGPT <select class="select" id="studio_mcp_ref">${refs.map(r=>`<option value="${escapeAttr(r.id)}">${escapeHtml(r.name)} · ${r.mcp_approved?'Autorizada':'Privada'}</option>`).join('')}</select></label><button class="btn secondary" onclick="toggleStudioReferenceApproval(val('studio_mcp_ref'),true)">Autorizar referência</button><button class="btn secondary" onclick="toggleStudioReferenceApproval(val('studio_mcp_ref'),false)">Retirar autorização</button></div>`:''}
     </section></div></div>`;
 }
 
@@ -12636,6 +12641,7 @@ function renderModal() {
   if (state.modal.type === 'analytics-city') return renderSiteAnalyticsCityModal();
   if (state.modal.type === 'analytics-report') return renderSiteAnalyticsReportModal();
   if (state.modal.type === 'studio-identity') return renderStudioIdentityModal();
+  if (state.modal.type === 'studio-editorial') return renderStudioEditorialModal();
   if (String(state.modal.type || '').startsWith('crm-') && typeof window.crmRenderModal === 'function') return window.crmRenderModal();
   return '';
 }
@@ -13176,6 +13182,7 @@ function renderPostModal() {
         <label>Data de publicação <input class="input" type="date" id="p_data_publicacao" value="${escapeAttr(preDate)}"></label>
         <label class="full">Título <textarea class="textarea post-title-textarea" id="p_titulo" rows="2" oninput="autoGrowTextarea(this); syncLemeArtTextFromPostTitle(this.value)">${escapeHtml(editing?.titulo || '')}</textarea></label>
         <label>Link da pasta no Drive <input class="input" id="p_drive_folder_url" value="${escapeAttr(editing?.drive_folder_url || '')}" placeholder="Cole o link da pasta ou deixe o n8n preencher"></label>
+        ${renderStudioPsdSlot(editing)}
         <label>Formato <select class="select post-visual-select post-format-select ${postFormatClass(selectedFormat)}" id="p_formato" onchange="updatePostVisualSelect(this, 'format')">${FORMATS.map(f => `<option value="${escapeAttr(f)}" ${selectedFormat===f?'selected':''}>${escapeHtml(f)}</option>`).join('')}</select></label>
         <label>Status <select class="select post-visual-select post-status-select ${calendarStatusClass(selectedStatus)}" id="p_status" onchange="updatePostVisualSelect(this, 'status')">${STATUS.map(s => `<option value="${escapeAttr(s)}" ${selectedStatus===s?'selected':''}>${escapeHtml(s)}</option>`).join('')}</select></label>
         <label>${isLemePost ? 'Colaborador' : 'Responsável'} <select class="select" id="p_responsavel_id">${collaboratorOptions(preResp)}</select></label>

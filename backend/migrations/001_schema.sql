@@ -554,3 +554,21 @@ CREATE INDEX IF NOT EXISTS idx_studio_jobs_queue ON studio_jobs(status, workstat
 CREATE INDEX IF NOT EXISTS idx_studio_jobs_publication ON studio_jobs(publication_id, created_at DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_studio_jobs_active_dedupe ON studio_jobs(dedupe_key)
   WHERE status IN ('Aguardando geração','Aguardando computador','Gerando PSD');
+
+ALTER TABLE studio_jobs ADD COLUMN IF NOT EXISTS execution_mode text NOT NULL DEFAULT 'local';
+ALTER TABLE studio_jobs ADD COLUMN IF NOT EXISTS object_key text NOT NULL DEFAULT '';
+ALTER TABLE studio_jobs ADD COLUMN IF NOT EXISTS file_bytes bigint NOT NULL DEFAULT 0;
+ALTER TABLE studio_jobs ADD COLUMN IF NOT EXISTS expires_at timestamptz;
+ALTER TABLE studio_jobs ADD COLUMN IF NOT EXISTS publication_fingerprint text NOT NULL DEFAULT '';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_studio_cloud_active ON studio_jobs(publication_id)
+  WHERE execution_mode='cloud' AND status IN ('Aguardando geração','Gerando PSD','Enviando ao armazenamento');
+CREATE UNIQUE INDEX IF NOT EXISTS idx_studio_cloud_version ON studio_jobs(publication_id,output_version)
+  WHERE execution_mode='cloud';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_studio_cloud_one_running ON studio_jobs ((1))
+  WHERE execution_mode='cloud' AND status IN ('Gerando PSD','Enviando ao armazenamento');
+CREATE TABLE IF NOT EXISTS studio_cloud_worker_state (id boolean PRIMARY KEY DEFAULT true CHECK (id), last_seen_at timestamptz NOT NULL);
+ALTER TABLE studio_visual_references ADD COLUMN IF NOT EXISTS mcp_approved boolean NOT NULL DEFAULT false;
+CREATE TABLE IF NOT EXISTS studio_editorial_identities (
+  client_id text PRIMARY KEY REFERENCES clientes(registro_id) ON DELETE CASCADE,
+  content jsonb NOT NULL DEFAULT '{}'::jsonb, updated_at timestamptz NOT NULL DEFAULT now()
+);

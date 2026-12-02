@@ -5,6 +5,12 @@
 }
 
 /* V112.58 — LEME Studio */
+.studio-psd-download { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; text-align:left; gap:9px; width:100%; min-height:43px; padding:7px 9px; border:1px solid #2b95cb; border-radius:9px; background:color-mix(in srgb,#007ab6 10%,var(--surface)); color:inherit; cursor:pointer; }
+.studio-psd-download small {display:block;font-size:11px;line-height:1.35;margin-top:3px;color:var(--muted);}
+.studio-psd-download:disabled {cursor:default;border-color:var(--line);}
+.studio-psd-mark,.studio-psd-card-button {padding:4px 6px;border-radius:5px;background:#032741;color:#73d4ff;font-weight:800;}
+.studio-psd-card-button {border:1px solid #2b95cb;cursor:pointer;font-size:10px;}
+.studio-psd-placeholder {color:var(--muted);}
 .studio-topbar p:not(.eyebrow) { color: var(--muted); max-width: 780px; margin: 8px 0 0; }
 .studio-metrics { margin-bottom: 16px; }
 .studio-filter-card { margin-bottom: 16px; padding: 16px; }
