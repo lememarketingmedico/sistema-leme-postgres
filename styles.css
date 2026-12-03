@@ -1,20 +1,18 @@
 @font-face {
   font-family: "Elegant Bloom";
-  src: url("assets/elegant-bloom.otf?v=110.0") format("opentype");
+  src: url("/assets/elegant-bloom.otf?v=110.0") format("opentype");
   font-display: swap;
 }
 
 /* V112.58 — LEME Studio */
 .studio-post-files {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:end;}
 .studio-post-files [data-studio-psd]:not([hidden]) {display:block;}
-.studio-psd-download,.studio-psd-card-button {display:inline-flex;align-items:center;gap:8px;cursor:pointer;border:1px solid #268bc9;border-radius:9px;background:color-mix(in srgb,#007ab6 13%,var(--surface));color:inherit;}
+.studio-psd-download {display:inline-flex;align-items:center;gap:8px;cursor:pointer;border:1px solid #268bc9;border-radius:9px;background:color-mix(in srgb,#007ab6 13%,var(--surface));color:inherit;}
 .studio-psd-download {justify-content:flex-start;width:100%;min-height:42px;padding:6px 10px;}
 .studio-psd-download .studio-download-icon {margin-left:auto;}
 .studio-download-icon {color:#198ec8;flex-shrink:0;}
 .studio-psd-icon {display:block;width:24px;height:24px;border-radius:5px;}
-.studio-psd-card-button {padding:3px 5px;}
-.studio-psd-card-button .studio-psd-icon,.studio-psd-card-button .studio-download-icon {width:14px;height:14px;}
-.studio-psd-download:disabled,.studio-psd-card-button:disabled {opacity:.65;cursor:wait;}
+.studio-psd-download:disabled {opacity:.65;cursor:wait;}
 .studio-reference-guide,.studio-reference-section p {color:var(--muted);}
 .studio-reference-consent {display:flex!important;align-items:flex-start;gap:8px;}
 .studio-font-options {display:grid;grid-template-columns:repeat(auto-fill,minmax(165px,1fr));gap:8px;max-height:216px;overflow:auto;margin:12px 0;padding:10px;border:1px solid var(--line);border-radius:8px;}

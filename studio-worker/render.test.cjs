@@ -48,3 +48,12 @@ test('Destaques são armazenados como estilos do texto nativo',()=>{
  const psd=readPsd(render({contract_version:'1.0',artboards:[b]}),{skipLayerImageData:true,skipCompositeImageData:true});
  assert.ok(psd.children[0].children[2].text.styleRuns.some(r=>Math.round(r.style.fillColor?.r)===202));
 });
+test('ajusta a forma vetorial ao texto apenas quando o modelo solicita',()=>{
+ const b=board(0),e=b.graphic_elements[0];
+ e.fit_text={layer:'Título',padding:12,min_width:100};
+ const psd=readPsd(render({contract_version:'1.0',artboards:[b]}),{skipLayerImageData:true,skipCompositeImageData:true});
+ const [,shape,title]=psd.children[0].children;
+ assert.ok(shape.vectorFill&&shape.vectorMask);
+ assert.ok(shape.left<=title.left&&shape.right>=title.right);
+ assert.equal(shape.top,210);
+});

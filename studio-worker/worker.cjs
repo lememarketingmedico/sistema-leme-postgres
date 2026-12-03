@@ -17,7 +17,7 @@ async function api(route,body){
 }
 async function run(job){
  const route=encodeURIComponent(job.id);
- let tmp,code='contract';
+ let tmp,code='contract',detail;
  try{
   const disk=await statfs(tmpdir());
   if(disk.bavail*disk.bsize<160*1024*1024) throw Error('Espaço temporário insuficiente');
@@ -43,7 +43,12 @@ async function run(job){
   const env={...process.env,STUDIO_JOB_FONTS_DIR:tmp};
   delete env.STUDIO_WORKER_TOKEN;
   try{await promisify(execFile)(process.execPath,['--max-old-space-size=384',path.join(__dirname,'render.cjs'),input,output],{timeout,killSignal:'SIGKILL',maxBuffer:16384,env});}
-  catch(e){code=e.killed?'timeout':/STUDIO_FONT/.test(e.stderr)?'font':/STUDIO_LAYOUT/.test(e.stderr)?'layout':'contract';throw Error('Geração recusada');}
+  catch(e){
+   code=e.killed?'timeout':/STUDIO_FONT/.test(e.stderr)?'font':/STUDIO_LAYOUT/.test(e.stderr)?'layout':'contract';
+   const marker=String(e.stderr||'').match(/^Error: STUDIO_(?:FONT|LAYOUT) (\{[^\r\n]+\})$/m);
+   if(marker)try{detail=JSON.parse(marker[1]);}catch{}
+   throw Error('Geração recusada');
+  }
   const body=await readFile(output);
   const upload=await api(route+'/upload',{lease:job.lease,bytes:body.length,sha256:createHash('sha256').update(body).digest('hex')});
   const url=new URL(upload.url);
@@ -53,7 +58,7 @@ async function run(job){
   await api(route+'/complete',{lease:job.lease});
   console.log('PSD enviado',job.id);
  }catch{
-  try{await api(route+'/error',{lease:job.lease,code});}catch{}
+  try{await api(route+'/error',{lease:job.lease,code,detail});}catch{}
   console.error('Demanda não concluída',job.id);
  }finally{if(tmp) await rm(tmp,{recursive:true,force:true});}
 }

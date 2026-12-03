@@ -5162,6 +5162,7 @@ registerCalendarMcp(app, {
 
 registerLemeStudio(app, {
   query,
+  pool,
   ok,
   fail,
   broadcastRealtime
@@ -5194,9 +5195,9 @@ app.get(['/', '/index.html'], async (_req, res) => {
 });
 
 // Caminhos versionados por release para evitar misturar JS antigo e novo no CDN.
-app.get('/leme-build-11263/:asset(app.js|studio-cloud-ui.js|styles.css)', (req,res)=>{
+app.get('/leme-build-11264/:asset(app.js|studio-cloud-ui.js|styles.css|carousel-calendar.js)', (req,res)=>{
   res.setHeader('Cache-Control','no-store, no-cache, must-revalidate');
-  res.sendFile(path.join(ROOT_DIR,req.params.asset));
+  res.sendFile(path.join(ROOT_DIR,req.params.asset==='carousel-calendar.js'?'v110/carousel-calendar.js':req.params.asset));
 });
 app.use(express.static(ROOT_DIR, staticNoCache));
 

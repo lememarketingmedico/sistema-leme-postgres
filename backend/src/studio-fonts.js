@@ -3,6 +3,16 @@ export const maxFontBytes=2*1024*1024;
 export const maxFontBatch=6;
 export const maxClientFonts=30;
 const psName=/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/;
+export const bundledStudioFonts=['DejaVuSans','DejaVuSans-Bold'];
+export async function studioFontReadiness(query,clientId,names){
+ if(!names.length)return [];
+ const {rows}=await query(`SELECT l.postscript, f.client_id IS NOT NULL AS linked
+  FROM studio_font_library l LEFT JOIN studio_client_font_links f ON f.postscript=l.postscript AND f.client_id=$1
+  WHERE l.postscript=ANY($2::text[])`,[clientId,names]);
+ const available=new Map(rows.map(f=>[f.postscript,f.linked]));
+ return names.map(postscript=>({postscript,status:bundledStudioFonts.includes(postscript)?'bundled':
+  available.get(postscript)?'linked':available.has(postscript)?'unlinked':'missing'}));
+}
 export function parseStudioFont(entry){
  const file=String(entry?.data||'');
  if(!file||file.length>Math.ceil(maxFontBytes/3)*4||file.length%4||!/^[A-Za-z0-9+/]+={0,2}$/.test(file))throw Error('Fonte inválida ou maior que 2 MB.');

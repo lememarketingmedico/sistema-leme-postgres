@@ -1,4 +1,11 @@
 const studioPsdEligible = post => ['post unico','carrossel'].includes(normalize(post?.formato || ''));
+function buildStudioProductionPrompt(post){
+  const client=getCalendarClientById(post.cliente_id);
+  const brief={cliente:client?.nome_cliente,cliente_id:post.cliente_id,publicacao_id:post.registro_id||post.id,
+    especialidade:client?.especialidade,titulo:post.titulo,tema:post.tema,formato:post.formato,data:formatDate(post.data_publicacao),
+    pranchetas:normalize(post.formato)==='carrossel'?Number(post.quantidade_slides||post.slide_count||4):1,observacoes:post.observacoes};
+  return 'Prepare o PSD editável desta publicação com o MCP LEME Calendários. Use o histórico deste projeto para escrever os textos. Consulte o calendário e list_visual_references para escolher um modelo JSON aprovado e compatível. Use o ID do modelo em composition_model_id e envie somente os nomes exatos e os novos conteúdos das camadas; preserve a geometria. Se faltarem fontes, informe os nomes, sem substituí-las. Envie pelo enqueue_psd_jobs se o modelo estiver pronto. Confira get_psd_job_status, não altere o status editorial nem crie uma publicação.\n\n'+JSON.stringify(brief,null,2);
+}
 function renderStudioFontLibrary(modal){
   if(!modal?.sharedFonts)return escapeHtml(modal?.fontsMessage||'Carregando fontes…');
   if(!modal.sharedFonts.length)return '<p>A biblioteca ainda não tem fontes. Use a opção de envio abaixo.</p>';
@@ -54,9 +61,9 @@ async function uploadStudioClientFonts(button){
 }
 const studioPsdIcon = '<img class="studio-psd-icon" src="/assets/studio-photoshop.png" width="24" height="24" alt="">';
 const studioDownloadIcon = '<svg class="studio-download-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"/></svg>';
-function renderStudioPsdSlot(post, compact=false) {
+function renderStudioPsdSlot(post) {
   const id=post?.registro_id||post?.id;
-  return id&&studioPsdEligible(post)?`<span hidden data-studio-psd="${escapeAttr(id)}" data-studio-compact="${compact?'yes':'no'}"></span>`:'';
+  return id&&studioPsdEligible(post)?`<span hidden data-studio-psd="${escapeAttr(id)}"></span>`:'';
 }
 let studioPsdPending=false,studioPsdRefreshAgain=false;
 async function refreshStudioPsdSlots(){
@@ -74,15 +81,15 @@ async function refreshStudioPsdSlots(){
     for(const node of document.querySelectorAll('[data-studio-psd]')){
       const id=node.dataset.studioPsd;
       if(!requested.has(id))continue;
-      const file=files.get(id),compact=node.dataset.studioCompact==='yes';
+      const file=files.get(id);
       if(!file){node.hidden=true;node.replaceChildren();delete node.dataset.studioRenderedJob;continue;}
       if(node.dataset.studioRenderedJob===file.id&&node.firstChild)continue;
       const button=document.createElement('button');
       button.type='button';
-      button.className=compact?'studio-psd-card-button':'studio-psd-download';
+      button.className='studio-psd-download';
       button.title='Baixar PSD';
       button.setAttribute('aria-label','Baixar PSD');
-      button.innerHTML=`${studioPsdIcon}${compact?'':'<strong>Baixar PSD</strong>'}${studioDownloadIcon}`;
+      button.innerHTML=`${studioPsdIcon}<strong>Baixar PSD</strong>${studioDownloadIcon}`;
       button.addEventListener('mousedown',e=>e.stopPropagation());
       button.addEventListener('dblclick',e=>e.stopPropagation());
       button.addEventListener('click',async e=>{
@@ -97,7 +104,7 @@ async function refreshStudioPsdSlots(){
       node.hidden=false;
     }
   }catch(error){
-    for(const node of document.querySelectorAll('[data-studio-psd][data-studio-compact="no"]')){
+    for(const node of document.querySelectorAll('[data-studio-psd]')){
       if(node.dataset.studioRenderedJob)continue;
       node.hidden=false;node.textContent='Não foi possível consultar o PSD. '+String(error.message||'');
     }
@@ -105,8 +112,15 @@ async function refreshStudioPsdSlots(){
 }
 async function downloadStudioPsd(id,jobId){
   try{
-    const {url}=await fetchApiJson(`/api/studio/publications/${encodeURIComponent(id)}/download`,{method:'POST',body:JSON.stringify({job_id:jobId})});
-    const a=document.createElement('a');a.href=url;a.rel='noreferrer';document.body.append(a);a.click();a.remove();
+    const response=await fetch(`/api/studio/publications/${encodeURIComponent(id)}/download`,{method:'POST',
+      headers:authHeaders({'Content-Type':'application/json',Accept:'image/vnd.adobe.photoshop'}),body:JSON.stringify({job_id:jobId})});
+    if(await handleAuthResponse(response))throw Error('Sessão expirada.');
+    if(!response.ok)throw Error((await response.json().catch(()=>null))?.error||'Não foi possível baixar o PSD.');
+    if(!response.headers.get('Content-Type')?.startsWith('image/vnd.adobe.photoshop'))throw Error('A resposta não contém um arquivo PSD.');
+    const name=response.headers.get('Content-Disposition')?.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+    const blob=await response.blob(),url=URL.createObjectURL(blob);
+    const a=document.createElement('a');a.href=url;a.download=name?decodeURIComponent(name):'publicacao.psd';
+    document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);
   }catch(error){toast(error.message);await refreshStudioPsdSlots();}
 }
 async function toggleStudioReferenceApproval(id,approved){
@@ -145,14 +159,14 @@ function renderStudioArchive(){
  return header+([...groups].map(([client,pubs])=>{
   const ready=pubs.filter(p=>p.ready), first=pubs[0].latest;
   const days=new Map();for(const p of pubs){const d=p.latest.publication_date;if(!days.has(d))days.set(d,[]);days.get(d).push(p);}
-  return `<article class="card" style="margin-top:12px"><div class="studio-card-head"><div><h3>📁 ${escapeHtml(first.client_name)}</h3><p>${ready.length} PSD(s) disponíveis · ${escapeHtml(studioArchiveMonth())}</p></div>
+  return `<article class="card" style="margin-top:12px"><div class="studio-card-head"><div><h3>📁 ${escapeHtml(first.client_name)}</h3><p>${ready.length} PSD(s) disponíveis · ${pubs.length-ready.length} pendente(s) · ${escapeHtml(studioArchiveMonth())}</p></div>
    ${ready.length?`<button class="btn" onclick="downloadStudioMonthZip(this,'${escapeAttr(client)}')">${studioPsdIcon} Baixar mês (.zip)</button>`:''}</div>
    ${[...days].map(([day,items])=>`<details open><summary>📁 ${escapeHtml(brDate(day))} · ${items.length} publicação(ões)</summary>${items.map(p=>{
     const j=p.ready||p.latest,latest=p.latest;
-    return `<div style="padding:12px;border-bottom:1px solid var(--border, #304050)"><div class="studio-card-head"><div><strong>${escapeHtml(j.title)}</strong><p>${escapeHtml(j.responsible_name||'Sem responsável')} · v${j.version} · ${escapeHtml(j.status)}</p></div>
+    return `<div style="padding:12px;border-bottom:1px solid var(--border, #304050)"><div class="studio-card-head"><div><strong>${escapeHtml(j.title)}</strong><p>${escapeHtml(j.responsible_name||'Sem responsável')} · ${escapeHtml(j.format||'')}${j.artboards?' · '+Number(j.artboards)+' prancheta(s)':''}${j.version?' · v'+Number(j.version):''} · ${escapeHtml(j.status)}</p></div>
     ${p.ready?`<button class="btn small studio-psd-download" onclick="downloadStudioPsd('${escapeAttr(j.publication_id)}','${escapeAttr(j.id)}')">${studioPsdIcon} Baixar PSD</button>`:''}</div>
     ${latest.id!==j.id?`<small>Última tentativa: v${latest.version} · ${escapeHtml(latest.status)}</small>`:''}
-    ${p.versions.length>1||!p.ready?`<details><summary>Histórico (${p.versions.length})</summary>${p.versions.map(v=>`<p>v${v.version} · ${escapeHtml(v.status)} ${escapeHtml(v.error||'')} ${['Erro na geração','Erro de upload','Arquivo expirado'].includes(v.status)?`<button class="btn small secondary" onclick="retryStudioJob('${escapeAttr(v.id)}')">Reprocessar</button>`:''}</p>`).join('')}</details>`:''}</div>`;
+    ${p.versions.length&&(p.versions.length>1||!p.ready)?`<details><summary>Histórico (${p.versions.length})</summary>${p.versions.map(v=>`<p>v${v.version} · ${escapeHtml(v.status)} ${escapeHtml(v.error||'')} ${['Erro na geração','Erro de upload','Arquivo expirado'].includes(v.status)?`<button class="btn small secondary" onclick="retryStudioJob('${escapeAttr(v.id)}')">Reprocessar</button>`:''}</p>`).join('')}</details>`:''}</div>`;
    }).join('')}</details>`).join('')}</article>`;
  }).join('')||'<div class="empty">Nenhum arquivo ou tentativa para este mês.</div>');
 }
@@ -176,7 +190,7 @@ function renderStudioTemplateImport(identity){
  <div class="full"><label class="studio-reference-consent"><input id="studio_template_approve" type="checkbox"> Autorizo o uso do modelo pelo ChatGPT e confirmo que não contém dados identificáveis de pacientes.</label></div>
  <div class="full"><button class="btn" onclick="importStudioTemplate(this)">Importar JSON</button></div></div>
  <h3>Modelos cadastrados</h3>
- ${refs.length?categories.map(category=>{const list=refs.filter(r=>r.category===category);return list.length?`<h4>${escapeHtml(category)}</h4><div class="studio-reference-list">${list.map(r=>`<article><div><strong>${escapeHtml(r.name)}</strong><small>${r.mcp_approved?'Ativo para geração':'Privado'} · ${r.composition_metadata?.layout_template?.artboards?.length||1} prancheta(s)</small></div><div><button class="btn small secondary" onclick="openStudioReference('${escapeAttr(r.id)}','file')">Baixar JSON</button><button class="btn small secondary" onclick="toggleStudioReferenceApproval('${escapeAttr(r.id)}',${!r.mcp_approved})">${r.mcp_approved?'Desativar':'Ativar'}</button><button class="btn small secondary" onclick="deleteStudioReference('${escapeAttr(r.id)}')">Excluir</button></div></article>`).join('')}</div>`:'';}).join(''):'<div class="empty">Nenhum modelo JSON cadastrado.</div>'}
+ ${refs.length?categories.map(category=>{const list=refs.filter(r=>r.category===category);return list.length?`<h4>${escapeHtml(category)}</h4><div class="studio-reference-list">${list.map(r=>`<article><div><strong>${escapeHtml(r.name)}</strong><small>${r.mcp_approved?(r.ready?'Pronto para geração':'Ativo · conferir fontes'):'Privado'} · ${r.composition_metadata?.layout_template?.artboards?.length||1} prancheta(s)</small>${(r.required_fonts||[]).map(f=>`<small>${escapeHtml(f.postscript)} — ${({linked:'vinculada',bundled:'incluída no gerador',unlinked:'vincular da biblioteca',missing:'enviar à biblioteca'})[f.status]||'verificar'}</small>`).join('')}</div><div><button class="btn small secondary" onclick="openStudioReference('${escapeAttr(r.id)}','file')">Baixar JSON</button><button class="btn small secondary" onclick="toggleStudioReferenceApproval('${escapeAttr(r.id)}',${!r.mcp_approved})">${r.mcp_approved?'Desativar':'Ativar'}</button><button class="btn small secondary" onclick="deleteStudioReference('${escapeAttr(r.id)}')">Excluir</button></div></article>`).join('')}</div>`:'';}).join(''):'<div class="empty">Nenhum modelo JSON cadastrado.</div>'}
  </section>`;
 }
 async function importStudioTemplate(button){
@@ -190,6 +204,6 @@ async function importStudioTemplate(button){
   const data=await fetchApiJson('/api/studio/templates/'+encodeURIComponent(modal.clientId),{method:'POST',body:JSON.stringify({category:val('studio_template_category'),file_name:file.name,model,approved:true})});
   modal.identity=data.identity;state.studio.loaded=false;
   if(state.modal===modal){render({skipAutoSync:true});loadStudioClientFonts();}
-  toast(data.missing_fonts?.length?'Modelo salvo. Envie estas fontes na biblioteca: '+data.missing_fonts.join(', '):'Modelo importado e pronto para geração.');
+  toast(data.missing_fonts?.length?'Modelo salvo. Confira as pendências de fonte: '+data.missing_fonts.join(', '):'Modelo importado e pronto para geração.');
  }catch(e){toast(e.message);}finally{button.disabled=false;}
 }

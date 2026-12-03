@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import {pipeline} from 'node:stream/promises';
 import {writeStudioZip} from './studio-zip.js';
 import { S3Client, PutObjectCommand, HeadObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
@@ -22,7 +23,7 @@ export function validateCloudLayout(contract){
       pixels+=w*h;layers++;
     }
     for(const t of b.text_layers){
-      if(!t.font_postscript||t.size<8||t.size>400||!Number.isFinite(t.size)||!Number.isFinite(t.x)||!Number.isFinite(t.y)||t.x<0||t.y<0||t.x>=b.width||t.y>=b.height) throw Error('Informe a fonte PostScript e a posição/tamanho válidos para cada texto.');
+      if(!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/.test(t.font_postscript)||t.size<8||t.size>400||!Number.isFinite(t.size)||!Number.isFinite(t.x)||!Number.isFinite(t.y)||t.x<0||t.y<0||t.x>=b.width||t.y>=b.height) throw Error('Informe a fonte PostScript e a posição/tamanho válidos para cada texto.');
       if(t.min_size!=null&&(!Number.isInteger(t.min_size)||t.min_size<8||t.min_size>t.size))throw Error('Tamanho mínimo da fonte inválido.');
       if(t.max_lines!=null&&(!Number.isInteger(t.max_lines)||t.max_lines<1||t.max_lines>40))throw Error('Limite de linhas inválido.');
       if(t.highlights.length>20||t.highlights.some(h=>typeof h?.text!=='string'||!h.text||!t.content.includes(h.text)||!/^#[\da-f]{6}$/i.test(h.color))) throw Error('Destaque inválido: indique texto presente na camada e cor em HEX.');
@@ -226,7 +227,12 @@ export function registerStudioCloud(app,{query,pool,fail,ok,enqueue}) {
     const j=await claim(req,['Gerando PSD','Enviando ao armazenamento']);
     const uploading=j.status==='Enviando ao armazenamento';
     const safeErrors={'font':'Fonte indisponível no gerador.','layout':'O texto ou elemento não cabe na prancheta.','contract':'O contrato contém uma composição não suportada.','timeout':'O gerador excedeu o prazo.'};
-    const error=uploading?'Falha ao enviar ou confirmar o arquivo no R2.':safeErrors[req.body?.code]||'Falha ao gerar o PSD.';
+    const code=req.body?.code,d=req.body?.detail,b=Number.isInteger(d?.board)?j.instructions?.artboards?.[d.board]:null;
+    const t=Number.isInteger(d?.layer)?b?.text_layers?.[d.layer]:null;
+    const label=t?` Prancheta ${d.board+1}, camada “${t.name}”.`:'';
+    const diagnosis=code==='font'&&t?` Fonte: ${t.font_postscript}. O arquivo não foi recebido ou registrado; verifique o vínculo e o arquivo OTF/TTF.`
+      :code==='layout'&&t?` Caixa: ${t.max_width||t.width||b.width-t.x} × ${t.height||b.height-t.y}px; tamanho mínimo: ${t.min_size??8}px.`:'';
+    const error=uploading?'Falha ao enviar ou confirmar o arquivo no R2.':(safeErrors[code]||'Falha ao gerar o PSD.')+label+diagnosis;
     const status=uploading?(j.attempts<MAX_ATTEMPTS?'Aguardando geração':'Erro de upload'):'Erro na geração';
     await query(`UPDATE studio_jobs SET status=$3,error_message=$4,locked_by='',lock_expires_at=NULL,updated_at=now()
       WHERE id=$1 AND locked_by=$2 AND lock_expires_at>now()`,[j.id,j.locked_by,status,error]);
@@ -239,14 +245,15 @@ export function registerStudioCloud(app,{query,pool,fail,ok,enqueue}) {
     const month=String(req.query.month||'');
     if(!/^20\d{2}-(0[1-9]|1[0-2])$/.test(month))fail('Informe o mês no formato AAAA-MM.');
     const admin=String(process.env.STUDIO_ADMIN_COLLABORATOR_IDS||'').split(',').map(x=>x.trim()).includes(req.auth.colaborador_id);
-    const {rows}=await query(`SELECT j.id,j.publication_id,j.output_version,j.file_bytes,j.expires_at,j.artboard_count,j.error_message,j.generated_file_name,j.object_key,j.status,
+    const {rows}=await query(`SELECT j.id,p.registro_id AS publication_id,j.output_version,j.file_bytes,j.expires_at,j.artboard_count,j.error_message,j.generated_file_name,j.object_key,j.status,p.formato AS format,
       p.cliente_id AS client_id,p.data_publicacao AS publication_date,p.titulo AS title,c.nome_cliente AS client_name,
       ${archiveOwner} AS owner_id,r.nome AS responsible_name,${effectiveStatusSql('j','p')} AS display_status
-      FROM studio_jobs j JOIN publicacoes p ON p.registro_id=j.publication_id JOIN clientes c ON c.registro_id=p.cliente_id
+      FROM publicacoes p JOIN clientes c ON c.registro_id=p.cliente_id
+      LEFT JOIN studio_jobs j ON j.publication_id=p.registro_id AND j.execution_mode='cloud'
       LEFT JOIN colaboradores r ON r.registro_id=${archiveOwner}
-      WHERE j.execution_mode='cloud' AND p.data_publicacao>=($1||'-01')::date AND p.data_publicacao<($1||'-01')::date+interval '1 month'
+      WHERE lower(p.formato) IN ('post único','carrossel') AND p.data_publicacao>=($1||'-01')::date AND p.data_publicacao<($1||'-01')::date+interval '1 month'
       AND ($2='' OR p.cliente_id=$2) AND ($3='' OR ${archiveOwner}=$3) AND ($4 OR ${archiveOwner}=$5)
-      ORDER BY p.data_publicacao,j.publication_id,j.output_version DESC LIMIT 5001`,
+      ORDER BY p.data_publicacao,p.registro_id,j.output_version DESC LIMIT 5001`,
       [month,String(req.query.client_id||''),String(req.query.responsible_id||''),admin,req.auth.colaborador_id]);
     if(rows.length>5000)fail('Muitas versões neste mês. Filtre por cliente ou responsável.',400);
     return rows.filter(r=>canUse(req,r));
@@ -257,12 +264,12 @@ export function registerStudioCloud(app,{query,pool,fail,ok,enqueue}) {
       if(!grouped.has(j.publication_id))grouped.set(j.publication_id,[]);
       grouped.get(j.publication_id).push(j);
     }
-    return [...grouped.values()].map(versions=>({latest:versions[0],ready:versions.find(j=>j.display_status==='PSD disponível'),versions}));
+    return [...grouped.values()].map(rows=>({latest:rows[0],ready:rows.find(j=>j.display_status==='PSD disponível'),versions:rows.filter(j=>j.id)}));
   }
   app.get('/api/studio/archive',async(req,res)=>{
     res.set('Cache-Control','no-store');
     const groups=archiveGroups(await archiveRows(req));
-    const view=j=>({...fileView(j),title:j.title,client_id:j.client_id,client_name:j.client_name,responsible_id:j.owner_id,responsible_name:j.responsible_name,publication_date:dayString(j.publication_date)});
+    const view=j=>({...fileView(j),status:j.id?j.display_status:'Sem PSD',format:j.format,title:j.title,client_id:j.client_id,client_name:j.client_name,responsible_id:j.owner_id,responsible_name:j.responsible_name,publication_date:dayString(j.publication_date)});
     res.json(ok({publications:groups.map(g=>({latest:view(g.latest),ready:g.ready?view(g.ready):null,versions:g.versions.map(view)}))}));
   });
   app.get('/api/studio/archive/zip',async(req,res)=>{
@@ -271,7 +278,7 @@ export function registerStudioCloud(app,{query,pool,fail,ok,enqueue}) {
     if(!storage())fail('Armazenamento indisponível.',503);
     const jobs=archiveGroups(await archiveRows(req)).map(g=>g.ready).filter(Boolean);
     if(!jobs.length)fail('Nenhum PSD disponível neste mês.',404);
-    if(jobs.length>200||jobs.reduce((n,j)=>n+Number(j.file_bytes),0)>512*1024*1024)fail('O ZIP excede 200 arquivos ou 512 MB.',413);
+    if(jobs.length>200||jobs.reduce((n,j)=>n+Number(j.file_bytes),0)>512*1024*1024)fail('O mês excede 200 arquivos ou 512 MB. Divida pelo filtro de responsável ou baixe individualmente.',413);
     const used=new Set();
     const part=(s,fallback)=>safeName(s).replace(/^\.+|\.+$/g,'').slice(0,180)||fallback;
     const entries=[];
@@ -307,17 +314,24 @@ export function registerStudioCloud(app,{query,pool,fail,ok,enqueue}) {
     res.json(ok({files:rows.filter(j=>canUse(req,j)).map(fileView)}));
   });
   app.post('/api/studio/publications/:id/download',async(req,res)=>{
-    res.set('Cache-Control','no-store');
+    res.set('Cache-Control','private, no-store');
     const j=await readJob(req.body?.job_id||req.params.id,!req.body?.job_id,!req.body?.job_id);
     if(!j||j.publication_id!==req.params.id||!canUse(req,j)) fail('PSD não encontrado para este usuário.',404);
     if(j.display_status!=='PSD disponível') fail(j.display_status,409);
     if(!storage()) fail('Armazenamento indisponível.',503);
-    if(!await uploaded(j)) {
+    const head=await uploaded(j);
+    if(!head||Number(head.ContentLength)!==Number(j.file_bytes)) {
       await query("UPDATE studio_jobs SET status='Arquivo expirado' WHERE id=$1 AND status='PSD disponível'",[j.id]);
       fail('Arquivo expirado. Gere uma nova versão.',410);
     }
-    const url=await getSignedUrl(storage(),new GetObjectCommand({Bucket:bucket(),Key:j.object_key,ResponseContentDisposition:downloadHeader(j.generated_file_name)}),{expiresIn:ttl()});
-    res.json(ok({url}));
+    const abort=new AbortController();res.on('close',()=>abort.abort());
+    let object;
+    try{object=await storage().send(new GetObjectCommand({Bucket:bucket(),Key:j.object_key}),{abortSignal:AbortSignal.any([abort.signal,AbortSignal.timeout(120000)])});}
+    catch{fail('Não foi possível ler o PSD no armazenamento.',503);}
+    if(!object.Body||Number(object.ContentLength)!==Number(j.file_bytes)){object.Body?.destroy();fail('O arquivo armazenado está incompleto.',503);}
+    res.set({'Content-Type':'image/vnd.adobe.photoshop','Content-Length':String(j.file_bytes),'Content-Disposition':downloadHeader(j.generated_file_name)});
+    try{await pipeline(object.Body,res,{signal:abort.signal});}
+    catch{if(!res.destroyed)res.destroy();}
   });
   app.post('/api/studio/publications/:id/regenerate',async(req,res)=>{
     const j=await readJob(req.params.id,true);

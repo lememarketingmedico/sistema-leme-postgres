@@ -98,7 +98,7 @@ function textLayers(t,x,W,H){
   let lo=minSize,hi=requested-1;
   while(lo<=hi){const mid=Math.floor((lo+hi)/2),candidate=measure(mid);if(candidate){fit=candidate;lo=mid+1;}else hi=mid-1;}
  }
- assert(fit,'STUDIO_LAYOUT texto: impossível encaixar sem cortar');
+ assert(fit,`STUDIO_LAYOUT texto: limite de ${maxWidth}×${height}px, fonte mínima ${minSize}px${maxLines===Infinity?'':', até '+maxLines+' linhas'}`);
  const {size,lines,sizes,baseline,trackHeight,leading}=fit;
  ctx.font=`${size}px "${family}"`;
  const align=['left','center','right'].includes(t.alignment)?t.alignment:'left';
@@ -128,7 +128,7 @@ function render(contract){
  const width=layers.reduce((n,b)=>n+b.width+64,-64),height=Math.max(...layers.map(b=>b.height));
  assert(width<=30000&&height<=3000&&width*height<=18000000,'Limite de canvas');
  const preview=createCanvas(width,height),ctx=preview.getContext('2d');
- const boards=layers.map(b=>{
+ const boards=layers.map((b,boardIndex)=>{
   const W=b.width,H=b.height;
   const children=[rect('Fundo',x,0,W,H,palette(b.background?.color,'#FFFFFF'),b.background?.gradient)];
   const make=(el,placeholder=false)=>{
@@ -139,8 +139,31 @@ function render(contract){
    const type=el.type||'rectangle';assert(['rectangle','ellipse','line'].includes(type),'Forma não suportada');
    return rect(el.name|| (placeholder?'Espaço para foto':'Forma'),x+a,y,w,h,palette(el.color,placeholder?'#D3E4EF':'#000000'),el.gradient,type);
   };
-  const top=[...(b.photo_placeholders||[]).map(el=>({layer:make(el,true),z:el.z??0})),...(b.graphic_elements||[]).map(el=>({layer:make(el),z:el.z??10})),
-   ...(b.text_layers||[]).flatMap(t=>textLayers(t,x,W,H).map(layer=>({layer,z:t.z??20})))].sort((a,b)=>a.z-b.z);
+  const fontsInBoard=b.text_layers||[];
+  const rendered=fontsInBoard.map((t,layerIndex)=>{
+   try{return textLayers(t,x,W,H);}
+   catch(e){
+    const code=String(e.message).startsWith('STUDIO_FONT')?'FONT':String(e.message).startsWith('STUDIO_LAYOUT')?'LAYOUT':'';
+    if(code){
+     const detail={board:boardIndex,layer:layerIndex,reason:code==='FONT'?'':String(e.message).replace(/^STUDIO_LAYOUT /,'')};
+     throw Error('STUDIO_'+code+' '+JSON.stringify(detail));
+    }
+    throw e;
+   }
+  });
+  function fitted(el){
+   if(!el.fit_text)return el;
+   const related=rendered[fontsInBoard.findIndex(t=>t.name===el.fit_text.layer)];
+   assert(related?.length,'STUDIO_LAYOUT destaque sem texto');
+   const min=Math.min(...related.map(l=>l.left-x))-el.fit_text.padding;
+   const max=Math.max(...related.map(l=>l.left-x+l.canvas.width))+el.fit_text.padding;
+   const desired=Math.max(max-min,el.fit_text.min_width);
+   const left=Math.min(Math.max(0,(min+max-desired)/2),W-desired);
+   assert(desired<=W,'STUDIO_LAYOUT destaque fora da prancheta');
+   return {...el,x:left,w:desired,width:desired};
+  }
+  const top=[...(b.photo_placeholders||[]).map(el=>({layer:make(el,true),z:el.z??0})),...(b.graphic_elements||[]).map(el=>({layer:make(fitted(el)),z:el.z??10})),
+   ...rendered.flatMap((list,i)=>list.map(layer=>({layer,z:fontsInBoard[i].z??20})))].sort((a,b)=>a.z-b.z);
   children.push(...top.map(o=>o.layer));
   totalLayers+=children.length;totalPixels+=children.reduce((n,l)=>n+l.canvas.width*l.canvas.height,0);
   assert(totalLayers<=180&&totalPixels<=28000000,'Composição excede orçamento');

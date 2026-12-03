@@ -48,7 +48,10 @@ function renderPostModal() {
           : `<label>Cliente <select class="select" id="p_cliente_id" onchange="syncResponsibleFromClient()"><option value="">Selecione</option>${getClients().map(c => `<option value="${c.id}" ${preClientId===c.id?'selected':''}>${escapeHtml(c.nome_cliente)}</option>`).join('')}</select></label>`}
         <label>Data de publicação <input class="input" type="date" id="p_data_publicacao" value="${escapeAttr(preDate)}"></label>
         <label class="full">Título <textarea class="textarea post-title-textarea" id="p_titulo" rows="2" oninput="autoGrowTextarea(this); syncLemeArtTextFromPostTitle(this.value)">${escapeHtml(editing?.titulo || '')}</textarea></label>
-        <label>Link da pasta no Drive <input class="input" id="p_drive_folder_url" value="${escapeAttr(editing?.drive_folder_url || '')}" placeholder="Cole o link da pasta ou deixe o n8n preencher"></label>
+        <div class="full studio-post-files">
+          <label>Link da pasta no Drive <input class="input" id="p_drive_folder_url" value="${escapeAttr(editing?.drive_folder_url || '')}" placeholder="Cole o link da pasta ou deixe o n8n preencher"></label>
+          ${renderStudioPsdSlot(editing)}
+        </div>
         <label>Formato <select class="select post-visual-select post-format-select ${postFormatClass(selectedFormat)}" id="p_formato" onchange="handlePostFormatChange(this)">${FORMATS.map(f => `<option value="${escapeAttr(f)}" ${selectedFormat===f?'selected':''}>${escapeHtml(f)}</option>`).join('')}</select></label>
         <label>Status <select class="select post-visual-select post-status-select ${calendarStatusClass(selectedStatus)}" id="p_status" onchange="updatePostVisualSelect(this, 'status')">${STATUS.map(s => `<option value="${escapeAttr(s)}" ${selectedStatus===s?'selected':''}>${escapeHtml(s)}</option>`).join('')}</select></label>
         <label>${isLemePost ? 'Colaborador' : 'Responsável'} <select class="select" id="p_responsavel_id">${collaboratorOptions(preResp)}</select></label>

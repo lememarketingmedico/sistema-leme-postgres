@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { STUDIO_MCP_TOOLS, validateStudioContract, parseStudioLayoutTemplate, instantiateStudioTemplate } from './leme-studio.js';
+import { STUDIO_MCP_TOOLS, validateStudioContract, parseStudioLayoutTemplate, instantiateStudioTemplate, resolveStudioTemplates, enqueueStudioJobs } from './leme-studio.js';
 
 test('aceita contrato declarativo v1.0 com composições diferentes', () => {
   const contract = validateStudioContract({
@@ -49,4 +49,25 @@ test('modelo rejeita categoria e código arbitrário',()=>{
  const input={contract_version:'1.0',artboards:[{width:1080,height:1350,script:'x',text_layers:[]}]};
  assert.throws(()=>parseStudioLayoutTemplate(input,'Carrossel'),/Quantidade/);
  assert.throws(()=>parseStudioLayoutTemplate(input,'Post único'),/Campo não permitido/);
+});
+
+test('não ignora modelo explícito inexistente ou de outro cliente',async()=>{
+ await assert.rejects(resolveStudioTemplates(async()=>({rows:[]}),'identidade','Post único',
+  {contract_version:'1.0',artboards:[{composition_model_id:'outro-cliente'}]}),/pertencente a outro cliente/);
+});
+
+test('não cria demanda se a fonte do contrato final não estiver disponível',async()=>{
+ const model={contract_version:'1.0',artboards:[{name:'Post',role:'post_unico',width:1080,height:1350,text_layers:[
+  {name:'Título',content:'Texto',font_postscript:'Poppins-Light',size:42,x:80,y:800,color:'#FFFFFF'}]}]};
+ const calls=[];
+ const query=async(sql)=>{
+  calls.push(sql);
+  if(sql.includes('p.registro_id,p.cliente_id'))return {rows:[{cliente_id:'cliente',formato:'Post único',identity_id:'identidade',data_publicacao:'2026-12-07',responsavel_id:'pessoa'}]};
+  if(sql.includes('SELECT 1 FROM colaboradores'))return {rows:[{}]};
+  return {rows:[]};
+ };
+ const result=await enqueueStudioJobs(query,[{publication_id:'post',instructions:model}]);
+ assert.equal(result.count,0);
+ assert.match(result.skipped[0].reason,/Poppins-Light.*envie/);
+ assert.ok(!calls.some(sql=>sql.includes('INSERT INTO studio_jobs')));
 });

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import {requestedFontNames,studioFontReadiness,maxClientFonts} from './studio-fonts.js';
 import { psdFormat, fingerprintSql, effectiveStatusSql, editorialView, validateCloudLayout, cloudOverview, canUse } from './studio-cloud.js';
 
 export const STUDIO_JOB_STATUSES = [
@@ -251,7 +252,8 @@ export function parseStudioLayoutTemplate(raw, category){
     if(!Number.isFinite(angle)||!Number.isFinite(scale)||scale<.1||scale>3||!Number.isFinite(opacity)||opacity<0||opacity>1)throw Error('Degradê inválido.');
     return {start:color(g.start),end:color(g.end),angle,scale,opacity};
   };
-  const shape=e=>({name:cleanText(e.name,120),type:e.type||'rectangle',x:Number(e.x),y:Number(e.y),width:Number(e.w??e.width),height:Number(e.h??e.height),color:color(e.color),gradient:gradient(e.gradient),z:Number(e.z??10)});
+  const shape=e=>({name:cleanText(e.name,120),type:e.type||'rectangle',x:Number(e.x),y:Number(e.y),width:Number(e.w??e.width),height:Number(e.h??e.height),color:color(e.color),gradient:gradient(e.gradient),z:Number(e.z??10),
+    ...(e.fit_text?{fit_text:{layer:cleanText(e.fit_text.layer,120),padding:Number(e.fit_text.padding??16),min_width:Number(e.fit_text.min_width??1)}}:{})});
   const artboards=normalized.artboards.map(b=>{
     const names=b.text_layers.map(t=>t.name);
     if(!names.length||new Set(names).size!==names.length)throw Error('Cada prancheta precisa de camadas de texto com nomes únicos.');
@@ -259,6 +261,9 @@ export function parseStudioLayoutTemplate(raw, category){
     if(text_layers.some(t=>![t.x,t.y,t.width,t.height,t.max_width,t.line_height,t.z].every(Number.isFinite)||t.width<0||t.height<0||t.max_width<0||t.line_height<0||!['left','center','right'].includes(t.alignment)))throw Error('Caixa de texto inválida.');
     const graphic_elements=b.graphic_elements.map(shape),photo_placeholders=b.photo_placeholders.map(e=>shape({...e,z:e.z??0}));
     if([...graphic_elements,...photo_placeholders].some(e=>!Number.isFinite(e.z)))throw Error('Ordem de camada inválida.');
+    if(photo_placeholders.some(e=>e.fit_text)||graphic_elements.some(e=>e.fit_text&&
+      (e.type!=='rectangle'||!names.includes(e.fit_text.layer)||!Number.isFinite(e.fit_text.padding)||e.fit_text.padding<0||e.fit_text.padding>200||
+        !Number.isFinite(e.fit_text.min_width)||e.fit_text.min_width<1||e.fit_text.min_width>e.width)))throw Error('Ajuste de destaque inválido: indique uma camada de texto deste modelo e limites válidos.');
     return {name:b.name,role:b.role,width:b.width,height:b.height,background:{color:color(b.background.color||'#FFFFFF'),gradient:gradient(b.background.gradient)},text_layers,graphic_elements,photo_placeholders};
   });
   const contract={contract_version:'1.0',artboards};validateCloudLayout(contract);return contract;
@@ -272,12 +277,15 @@ export function instantiateStudioTemplate(board, model, modelId){
     return {...t,content,highlights:t.highlights.filter(h=>content.includes(h.text))};
   })};
 }
-async function resolveStudioTemplates(query, identityId, format, input){
+export async function resolveStudioTemplates(query, identityId, format, input){
   if(input?.contract_version!=='1.0')throw Error('contract_version deve ser 1.0.');
   const boards=asArray(input.artboards);
   const {rows}=await query(`SELECT id,category,composition_metadata->'layout_template' AS template FROM studio_visual_references
     WHERE identity_id=$1 AND mime_type='application/json' AND mcp_approved=true ORDER BY created_at DESC`,[identityId]);
-  if(!rows.length)return input;
+  if(!rows.length){
+    if(boards.some(b=>b?.composition_model_id))throw Error('Modelo JSON não aprovado, inexistente ou pertencente a outro cliente.');
+    return input;
+  }
   const post=String(format).toLowerCase()==='post único';
   const roles={'post_unico':'Post único','capa':'Capa de carrossel','desenvolvimento':'Slide de desenvolvimento','destaque':'Slide de destaque','fechamento':'Slide de fechamento'};
   return {...input,artboards:boards.map((b,i)=>{
@@ -395,7 +403,16 @@ async function getIdentity(query, clientId, includePreviews = false, category = 
     CASE WHEN ${includePreviews?'octet_length(preview_content)<=2097152':'false'} THEN preview_content END AS preview_content,
     (preview_content IS NOT NULL) AS has_preview,octet_length(preview_content) AS preview_size,
     mcp_approved,composition_metadata,sort_order,created_at FROM studio_visual_references WHERE identity_id=$1${filter} ORDER BY category,sort_order,created_at LIMIT 100`, params);
-  return identityView({ ...found.rows[0], client_name: found.rows[0].nome_cliente }, refs.rows.map(row => referenceView(row, includePreviews)));
+  const references=refs.rows.map(row=>referenceView(row,includePreviews));
+  const templates=references.filter(r=>r.mime_type==='application/json'&&r.composition_metadata.layout_template);
+  const names=[...new Set(templates.flatMap(r=>requestedFontNames({instructions:r.composition_metadata.layout_template})))];
+  const fonts=await studioFontReadiness(query,clientId,names);
+  for(const r of templates){
+    const required=new Set(requestedFontNames({instructions:r.composition_metadata.layout_template}));
+    r.required_fonts=fonts.filter(f=>required.has(f.postscript));
+    r.ready=r.mcp_approved&&r.required_fonts.every(f=>['linked','bundled'].includes(f.status));
+  }
+  return identityView({ ...found.rows[0], client_name: found.rows[0].nome_cliente }, references);
 }
 
 async function listWorkstations(query, filters = {}) {
@@ -452,6 +469,12 @@ export async function enqueueStudioJobs(query, items, actor = 'sistema') {
     }
     const valid=await query(`SELECT id FROM studio_jobs WHERE publication_id=$1 AND status='PSD disponível' AND expires_at>now() AND publication_fingerprint=$2 LIMIT 1`,[publicationId,publication.fingerprint]);
     if(valid.rows[0]&&item.force_new_version!==true){skipped.push({publication_id:publicationId,job_id:valid.rows[0].id,reason:'PSD válido já disponível.'});continue;}
+    const fonts=await studioFontReadiness(query,publication.cliente_id,requestedFontNames({instructions}));
+    const unavailable=fonts.filter(f=>f.status==='missing'||f.status==='unlinked');
+    if(unavailable.length){
+      skipped.push({publication_id:publicationId,reason:'Fontes indisponíveis: '+unavailable.map(f=>f.postscript+(f.status==='missing'?' (envie à biblioteca)':' (vincule ao cliente)')).join(', ')+'.',fonts:unavailable});
+      continue;
+    }
     const latest = await query('SELECT COALESCE(MAX(output_version),0)::int AS version FROM studio_jobs WHERE publication_id=$1', [publicationId]);
     const outputVersion = Math.max(1, Number(latest.rows[0]?.version || 0) + 1);
     const dedupeKey = sha(`cloud:${publicationId}:${publication.identity_id}:${publication.identity_version}:${JSON.stringify(instructions)}`);
@@ -537,7 +560,7 @@ export async function callStudioMcpTool(query, name, args = {}, key = {}) {
 }
 
 export function registerLemeStudio(app, deps) {
-  const { query, ok, fail, broadcastRealtime } = deps;
+  const { query, pool, ok, fail, broadcastRealtime } = deps;
 
   const ready = () => ensureLemeStudioTables(query);
   async function executorAuth(req) {
@@ -593,21 +616,30 @@ export function registerLemeStudio(app, deps) {
     if(Buffer.byteLength(raw)>512*1024)fail('O modelo deve ter até 512 KB.');
     let template;try{template=parseStudioLayoutTemplate(body.model,category);}catch(e){fail('Modelo inválido: '+e.message);}
     const fileName=cleanText(body.file_name,200).split(/[/\\]/).pop()||'modelo.json';
-    const id='studio_identity_'+crypto.randomUUID();
-    await query(`INSERT INTO studio_visual_identities(id,client_id,status,created_by) VALUES($1,$2,'Ativa',$3) ON CONFLICT(client_id) DO NOTHING`,[id,clientId,req.auth.colaborador_id]);
-    const vi=(await query('SELECT id,status FROM studio_visual_identities WHERE client_id=$1',[clientId])).rows[0];
-    if(!vi||vi.status!=='Ativa')fail('Ative a identidade do cliente antes de importar modelos.',409);
     const refId='studio_ref_'+crypto.randomUUID();
-    await query(`INSERT INTO studio_visual_references(id,identity_id,category,name,mime_type,file_name,file_size,file_content,composition_metadata,mcp_approved)
-      VALUES($1,$2,$3,$4,'application/json',$5,$6,$7,$8::jsonb,true)`,[refId,vi.id,category,fileName.replace(/\.json$/i,''),fileName,Buffer.byteLength(raw),Buffer.from(raw),JSON.stringify({layout_template:template})]);
-    const names=[...new Set(template.artboards.flatMap(board=>board.text_layers.map(t=>t.font_postscript)))];
-    const available=(await query('SELECT postscript FROM studio_font_library WHERE postscript=ANY($1::text[])',[names])).rows.map(r=>r.postscript);
-    const linked=(await query('SELECT postscript FROM studio_client_font_links WHERE client_id=$1',[clientId])).rows.map(r=>r.postscript);
-    const toLink=available.filter(name=>!linked.includes(name)).slice(0,Math.max(0,30-linked.length));
-    if(toLink.length)await query('INSERT INTO studio_client_font_links(client_id,postscript) SELECT $1,unnest($2::text[]) ON CONFLICT DO NOTHING',[clientId,toLink]);
-    const effective=new Set([...linked,...toLink,'DejaVuSans','DejaVuSans-Bold']);
+    const tx=await pool.connect();
+    let vi;
+    try{
+      await tx.query('BEGIN');
+      await tx.query("SET LOCAL lock_timeout='5s'");
+      await tx.query("SELECT pg_advisory_xact_lock(hashtextextended('studio-client-fonts:'||$1::text,0))",[clientId]);
+      await tx.query(`INSERT INTO studio_visual_identities(id,client_id,status,created_by) VALUES($1,$2,'Ativa',$3) ON CONFLICT(client_id) DO NOTHING`,['studio_identity_'+crypto.randomUUID(),clientId,req.auth.colaborador_id]);
+      vi=(await tx.query('SELECT id,status FROM studio_visual_identities WHERE client_id=$1',[clientId])).rows[0];
+      if(!vi||vi.status!=='Ativa')fail('Ative a identidade do cliente antes de importar modelos.',409);
+      await tx.query(`INSERT INTO studio_visual_references(id,identity_id,category,name,mime_type,file_name,file_size,file_content,composition_metadata,mcp_approved)
+        VALUES($1,$2,$3,$4,'application/json',$5,$6,$7,$8::jsonb,true)`,[refId,vi.id,category,fileName.replace(/\.json$/i,''),fileName,Buffer.byteLength(raw),Buffer.from(raw),JSON.stringify({layout_template:template})]);
+      const names=requestedFontNames({instructions:template});
+      const fonts=await studioFontReadiness(tx.query.bind(tx),clientId,names);
+      const linked=(await tx.query('SELECT count(*)::int AS total FROM studio_client_font_links WHERE client_id=$1',[clientId])).rows[0].total;
+      const toLink=fonts.filter(f=>f.status==='unlinked').slice(0,Math.max(0,maxClientFonts-linked)).map(f=>f.postscript);
+      if(toLink.length)await tx.query('INSERT INTO studio_client_font_links(client_id,postscript) SELECT $1,unnest($2::text[]) ON CONFLICT DO NOTHING',[clientId,toLink]);
+      await tx.query('COMMIT');
+    }catch(e){await tx.query('ROLLBACK');throw e;}finally{tx.release();}
     broadcastRealtime('studio_visual_references','created',refId,{identity_id:vi.id});
-    res.status(201).json(ok({identity:await getIdentity(query,clientId),missing_fonts:names.filter(n=>!effective.has(n))}));
+    const identity=await getIdentity(query,clientId);
+    const fonts=identity.references.find(r=>r.id===refId)?.required_fonts
+      ||await studioFontReadiness(query,clientId,requestedFontNames({instructions:template}));
+    res.status(201).json(ok({identity,missing_fonts:fonts.filter(f=>['missing','unlinked'].includes(f.status)).map(f=>f.postscript)}));
   });
   app.post('/api/studio/visual-identities/:identityId/references', async (req, res) => {
     await ready(); const identityId = cleanText(req.params.identityId, 160); const identity = await query('SELECT id FROM studio_visual_identities WHERE id=$1 LIMIT 1',[identityId]);

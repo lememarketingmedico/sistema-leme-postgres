@@ -28,3 +28,12 @@ test('asks the worker only for unique PostScript names used by the job',()=>{
  const artboards=[{text_layers:[{font_postscript:'Poppins-Regular'},{font_postscript:'Poppins-Regular'},{font_postscript:'Fiona-Regular'},{font_postscript:'../../invalid'}]}];
  assert.deepEqual(requestedFontNames({instructions:{artboards}}),['Poppins-Regular','Fiona-Regular']);
 });
+import {studioFontReadiness} from './studio-fonts.js';
+
+test('distingue fonte da biblioteca vinculada, sem vínculo, ausente e incluída no gerador',async()=>{
+ const result=await studioFontReadiness(async(_sql,args)=>{
+  assert.equal(args[0],'cliente-1');
+  return {rows:[{postscript:'Fiona-Regular',linked:true},{postscript:'Poppins-Light',linked:false}]};
+ },'cliente-1',['Fiona-Regular','Poppins-Light','Outra','DejaVuSans']);
+ assert.deepEqual(result.map(f=>f.status),['linked','unlinked','missing','bundled']);
+});
