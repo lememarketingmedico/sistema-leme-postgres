@@ -60,6 +60,7 @@
 .studio-grid .card { margin: 0; padding: 18px; }
 .studio-card-head { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; }
 .studio-card-head h3 { margin: 3px 0 0; }
+.studio-client-actions { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:8px; }
 .studio-mini-list { display: flex; flex-wrap: wrap; gap: 7px; margin: 14px 0; }
 .studio-mini-list span { border: 1px solid var(--line); background: var(--surface-2); border-radius: 999px; padding: 5px 9px; font-size: 11px; color: var(--muted); }
 .studio-new-identity, .studio-new-workstation { display: grid; align-content: start; gap: 12px; border-style: dashed; }

@@ -39,5 +39,5 @@ test('o editor ativo tem o slot PSD ao lado do Drive e o card não solicita PSD'
  const index=readFileSync(new URL('../../index.html',import.meta.url),'utf8');
  assert.match(editor,/studio-post-files[\s\S]*?id="p_drive_folder_url"[\s\S]*?renderStudioPsdSlot\(editing\)/);
  assert.doesNotMatch(app,/renderStudioPsdSlot\(post,\s*true\)/);
- assert.match(index,/\/leme-build-11266\/carousel-calendar\.js/);
+ assert.match(index,/\/leme-build-11267\/carousel-calendar\.js/);
 });

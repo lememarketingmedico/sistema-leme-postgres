@@ -62,6 +62,24 @@ test('entrelinha fornecida em proporção não impede a renderização',()=>{
  const psd=readPsd(render({contract_version:'1.0',artboards:[b]}),{skipLayerImageData:true,skipCompositeImageData:true});
  assert.ok(psd.children[0].children.filter(l=>l.text).every(l=>l.text.style.fontSize===34));
 });
+test('grava um bloco nativo com reflow entre palavras e parágrafos, sem hifenizar',()=>{
+ const b=board(0);
+ const body='A primeira frase é suficientemente comprida para quebrar na caixa.\n\nMais um parágrafo que continua editável.';
+ Object.assign(b.text_layers[0],{name:'Corpo',content:body,x:24,y:32,width:280,height:325,size:26,line_height:34,alignment:'center',highlights:[{text:'suficientemente comprida',color:'#CA3322'}]});
+ const psd=readPsd(render({contract_version:'1.0',artboards:[b]}),{skipLayerImageData:true,skipCompositeImageData:true});
+ const text=psd.children[0].children.filter(l=>l.text);
+ assert.equal(text.length,1);
+ const [layer]=text;
+ assert.equal(layer.name,'Corpo');
+ assert.equal(layer.text.text,body);
+ assert.deepEqual(layer.text.boxBounds,[0,0,280,325]);
+ assert.deepEqual(layer.text.transform,[1,0,0,1,24,32]);
+ assert.equal(layer.text.shapeType,'box');
+ assert.equal(layer.text.paragraphStyle.autoHyphenate,false);
+ assert.equal(layer.text.paragraphStyle.justification,'center');
+ assert.ok(layer.bottom-layer.top>3*34);
+ assert.ok(layer.text.styleRuns.some(r=>r.length==='suficientemente comprida'.length&&Math.round(r.style.fillColor?.r)===202));
+});
 test('arredonda forma que toca a borda sem passar do limite',()=>{
  const b=board(0);
  Object.assign(b.graphic_elements[0],{x:350.5,width:149.5});

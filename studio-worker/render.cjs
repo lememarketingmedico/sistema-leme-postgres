@@ -92,12 +92,13 @@ function textLayers(t,x,W,H){
  assert(family,'STUDIO_FONT');
  const color=palette(t.color,'#000000'), left=Math.round(t.x),top=Math.round(t.y);
  const maxWidth=Math.floor(Math.min(W-left,t.max_width||t.width||W-left)),requested=Math.round(t.size);
- const height=Math.min(H-top,t.height||H-top);
+ const height=Math.floor(Math.min(H-top,t.height||H-top));
  const minSize=t.min_size??(t.adaptive_title?Math.ceil(requested*.8):8),maxLines=t.max_lines??Infinity;
  assert(Number.isInteger(minSize)&&minSize>=8&&minSize<=requested&&(maxLines===Infinity||Number.isInteger(maxLines)&&maxLines>=1),'STUDIO_LAYOUT limites tipográficos inválidos');
  assert(requested>=8&&requested<=400&&left>=0&&top>=0&&maxWidth>0&&height>0,'STUDIO_LAYOUT texto: caixa inválida');
  const ctx=createCanvas(1,1).getContext('2d');
- const paragraphs=t.content.split('\n').map(p=>p.trim().split(/\s+/));
+ const content=t.content.replace(/\u00ad/g,'').replace(/\r\n?/g,'\n');
+ const paragraphs=content.split('\n').map(p=>p.trim().replace(/[^\S\n]+/g,' '));
  const configuredLeading=Number(t.line_height)||0;
  const ratio=configuredLeading>0&&configuredLeading<=4?configuredLeading:configuredLeading/requested||1.25;
  const metrics=line=>{
@@ -108,11 +109,12 @@ function textLayers(t,x,W,H){
  };
  function measure(size){
   ctx.font=`${size}px "${family}"`;
-  const lines=t.adaptive_title?balancedTitle(t.content.trim().split(/\s+/),maxWidth,maxLines,metrics):[];
+  const lines=t.adaptive_title?balancedTitle(content.trim().split(/\s+/),maxWidth,maxLines,metrics):[];
   if(!lines)return null;
-  if(!t.adaptive_title)for(const words of paragraphs){
+  if(!t.adaptive_title)for(const paragraph of paragraphs){
+   if(!paragraph){lines.push('');continue;}
    let line='';
-   for(const word of words){
+   for(const word of paragraph.split(' ')){
     if(metrics(word).width>maxWidth)return null;
     if(line&&metrics(line+' '+word).width>maxWidth){lines.push(line);line=word;}
     else line+=(line?' ':'')+word;
@@ -139,36 +141,49 @@ function textLayers(t,x,W,H){
  const originY=Math.round(top+(t.vertically==='bottom'?height-totalHeight:t.vertically==='middle'?(height-totalHeight)/2:0));
  ctx.font=`${size}px "${family}"`;
  const align=['left','center','right'].includes(t.alignment)?t.alignment:'left';
- const layers=lines.map((line,i)=>{
+ const body=t.adaptive_title?lines.join('\n'):paragraphs.join('\n');
+ const marks=(t.highlights||[]).flatMap(h=>{
+  if(!h.text)return [];
+  const found=[];let index=-h.text.length;
+  while((index=body.indexOf(h.text,index+h.text.length))!==-1)found.push({start:index,end:index+h.text.length,color:palette(h.color,color)});
+  return found;
+ }).sort((a,b)=>a.start-b.start);
+ const ranges=[];let cursor=0;
+ for(const h of marks){
+  if(h.start<cursor)continue;
+  ranges.push(h);cursor=h.end;
+ }
+ const runs=[];cursor=0;
+ for(const h of ranges){
+  if(h.start>cursor)runs.push({length:h.start-cursor,style:{fillColor:rgb(color)}});
+  runs.push({length:h.end-h.start,style:{fillColor:rgb(h.color)}});cursor=h.end;
+ }
+ if(runs.length&&cursor<body.length)runs.push({length:body.length-cursor,style:{fillColor:rgb(color)}});
+ let searchStart=0;
+ const layouts=lines.map((line,i)=>{
   if(!line)return null;
+  const start=body.indexOf(line,searchStart);
+  assert(start>=0,'STUDIO_LAYOUT índices de texto inválidos');
+  searchStart=start+line.length;
   const {width,inset}=sizes[i],offset=Math.floor(align==='right'?maxWidth-width:align==='center'?(maxWidth-width)/2:0);
-  const c=createCanvas(width,trackHeight),cx=c.getContext('2d');
-  cx.font=ctx.font;cx.fillStyle=color;cx.fillText(line,inset,baseline);
-  const ranges=(t.highlights||[]).map(h=>({start:line.indexOf(h.text),text:h.text,color:h.color})).filter(h=>h.start>=0&&h.text).sort((a,b)=>a.start-b.start);
-  const runs=[];let cursor=0;
-  for(const h of ranges){
-   if(h.start<cursor) continue;
-   if(h.start>cursor)runs.push({length:h.start-cursor,style:{fillColor:rgb(color)}});
-   runs.push({length:h.text.length,style:{fillColor:rgb(h.color)}});
-   cx.fillStyle=h.color;cx.fillText(h.text,inset+ctx.measureText(line.slice(0,h.start)).width,baseline);
-   cursor=h.start+h.text.length;
-  }
-  if(runs.length&&cursor<line.length)runs.push({length:line.length-cursor,style:{fillColor:rgb(color)}});
-  return {name:lines.length===1?t.name:`${t.name} (${i+1})`,left:x+left+offset,top:originY+i*leading,canvas:c,
-   text:{text:line,transform:[1,0,0,1,x+left+offset+inset,originY+i*leading+baseline],style:{font:{name:postscript},fontSize:size,fillColor:rgb(color)},...(runs.length?{styleRuns:runs}:{}),paragraphStyle:{justification:'left'}}};
+  return {line,start,width,inset,offset,y:i*leading+baseline};
  }).filter(Boolean);
- if(!t.adaptive_title)return layers;
- const start=Math.min(...layers.map(l=>l.left)),end=Math.max(...layers.map(l=>l.left+l.canvas.width));
- const canvas=createCanvas(end-start,totalHeight),out=canvas.getContext('2d');
- for(const l of layers)out.drawImage(l.canvas,l.left-start,l.top-originY);
- const runs=layers.flatMap((l,i)=>[
-  ...(l.text.styleRuns||[{length:l.text.text.length,style:{fillColor:rgb(color)}}]),
-  ...(i<layers.length-1?[{length:1,style:{fillColor:rgb(color)}}]:[])
- ]);
- const anchor=x+left+(align==='center'?maxWidth/2:align==='right'?maxWidth:0);
- return [{name:t.name,left:start,top:originY,canvas,
-  text:{text:lines.join('\n'),transform:[1,0,0,1,anchor,originY+baseline],style:{font:{name:postscript},fontSize:size,fillColor:rgb(color),autoLeading:false,leading},
-   ...(layers.some(l=>l.text.styleRuns)?{styleRuns:runs}:{}),paragraphStyle:{justification:align}}}];
+ const start=Math.min(...layouts.map(l=>l.offset)),end=Math.max(...layouts.map(l=>l.offset+l.width));
+ const canvas=createCanvas(end-start,totalHeight),out=canvas.getContext('2d');out.font=ctx.font;
+ for(const l of layouts){
+  const drawX=l.offset-start+l.inset;
+  out.fillStyle=color;out.fillText(l.line,drawX,l.y);
+  for(const h of ranges){
+   const from=Math.max(0,h.start-l.start),to=Math.min(l.line.length,h.end-l.start);
+   if(to<=from)continue;
+   out.fillStyle=h.color;out.fillText(l.line.slice(from,to),drawX+ctx.measureText(l.line.slice(0,from)).width,l.y);
+  }
+ }
+ const boxHeight=Math.min(top+height-originY,t.height?height:totalHeight+leading);
+ return [{name:t.name,left:x+left+start,top:originY,canvas,
+  text:{text:body,shapeType:'box',boxBounds:[0,0,maxWidth,boxHeight],transform:[1,0,0,1,x+left,originY],
+   style:{font:{name:postscript},fontSize:size,fillColor:rgb(color),autoLeading:false,leading},
+   ...(runs.length?{styleRuns:runs}:{}),paragraphStyle:{justification:align,autoHyphenate:false}}}];
 }
 async function loadPngs(contract,dir=process.env.STUDIO_JOB_FONTS_DIR){
  const images=new Map(),keys=new Set(contract.artboards.flatMap(b=>(b.image_layers||[]).map(e=>e.asset_key)));
@@ -264,7 +279,7 @@ function render(contract,images=new Map()){
   assert.deepEqual(b.children.map(l=>l.name),boards[i].children.map(l=>l.name));
   for(const [k,l] of b.children.entries()){
    const expected=boards[i].children[k];
-   if(expected.text){assert.equal(l.text.text,expected.text.text);assert.equal(l.text.style.font.name,expected.text.style.font.name);}
+   if(expected.text){assert.equal(l.text.text,expected.text.text);assert.equal(l.text.style.font.name,expected.text.style.font.name);assert.equal(l.text.shapeType,'box');assert.equal(l.text.paragraphStyle.autoHyphenate,false);}
    else if(expected.png)assert(l.right-l.left===expected.canvas.width&&l.bottom-l.top===expected.canvas.height);
    else assert(l.vectorMask&&l.vectorFill);
    if(expected.effects)assert(l.effects?.gradientOverlay?.[0]?.enabled);

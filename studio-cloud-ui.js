@@ -210,18 +210,24 @@ function renderStudioTemplateImport(identity){
  ${refs.length?categories.map(category=>{const list=refs.filter(r=>r.category===category);return list.length?`<h4>${escapeHtml(category)}</h4><div class="studio-reference-list">${list.map(r=>`<article><div><strong>${escapeHtml(r.name)}</strong><small>${r.mcp_approved?(r.ready?'Pronto para geração':'Ativo · conferir fontes'):'Privado'} · ${r.composition_metadata?.layout_template?.artboards?.length||1} prancheta(s)</small>${(r.required_fonts||[]).map(f=>`<small>${escapeHtml(f.postscript)} — ${({linked:'vinculada',bundled:'incluída no gerador',unlinked:'vincular da biblioteca',missing:'enviar à biblioteca'})[f.status]||'verificar'}</small>`).join('')}</div><div><button class="btn small secondary" onclick="openStudioReference('${escapeAttr(r.id)}','file')">Baixar JSON</button><button class="btn small secondary" onclick="toggleStudioReferenceApproval('${escapeAttr(r.id)}',${!r.mcp_approved})">${r.mcp_approved?'Desativar':'Ativar'}</button><button class="btn small secondary" onclick="deleteStudioReference('${escapeAttr(r.id)}')">Excluir</button></div></article>`).join('')}</div>`:'';}).join(''):'<div class="empty">Nenhum modelo JSON cadastrado.</div>'}
  </section>`;
 }
+function openStudioPngEditor(clientId){
+ if(!clientId)return toast('Selecione um cliente.');
+ state.modal={type:'studio-identity',section:'png',clientId};
+ render({skipAutoSync:true});
+ const section=document.getElementById('studio-png-assets');
+ if(section)loadStudioPngAssets(section);
+}
 function renderStudioPngAssets(){
- return `<details class="studio-reference-section studio-visual-details" ontoggle="if(this.open)loadStudioPngAssets(this)">
- <summary>Elementos PNG do cliente</summary>
- <h3>Adicionar elemento reutilizável</h3>
+ return `<section id="studio-png-assets" class="studio-reference-section studio-template-main">
+ <h3>Enviar um PNG reutilizável</h3>
  <p>Envie logos, etiquetas e assinaturas em PNG com transparência. Em <code>image_layers</code> do JSON, use a chave em <code>asset_key</code> e informe posição e tamanho.</p>
  <div class="form-grid">
- <label>Chave no JSON<input class="input" id="studio_png_key" maxlength="48" placeholder="ex.: gabriel-perfil"></label>
+ <label>Chave no JSON<input class="input" id="studio_png_key" maxlength="64" placeholder="ex.: gabriel-perfil"></label>
  <label>Arquivo PNG<input class="input" id="studio_png_file" type="file" accept=".png,image/png"></label>
  <div class="full"><label class="studio-reference-consent"><input type="checkbox" id="studio_png_replace"> Substituir imagem com a mesma chave (use uma nova chave se houver gerações na fila)</label></div>
  <div class="full"><button type="button" class="btn" onclick="saveStudioPngAsset(this)">Salvar PNG</button></div>
  </div>
- <h3>Elementos cadastrados</h3><div id="studio-png-assets-list" aria-live="polite"></div></details>`;
+ <h3>Elementos cadastrados</h3><div id="studio-png-assets-list" aria-live="polite"></div></section>`;
 }
 function showStudioPngAssets(node,assets){
  node.className='studio-reference-list';
@@ -237,7 +243,7 @@ async function loadStudioPngAssets(section){
  }catch(e){if(section.isConnected)node.textContent=e.message;}
 }
 async function saveStudioPngAsset(button){
- const section=button.closest('details'),client=state.modal?.clientId;
+ const section=button.closest('#studio-png-assets'),client=state.modal?.clientId;
  const input=section.querySelector('#studio_png_file'),keyInput=section.querySelector('#studio_png_key');
  const key=keyInput.value.trim(),file=input.files?.[0],replace=section.querySelector('#studio_png_replace');
  if(!client||button.disabled)return;
