@@ -151,11 +151,11 @@ export function registerStudioCloud(app,{query,pool,fail,ok,enqueue}) {
     if(!tokenMatches(req.headers.authorization)) fail('Gerador não autorizado.',401);
     return fn(req,res);
   };
-  const readJob = async(id,publication=false) => (await query(`SELECT j.*,c.nome_cliente AS client_name,
+  const readJob = async(id,publication=false,preferAvailable=false) => (await query(`SELECT j.*,c.nome_cliente AS client_name,
     COALESCE(NULLIF(p.data->>'responsavel_arte_id',''),NULLIF(p.responsavel_id,''),c.responsavel_id) AS owner_id,
     ${effectiveStatusSql('j','p')} AS display_status FROM studio_jobs j JOIN publicacoes p ON p.registro_id=j.publication_id
     JOIN clientes c ON c.registro_id=p.cliente_id WHERE j.execution_mode='cloud' AND ${publication?'j.publication_id':'j.id'}=$1
-    ORDER BY j.output_version DESC LIMIT 1`,[id])).rows[0];
+    ORDER BY ${preferAvailable ? `CASE WHEN ${effectiveStatusSql('j','p')}='PSD disponível' THEN 0 ELSE 1 END, ` : ''}j.output_version DESC LIMIT 1`,[id])).rows[0];
   const uploaded = async j => {
     try { return await storage().send(new HeadObjectCommand({Bucket:bucket(),Key:j.object_key}),{abortSignal:AbortSignal.timeout(10000)}); }
     catch(e) {
@@ -237,12 +237,12 @@ export function registerStudioCloud(app,{query,pool,fail,ok,enqueue}) {
       COALESCE(NULLIF(p.data->>'responsavel_arte_id',''),NULLIF(p.responsavel_id,''),c.responsavel_id) AS owner_id,
       ${effectiveStatusSql('j','p')} AS display_status FROM studio_jobs j JOIN publicacoes p ON p.registro_id=j.publication_id
       JOIN clientes c ON c.registro_id=p.cliente_id WHERE j.execution_mode='cloud' AND j.publication_id=ANY($1::text[])
-      ORDER BY j.publication_id,j.output_version DESC`,[ids]);
+      ORDER BY j.publication_id,CASE WHEN ${effectiveStatusSql('j','p')}='PSD disponível' THEN 0 ELSE 1 END,j.output_version DESC`,[ids]);
     res.json(ok({files:rows.filter(j=>canUse(req,j)).map(fileView)}));
   });
   app.post('/api/studio/publications/:id/download',async(req,res)=>{
     res.set('Cache-Control','no-store');
-    const j=await readJob(req.body?.job_id||req.params.id,!req.body?.job_id);
+    const j=await readJob(req.body?.job_id||req.params.id,!req.body?.job_id,!req.body?.job_id);
     if(!j||j.publication_id!==req.params.id||!canUse(req,j)) fail('PSD não encontrado para este usuário.',404);
     if(j.display_status!=='PSD disponível') fail(j.display_status,409);
     if(!storage()) fail('Armazenamento indisponível.',503);
