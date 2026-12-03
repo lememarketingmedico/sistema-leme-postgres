@@ -12573,6 +12573,7 @@ async function uploadStudioReference(button) {
     const approved=document.getElementById('studio_ref_approve').checked;
     if(!original)return toast('Selecione um arquivo de referência.');
     if(original.size>14*1048576||(preview&&preview.size>3*1048576))return toast('O arquivo pode ter até 14 MB e a prévia, até 3 MB.');
+    if(/\.json$/i.test(original.name)&&original.size>512*1024)return toast('O modelo JSON deve ter até 512 KB.');
     if(approved&&!preview&&(/\.psd$/i.test(original.name)||original.size>2*1048576))return toast('Para o ChatGPT ver a arte, anexe também uma prévia PNG ou JPG de até 2 MB.');
     if(approved&&preview?.size>2*1048576)return toast('Para o ChatGPT, a prévia precisa ter até 2 MB.');
     const settings={category:val('studio_ref_category'),name:val('studio_ref_name')||original.name,description:val('studio_ref_description'),mcp_approved:approved};
@@ -12629,12 +12630,12 @@ function renderStudioIdentityModal() {
       <div><p class="eyebrow">Referências visuais</p><h2>${escapeHtml(studioClientName(clientId))}</h2></div><button class="close" onclick="closeModal()">×</button>
     </div>
     <section class="studio-reference-section">
-      <h3>Adicionar exemplo de arte</h3>
-      <p>PNG ou JPG é o suficiente para o ChatGPT ver o estilo. Se quiser guardar o PSD original, anexe também uma prévia em PNG ou JPG.</p>
+      <h3>Adicionar referência ou modelo de layout</h3>
+      <p>Importe o JSON de composição gerado pelo ChatGPT (Post único, Carrossel completo ou slide específico). O modelo aprovado será usado para manter posições, fontes e formas. Para referência visual, envie PNG, JPG ou PSD com prévia.</p>
       <div class="form-grid">
-        <label>Categoria<select class="select" id="studio_ref_category">${(state.studio.referenceCategories?.length?state.studio.referenceCategories:['Post único','Capa de carrossel','Slide de desenvolvimento','Slide de destaque','Slide de fechamento','Outros modelos personalizados']).map(item=>`<option>${escapeHtml(item)}</option>`).join('')}</select></label>
+        <label>Categoria<select class="select" id="studio_ref_category">${(state.studio.referenceCategories?.length?state.studio.referenceCategories:['Post único','Carrossel','Capa de carrossel','Slide de desenvolvimento','Slide de destaque','Slide de fechamento','Outros modelos personalizados']).map(item=>`<option>${escapeHtml(item)}</option>`).join('')}</select></label>
         <label>Nome (opcional)<input class="input" id="studio_ref_name" placeholder="Ex.: capa com foto de fundo"></label>
-        <label>Referência · PNG, JPG ou PSD<input class="input" id="studio_ref_file" type="file" accept="image/png,image/jpeg,.psd"></label>
+        <label>Referência ou modelo · JSON, PNG, JPG, PSD<input class="input" id="studio_ref_file" type="file" accept="application/json,.json,image/png,image/jpeg,.psd"></label>
         <label>Prévia do PSD · PNG ou JPG<input class="input" id="studio_ref_preview" type="file" accept="image/png,image/jpeg"></label>
         <label class="full">Nota de uso (opcional)<input class="input" id="studio_ref_description" placeholder="Ex.: usar como base para capas"></label>
         <div class="full"><label class="studio-reference-consent"><input type="checkbox" id="studio_ref_approve"> Autorizo o ChatGPT a consultar esta referência. Ela não contém dados identificáveis de pacientes.</label></div>
@@ -12642,11 +12643,11 @@ function renderStudioIdentityModal() {
       </div>
       <h3>Exemplos salvos</h3>
       <div class="studio-reference-list">${refs.map(ref=>`<article>
-        <div><strong>${escapeHtml(ref.name)}</strong><small>${escapeHtml(ref.category)} · ${ref.mcp_approved?'Disponível no ChatGPT':'Privada'}</small></div>
+        <div><strong>${escapeHtml(ref.name)}</strong><small>${escapeHtml(ref.category)} · ${ref.mime_type==='application/json'?'Modelo JSON · ':''}${ref.mcp_approved?'Disponível no ChatGPT':'Privada'}</small></div>
         <div>
           ${ref.preview_available?`<button class="btn small secondary" onclick="openStudioReference('${escapeAttr(ref.id)}','preview')">Ver</button>`:''}
           ${ref.file_name?`<button class="btn small secondary" onclick="openStudioReference('${escapeAttr(ref.id)}','file')">Baixar</button>`:''}
-          ${ref.mcp_approved||ref.preview_available?`<button class="btn small secondary" onclick="toggleStudioReferenceApproval('${escapeAttr(ref.id)}',${!ref.mcp_approved})">${ref.mcp_approved?'Tornar privada':'Autorizar no ChatGPT'}</button>`:''}
+          ${ref.mcp_approved||ref.preview_available||ref.mime_type==='application/json'?`<button class="btn small secondary" onclick="toggleStudioReferenceApproval('${escapeAttr(ref.id)}',${!ref.mcp_approved})">${ref.mcp_approved?'Tornar privada':'Autorizar no ChatGPT'}</button>`:''}
           <button class="btn small secondary" onclick="deleteStudioReference('${escapeAttr(ref.id)}')">Excluir</button>
         </div></article>`).join('') || '<div class="empty">Nenhum exemplo enviado ainda.</div>'}</div>
     </section>

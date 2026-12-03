@@ -9,7 +9,7 @@ export const STUDIO_JOB_STATUSES = [
 
 const ACTIVE_JOB_STATUSES = ['Aguardando geração', 'Aguardando computador', 'Gerando PSD'];
 const REFERENCE_CATEGORIES = [
-  'Post único', 'Capa de carrossel', 'Slide de desenvolvimento',
+  'Post único', 'Carrossel', 'Capa de carrossel', 'Slide de desenvolvimento',
   'Slide de destaque', 'Slide de fechamento', 'Outros modelos personalizados'
 ];
 const SLIDE_ROLES = ['post_unico', 'capa', 'desenvolvimento', 'destaque', 'fechamento', 'outro'];
@@ -52,7 +52,7 @@ export const STUDIO_MCP_TOOLS = [
   },
   {
     name: 'list_visual_references',
-    description: 'Consulta referências e modelos visuais de uma identidade. Pode incluir prévias de imagem pequenas; PSDs são descritos por metadados e prévia, não interpretados diretamente.',
+    description: 'Consulta referências e modelos visuais de uma identidade. JSON de layout aprovado fica em composition_metadata.layout_template; use seu id como composition_model_id em cada prancheta. Pode incluir prévias de imagem pequenas.',
     annotations: { readOnlyHint: true },
     inputSchema: {
       type: 'object', required: ['client_id'],
@@ -70,7 +70,7 @@ export const STUDIO_MCP_TOOLS = [
   },
   {
     name: 'enqueue_psd_jobs',
-    description: 'Enfileira PSDs em nuvem. instructions: contract_version "1.0", artboards:[{name,role,width,height,background:{color,gradient:{start,end,angle,scale,opacity}},text_layers:[{name,content,font_postscript,x,y,size,color,max_width,line_height,alignment,z}],graphic_elements:[{name,type,x,y,width,height,color,gradient,z}],photo_placeholders:[]}]. Coordenadas relativas; y do texto é topo. Formas rectangle, ellipse, line. Respeite slide_count. Não aceita código. force_new_version é só para regeneração explícita.',
+    description: 'Enfileira PSDs em nuvem. instructions: contract_version "1.0", artboards:[{name,role,width,height,background:{color,gradient:{start,end,angle,scale,opacity}},text_layers:[{name,content,font_postscript,x,y,size,color,max_width,line_height,alignment,z}],graphic_elements:[{name,type,x,y,width,height,color,gradient,z}],photo_placeholders:[]}]. Se houver modelo JSON aprovado, informe composition_model_id e os nomes e conteúdos das camadas de texto do modelo; o servidor conserva a geometria original. Para carrossel completo, repita o id em cada prancheta na ordem do modelo. Coordenadas relativas; y do texto é topo. Formas rectangle, ellipse, line. Respeite slide_count. Não aceita código. force_new_version é só para regeneração explícita.',
     annotations: { readOnlyHint: false, destructiveHint: false },
     inputSchema: {
       type: 'object', required: ['jobs'],
@@ -237,6 +237,63 @@ export function validateStudioContract(input) {
   return { contract_version: '1.0', document: asObject(contract.document), artboards: normalized };
 }
 
+
+const TEMPLATE_ROLES = {'Post único':'post_unico','Capa de carrossel':'capa','Slide de desenvolvimento':'desenvolvimento','Slide de destaque':'destaque','Slide de fechamento':'fechamento'};
+export function parseStudioLayoutTemplate(raw, category){
+  if(!raw || raw.contract_version!=='1.0' || !Array.isArray(raw.artboards))throw Error('O JSON precisa conter contract_version 1.0 e artboards.');
+  if(!TEMPLATE_ROLES[category] && category!=='Carrossel')throw Error('Selecione Post único, Carrossel ou uma função de slide para importar o modelo.');
+  if(category==='Carrossel' ? raw.artboards.length<2||raw.artboards.length>12 : raw.artboards.length!==1)throw Error('Quantidade de pranchetas incompatível com a categoria.');
+  const normalized=validateStudioContract({...raw,artboards:raw.artboards.map((b,i)=>({...b,role:TEMPLATE_ROLES[category]||(i===0?'capa':(['desenvolvimento','destaque','fechamento'].includes(b.role)?b.role:'desenvolvimento'))}))});
+  const color=c=>{if(typeof c!=='string'||!/^#[\da-f]{6}$/i.test(c))throw Error('Use cores HEX de seis dígitos no modelo.');return c;};
+  const gradient=g=>{
+    if(g==null)return undefined;
+    const angle=Number(g.angle??0),scale=Number(g.scale??1),opacity=Number(g.opacity??1);
+    if(!Number.isFinite(angle)||!Number.isFinite(scale)||scale<.1||scale>3||!Number.isFinite(opacity)||opacity<0||opacity>1)throw Error('Degradê inválido.');
+    return {start:color(g.start),end:color(g.end),angle,scale,opacity};
+  };
+  const shape=e=>({name:cleanText(e.name,120),type:e.type||'rectangle',x:Number(e.x),y:Number(e.y),width:Number(e.w??e.width),height:Number(e.h??e.height),color:color(e.color),gradient:gradient(e.gradient),z:Number(e.z??10)});
+  const artboards=normalized.artboards.map(b=>{
+    const names=b.text_layers.map(t=>t.name);
+    if(!names.length||new Set(names).size!==names.length)throw Error('Cada prancheta precisa de camadas de texto com nomes únicos.');
+    const text_layers=b.text_layers.map(t=>({...t,color:color(t.color),highlights:t.highlights.map(h=>({text:cleanText(h.text,5000),color:color(h.color)}))}));
+    if(text_layers.some(t=>![t.x,t.y,t.width,t.height,t.max_width,t.line_height,t.z].every(Number.isFinite)||t.width<0||t.height<0||t.max_width<0||t.line_height<0||!['left','center','right'].includes(t.alignment)))throw Error('Caixa de texto inválida.');
+    const graphic_elements=b.graphic_elements.map(shape),photo_placeholders=b.photo_placeholders.map(e=>shape({...e,z:e.z??0}));
+    if([...graphic_elements,...photo_placeholders].some(e=>!Number.isFinite(e.z)))throw Error('Ordem de camada inválida.');
+    return {name:b.name,role:b.role,width:b.width,height:b.height,background:{color:color(b.background.color||'#FFFFFF'),gradient:gradient(b.background.gradient)},text_layers,graphic_elements,photo_placeholders};
+  });
+  const contract={contract_version:'1.0',artboards};validateCloudLayout(contract);return contract;
+}
+export function instantiateStudioTemplate(board, model, modelId){
+  const provided=asArray(board?.text_layers);
+  const texts=new Map(provided.map(t=>[t.name,t.content]));
+  if(provided.length!==model.text_layers.length||texts.size!==provided.length||model.text_layers.some(t=>!texts.has(t.name)||!cleanText(texts.get(t.name),5000)))throw Error('Preencha todos os textos do modelo usando exatamente os nomes das camadas cadastradas.');
+  return {...model,composition_model_id:modelId,text_layers:model.text_layers.map(t=>{
+    const content=cleanText(texts.get(t.name),5000);
+    return {...t,content,highlights:t.highlights.filter(h=>content.includes(h.text))};
+  })};
+}
+async function resolveStudioTemplates(query, identityId, format, input){
+  if(input?.contract_version!=='1.0')throw Error('contract_version deve ser 1.0.');
+  const boards=asArray(input.artboards);
+  const {rows}=await query(`SELECT id,category,composition_metadata->'layout_template' AS template FROM studio_visual_references
+    WHERE identity_id=$1 AND mime_type='application/json' AND mcp_approved=true ORDER BY created_at DESC`,[identityId]);
+  const post=String(format).toLowerCase()==='post único';
+  const roles={'post_unico':'Post único','capa':'Capa de carrossel','desenvolvimento':'Slide de desenvolvimento','destaque':'Slide de destaque','fechamento':'Slide de fechamento'};
+  return {...input,artboards:boards.map((b,i)=>{
+    const role=post?'post_unico':(i===0?'capa':(['desenvolvimento','destaque','fechamento'].includes(b.role)?b.role:'desenvolvimento'));
+    const explicit=cleanText(b.composition_model_id,160);
+    const applicable=rows.filter(r=>r.category===roles[role]||(!post&&r.category==='Carrossel'&&r.template?.artboards?.length===boards.length));
+    const selected=explicit?applicable.find(r=>r.id===explicit):applicable.length===1?applicable[0]:null;
+    if(explicit&&!selected)throw Error('Modelo JSON não aprovado, incompatível ou pertencente a outro cliente.');
+    if(!selected&&applicable.length>1)throw Error('Há vários modelos disponíveis. Informe composition_model_id.');
+    if(!selected&&rows.some(r=>post?r.category==='Post único':r.category==='Carrossel'))throw Error('Selecione um modelo de carrossel com a quantidade correta de pranchetas.');
+    if(!selected)return b;
+    const model=selected.template.artboards[selected.category==='Carrossel'?i:0];
+    if(!model)throw Error('Modelo sem prancheta correspondente.');
+    return instantiateStudioTemplate(b,model,selected.id);
+  })};
+}
+
 function identityView(row, references = []) {
   if (!row) return null;
   return {
@@ -383,7 +440,7 @@ export async function enqueueStudioJobs(query, items, actor = 'sistema') {
       skipped.push({publication_id:publicationId,reason:'Publicação não elegível: confira formato, data e identidade visual ativa.'}); continue;
     }
     let instructions;
-    try { instructions=validateStudioContract(item?.instructions); validateCloudLayout(instructions); }
+    try { instructions=validateStudioContract(await resolveStudioTemplates(query,publication.identity_id,publication.formato,item?.instructions)); validateCloudLayout(instructions); }
     catch(e) { skipped.push({publication_id:publicationId,reason:e.message}); continue; }
     if(instructions.artboards.length!==(publication.formato.toLowerCase()==='carrossel'?Number(publication.data?.quantidade_slides||publication.data?.slide_count||4):1)) {
       skipped.push({publication_id:publicationId,reason:'Quantidade de pranchetas diferente da publicação.'}); continue;
@@ -528,15 +585,22 @@ export function registerLemeStudio(app, deps) {
     await ready(); const identityId = cleanText(req.params.identityId, 160); const identity = await query('SELECT id FROM studio_visual_identities WHERE id=$1 LIMIT 1',[identityId]);
     if (!identity.rows[0]) fail('Identidade visual não encontrada.',404);
     const body=asObject(req.body); const category=cleanText(body.category,80); if(!REFERENCE_CATEGORIES.includes(category)) fail('Categoria de referência inválida.');
-    const file=bufferFromBase64(body.file_base64); const fileMime=referenceMime(file);
+    const file=bufferFromBase64(body.file_base64); let fileMime=referenceMime(file); let metadata=asObject(body.composition_metadata);
+    if(file&&/\.json$/i.test(cleanText(body.file_name,240))){
+      const owner=(await query('SELECT c.responsavel_id AS owner_id FROM studio_visual_identities vi JOIN clientes c ON c.registro_id=vi.client_id WHERE vi.id=$1',[identityId])).rows[0];
+      if(!owner||!canUse(req,owner))fail('Sem permissão para cadastrar modelos deste cliente.',403);
+      if(file.length>512*1024)fail('O modelo JSON deve ter até 512 KB.');
+      try{metadata={layout_template:parseStudioLayoutTemplate(JSON.parse(file.toString('utf8')),category)};}catch(e){fail('Modelo JSON inválido: '+e.message);}
+      fileMime='application/json';
+    }
     const preview=bufferFromBase64(body.preview_base64,3*1024*1024)||(['image/png','image/jpeg'].includes(fileMime)&&file.length<=3*1024*1024?file:null);
     const previewMime=referenceMime(preview);
-    if((!file&&!preview)||(file&&!fileMime)||(preview&&!['image/png','image/jpeg'].includes(previewMime))) fail('Envie um arquivo PNG, JPG ou PSD e use somente PNG ou JPG na prévia.');
+    if((!file&&!preview)||(file&&!fileMime)||(preview&&!['image/png','image/jpeg'].includes(previewMime))) fail('Envie PNG, JPG, PSD ou modelo JSON; use somente PNG ou JPG na prévia.');
     const id=`studio_ref_${crypto.randomUUID()}`;
     const saved=await query(`INSERT INTO studio_visual_references(id,identity_id,category,name,description,mime_type,file_name,file_size,file_content,preview_mime_type,preview_content,composition_metadata,sort_order,mcp_approved)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14) RETURNING *,octet_length(preview_content) AS preview_size`,[id,identityId,category,cleanText(body.name,200)||cleanText(body.file_name,200),
         cleanText(body.description,2000),fileMime,cleanText(body.file_name,240),file?.length||0,file,previewMime,preview,
-        JSON.stringify(asObject(body.composition_metadata)),Number(body.sort_order||0),body.mcp_approved===true]);
+        JSON.stringify(metadata),Number(body.sort_order||0),body.mcp_approved===true]);
     broadcastRealtime('studio_visual_references','created',id,{identity_id:identityId}); res.status(201).json(ok({reference:referenceView(saved.rows[0])}));
   });
   app.delete('/api/studio/references/:referenceId',async(req,res)=>{await ready();const removed=await query('DELETE FROM studio_visual_references WHERE id=$1 RETURNING id',[req.params.referenceId]);if(!removed.rows[0])fail('Referência não encontrada.',404);res.json(ok({deleted:true,id:removed.rows[0].id}));});

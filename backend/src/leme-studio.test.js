@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { STUDIO_MCP_TOOLS, validateStudioContract } from './leme-studio.js';
+import { STUDIO_MCP_TOOLS, validateStudioContract, parseStudioLayoutTemplate, instantiateStudioTemplate } from './leme-studio.js';
 
 test('aceita contrato declarativo v1.0 com composições diferentes', () => {
   const contract = validateStudioContract({
@@ -34,4 +34,19 @@ test('expõe todas as ferramentas previstas para o Studio', () => {
     'search_calendar_publications', 'list_visual_identities', 'get_visual_identity', 'list_visual_references',
     'list_studio_workstations', 'enqueue_psd_jobs', 'get_psd_job_status', 'retry_psd_jobs'
   ]) assert.ok(names.has(name), `ferramenta ausente: ${name}`);
+});
+
+test('modelo JSON guarda composição e somente substitui texto',()=>{
+ const model=parseStudioLayoutTemplate({contract_version:'1.0',artboards:[{name:'Post',width:1080,height:1350,background:{color:'#FFFFFF'},text_layers:[{name:'Título',content:'Exemplo',font_postscript:'Fiona-Regular',size:100,color:'#FFFFFF',x:80,y:900,max_width:920,height:200,alignment:'center'}],graphic_elements:[{name:'Destaque',x:320,y:1100,w:440,h:60,color:'#034A92'}]}]},'Post único').artboards[0];
+ assert.equal(model.role,'post_unico');
+ const output=instantiateStudioTemplate({text_layers:[{name:'Título',content:'Novo assunto',x:0,size:8}]},model,'ref-1');
+ assert.equal(output.text_layers[0].content,'Novo assunto');
+ assert.equal(output.text_layers[0].x,80);assert.equal(output.text_layers[0].size,100);
+ assert.deepEqual(output.graphic_elements,model.graphic_elements);
+ assert.throws(()=>instantiateStudioTemplate({text_layers:[{name:'Outro',content:'X'}]},model,'ref-1'),/nomes/);
+});
+test('modelo rejeita categoria e código arbitrário',()=>{
+ const input={contract_version:'1.0',artboards:[{width:1080,height:1350,script:'x',text_layers:[]}]};
+ assert.throws(()=>parseStudioLayoutTemplate(input,'Carrossel'),/Quantidade/);
+ assert.throws(()=>parseStudioLayoutTemplate(input,'Post único'),/Campo não permitido/);
 });
