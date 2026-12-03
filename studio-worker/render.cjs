@@ -57,41 +57,65 @@ function textLayers(t,x,W,H){
  const postscript=t.font_postscript||t.font, family=fonts.get(postscript);
  assert(family,'STUDIO_FONT');
  const color=palette(t.color,'#000000'), left=Math.round(t.x),top=Math.round(t.y);
- const maxWidth=Math.min(W-left,t.max_width||t.width||W-left),size=Math.round(t.size);
+ const maxWidth=Math.floor(Math.min(W-left,t.max_width||t.width||W-left)),requested=Math.round(t.size);
  const height=Math.min(H-top,t.height||H-top);
- assert(size>=8&&size<=400&&left>=0&&top>=0&&maxWidth>0&&height>0,'STUDIO_LAYOUT');
+ assert(requested>=8&&requested<=400&&left>=0&&top>=0&&maxWidth>0&&height>0,'STUDIO_LAYOUT texto: caixa inválida');
  const ctx=createCanvas(1,1).getContext('2d');
- ctx.font=`${size}px "${family}"`;
- const lines=[];
- for(const paragraph of t.content.split('\n')){
-  let line='';
-  for(const word of paragraph.split(/\s+/)){
-   assert(ctx.measureText(word).width<=maxWidth,'STUDIO_LAYOUT');
-   if(line&&ctx.measureText(line+' '+word).width>maxWidth){lines.push(line);line=word;}
-   else line+=(line?' ':'')+word;
+ const paragraphs=t.content.split('\n').map(p=>p.trim().split(/\s+/));
+ const configuredLeading=Number(t.line_height)||0;
+ const ratio=configuredLeading>0&&configuredLeading<=4?configuredLeading:configuredLeading/requested||1.25;
+ const metrics=line=>{
+  const m=ctx.measureText(line||'Mg');
+  const inset=Math.max(0,Math.ceil(m.actualBoundingBoxLeft||0));
+  return {inset,width:Math.max(1,inset+Math.ceil(Math.max(m.width,m.actualBoundingBoxRight||0))),
+   ascent:Math.max(1,Math.ceil(m.actualBoundingBoxAscent||0)),descent:Math.max(0,Math.ceil(m.actualBoundingBoxDescent||0))};
+ };
+ function measure(size){
+  ctx.font=`${size}px "${family}"`;
+  const lines=[];
+  for(const words of paragraphs){
+   let line='';
+   for(const word of words){
+    if(metrics(word).width>maxWidth)return null;
+    if(line&&metrics(line+' '+word).width>maxWidth){lines.push(line);line=word;}
+    else line+=(line?' ':'')+word;
+   }
+   lines.push(line);
   }
-  lines.push(line);
+  const sizes=lines.map(metrics), baseline=Math.max(...sizes.map(m=>m.ascent));
+  const trackHeight=baseline+Math.max(...sizes.map(m=>m.descent));
+  const leading=Math.max(trackHeight,Math.ceil(size*Math.max(.8,Math.min(ratio,4))));
+  if((lines.length-1)*leading+trackHeight>height)return null;
+  return {size,lines,sizes,baseline,trackHeight,leading};
  }
- const leading=Number(t.line_height)||Math.ceil(size*1.25);
- assert(leading>=size&&leading<=size*4&&lines.length*leading<=height,'STUDIO_LAYOUT');
+ // Keep the requested size if it fits. Otherwise find the largest size that fits
+ // the box using the actual font metrics, without trimming or replacing the text.
+ let fit=measure(requested);
+ if(!fit){
+  let lo=8,hi=requested-1;
+  while(lo<=hi){const mid=Math.floor((lo+hi)/2),candidate=measure(mid);if(candidate){fit=candidate;lo=mid+1;}else hi=mid-1;}
+ }
+ assert(fit,'STUDIO_LAYOUT texto: impossível encaixar sem cortar');
+ const {size,lines,sizes,baseline,trackHeight,leading}=fit;
+ ctx.font=`${size}px "${family}"`;
  const align=['left','center','right'].includes(t.alignment)?t.alignment:'left';
  return lines.map((line,i)=>{
   if(!line)return null;
-  const width=Math.ceil(ctx.measureText(line).width), offset=Math.round(align==='right'?maxWidth-width:align==='center'?(maxWidth-width)/2:0);
-  const c=createCanvas(Math.max(1,width),leading),cx=c.getContext('2d');
-  cx.font=ctx.font;cx.fillStyle=color;cx.fillText(line,0,size);
+  const {width,inset}=sizes[i],offset=Math.floor(align==='right'?maxWidth-width:align==='center'?(maxWidth-width)/2:0);
+  const c=createCanvas(width,trackHeight),cx=c.getContext('2d');
+  cx.font=ctx.font;cx.fillStyle=color;cx.fillText(line,inset,baseline);
   const ranges=(t.highlights||[]).map(h=>({start:line.indexOf(h.text),text:h.text,color:h.color})).filter(h=>h.start>=0&&h.text).sort((a,b)=>a.start-b.start);
   const runs=[];let cursor=0;
   for(const h of ranges){
    if(h.start<cursor) continue;
    if(h.start>cursor)runs.push({length:h.start-cursor,style:{fillColor:rgb(color)}});
    runs.push({length:h.text.length,style:{fillColor:rgb(h.color)}});
-   cx.fillStyle=h.color;cx.fillText(h.text,ctx.measureText(line.slice(0,h.start)).width,size);
+   cx.fillStyle=h.color;cx.fillText(h.text,inset+ctx.measureText(line.slice(0,h.start)).width,baseline);
    cursor=h.start+h.text.length;
   }
   if(runs.length&&cursor<line.length)runs.push({length:line.length-cursor,style:{fillColor:rgb(color)}});
   return {name:lines.length===1?t.name:`${t.name} (${i+1})`,left:x+left+offset,top:top+i*leading,canvas:c,
-   text:{text:line,transform:[1,0,0,1,x+left+offset,top+i*leading+size],style:{font:{name:postscript},fontSize:size,fillColor:rgb(color)},...(runs.length?{styleRuns:runs}:{}),paragraphStyle:{justification:'left'}}};
+   text:{text:line,transform:[1,0,0,1,x+left+offset+inset,top+i*leading+baseline],style:{font:{name:postscript},fontSize:size,fillColor:rgb(color)},...(runs.length?{styleRuns:runs}:{}),paragraphStyle:{justification:'left'}}};
  }).filter(Boolean);
 }
 function render(contract){
@@ -105,8 +129,10 @@ function render(contract){
   const W=b.width,H=b.height;
   const children=[rect('Fundo',x,0,W,H,palette(b.background?.color,'#FFFFFF'),b.background?.gradient)];
   const make=(el,placeholder=false)=>{
-   const {x:a,y,w,h}=Object.fromEntries(['x','y','w','h'].map(k=>[k,Math.round(el[k]??el[{w:'width',h:'height'}[k]])]));
-   assert(a>=0&&y>=0&&w>0&&h>0&&a+w<=W&&y+h<=H,'STUDIO_LAYOUT');
+   const ex=Number(el.x),ey=Number(el.y),ew=Number(el.w??el.width),eh=Number(el.h??el.height);
+   assert(ex>=0&&ey>=0&&ew>0&&eh>0&&ex+ew<=W+1e-7&&ey+eh<=H+1e-7,'STUDIO_LAYOUT elemento: fora da prancheta');
+   const a=Math.min(W-1,Math.round(ex)),y=Math.min(H-1,Math.round(ey));
+   const w=Math.max(1,Math.min(W,Math.round(ex+ew))-a),h=Math.max(1,Math.min(H,Math.round(ey+eh))-y);
    const type=el.type||'rectangle';assert(['rectangle','ellipse','line'].includes(type),'Forma não suportada');
    return rect(el.name|| (placeholder?'Espaço para foto':'Forma'),x+a,y,w,h,palette(el.color,placeholder?'#D3E4EF':'#000000'),el.gradient,type);
   };

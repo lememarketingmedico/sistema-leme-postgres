@@ -24,6 +24,25 @@ test('Palavra que não cabe no bloco derruba o job com erro de layout',()=>{
  const b=board(0);b.text_layers[0].width=10;
  assert.throws(()=>render({contract_version:'1.0',artboards:[b]}),/STUDIO_LAYOUT/);
 });
+test('ajusta título de duas linhas ao espaço vertical sem perder palavras ou fonte',()=>{
+ const b=board(0);
+ Object.assign(b.text_layers[0],{content:'Entrar no mar ajuda a cicatrizar?',size:99,width:340,height:70,line_height:110,alignment:'center'});
+ const psd=readPsd(render({contract_version:'1.0',artboards:[b]}),{skipLayerImageData:true,skipCompositeImageData:true});
+ const lines=psd.children[0].children.filter(l=>l.text);
+ assert.equal(lines.map(l=>l.text.text).join(' '),'Entrar no mar ajuda a cicatrizar?');
+ assert.ok(lines.every(l=>l.text.style.font.name==='DejaVuSans'&&l.text.style.fontSize<99));
+});
+test('entrelinha fornecida em proporção não impede a renderização',()=>{
+ const b=board(0);
+ Object.assign(b.text_layers[0],{content:'Primeira linha\nSegunda linha',size:34,height:85,line_height:1.2});
+ const psd=readPsd(render({contract_version:'1.0',artboards:[b]}),{skipLayerImageData:true,skipCompositeImageData:true});
+ assert.ok(psd.children[0].children.filter(l=>l.text).every(l=>l.text.style.fontSize===34));
+});
+test('arredonda forma que toca a borda sem passar do limite',()=>{
+ const b=board(0);
+ Object.assign(b.graphic_elements[0],{x:350.5,width:149.5});
+ assert.doesNotThrow(()=>render({contract_version:'1.0',artboards:[b]}));
+});
 test('Destaques são armazenados como estilos do texto nativo',()=>{
  const b=board(0);b.text_layers[0].highlights=[{text:'editável',color:'#CA3322'}];
  const psd=readPsd(render({contract_version:'1.0',artboards:[b]}),{skipLayerImageData:true,skipCompositeImageData:true});
