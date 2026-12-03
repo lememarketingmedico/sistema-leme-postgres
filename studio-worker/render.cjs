@@ -15,12 +15,13 @@ for(const ps of ['DejaVuSans','DejaVuSans-Bold']){
  const installed='/usr/share/fonts/truetype/dejavu/'+ps+'.ttf';
  if(fs.existsSync(installed)&&GlobalFonts.registerFromPath(installed,ps))fonts.set(ps,ps);
 }
-const dir=process.env.STUDIO_FONTS_DIR||'/fonts';
-if(fs.existsSync(path.join(dir,'fonts.json'))) {
+let aliasNumber=0;
+for(const dir of [process.env.STUDIO_FONTS_DIR||'/fonts',process.env.STUDIO_JOB_FONTS_DIR].filter(Boolean)){
+ if(!fs.existsSync(path.join(dir,'fonts.json')))continue;
  const manifest=JSON.parse(fs.readFileSync(path.join(dir,'fonts.json'),'utf8'));
  for(const [postscript,file] of Object.entries(manifest)){
   assert(typeof file==='string'&&path.basename(file)===file&&/\.(otf|ttf)$/i.test(file),'Arquivo de fonte inválido');
-  const alias='LEME_'+fonts.size;
+  const alias='LEME_'+aliasNumber++;
   if(GlobalFonts.registerFromPath(path.join(dir,file),alias)) fonts.set(postscript,alias);
  }
 }

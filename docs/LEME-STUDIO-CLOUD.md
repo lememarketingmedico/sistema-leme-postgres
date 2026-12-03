@@ -26,7 +26,16 @@ de publicação. O usuário abre o PSD para finalizar no Photoshop.
    Use uma réplica, limite inicial de 1 CPU e 1 GiB de RAM. Configure
    `STUDIO_SYSTEM_URL=https://sistema.lememarketingmedico.com.br`.
    Não copie credenciais S3 para o worker. O sistema assina um PUT único por tentativa.
-4. Opcional: monte fontes licenciadas em volume somente leitura, em
+4. Cadastre fontes licenciadas em **LEME Studio → Referências visuais →
+   cliente → Fontes do cliente**. Envie até seis OTF/TTF
+   por envio (2 MB por arquivo, 30 fontes por cliente). O nome PostScript
+   é lido do arquivo. Cada arquivo fica em uma biblioteca privada e pode
+   ser selecionado para vários clientes. Remover uma seleção não apaga
+   a fonte. Só o responsável do cliente ou administrador do Studio pode
+   vincular fontes. O gerador recebe somente as fontes vinculadas ao
+   cliente usadas no job reservado e as descarta após o processamento.
+   Não é necessário fazer deploy depois de cada envio. Como alternativa
+   para fontes globais legadas, monte um volume somente leitura em
    `/fonts` (ou `STUDIO_FONTS_DIR`), com `fonts.json` no formato
    `{"MinhaFonte-Regular":"MinhaFonte.ttf"}`. Não use fontes de clientes sem
    licença adequada. DejaVuSans e DejaVuSans-Bold estão disponíveis para testes.

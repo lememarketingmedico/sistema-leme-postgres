@@ -568,6 +568,17 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_studio_cloud_one_running ON studio_jobs ((
   WHERE execution_mode='cloud' AND status IN ('Gerando PSD','Enviando ao armazenamento');
 CREATE TABLE IF NOT EXISTS studio_cloud_worker_state (id boolean PRIMARY KEY DEFAULT true CHECK (id), last_seen_at timestamptz NOT NULL);
 ALTER TABLE studio_visual_references ADD COLUMN IF NOT EXISTS mcp_approved boolean NOT NULL DEFAULT false;
+CREATE TABLE IF NOT EXISTS studio_font_library (
+  postscript text PRIMARY KEY,
+  extension text NOT NULL CHECK (extension IN ('otf','ttf')),
+  content bytea NOT NULL CHECK(octet_length(content) BETWEEN 12 AND 2097152),
+  added_by text NOT NULL, created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS studio_client_font_links (
+  client_id text NOT NULL REFERENCES clientes(registro_id) ON DELETE CASCADE,
+  postscript text NOT NULL REFERENCES studio_font_library(postscript) ON DELETE RESTRICT,
+  PRIMARY KEY(client_id,postscript)
+);
 CREATE TABLE IF NOT EXISTS studio_editorial_identities (
   client_id text PRIMARY KEY REFERENCES clientes(registro_id) ON DELETE CASCADE,
   content jsonb NOT NULL DEFAULT '{}'::jsonb, updated_at timestamptz NOT NULL DEFAULT now()

@@ -1360,7 +1360,7 @@ app.get('/api/system-health', async (_req, res) => {
   `);
   const sessions = await query(`SELECT COUNT(*)::int AS ativas FROM user_sessions WHERE revoked_at IS NULL AND expires_at > now()`);
   res.json(ok({
-    version: '112.60.0',
+    version: '112.61.0',
     banco: dbSize.rows[0],
     tabelas: tables.rows,
     sessoes_ativas: sessions.rows[0]?.ativas || 0,
@@ -5166,7 +5166,7 @@ registerLemeStudio(app, {
   fail,
   broadcastRealtime
 });
-registerStudioCloud(app,{query,ok,fail,enqueue:enqueueStudioJobs});
+registerStudioCloud(app,{query,pool,ok,fail,enqueue:enqueueStudioJobs});
 
 
 app.use((req, res, next) => {
@@ -5310,4 +5310,4 @@ await repairCrudWrapperRows();
 await repairPlaintextPasswords();
 await repairPlaintextClientSecrets();
 await seedIfEmpty();
-app.listen(PORT, () => console.log(`Sistema LEME v112.60.0 rodando na porta ${PORT} com LEME Studio`));
+app.listen(PORT, () => console.log(`Sistema LEME v112.61.0 rodando na porta ${PORT} com LEME Studio`));

@@ -463,7 +463,9 @@ export async function callStudioMcpTool(query, name, args = {}, key = {}) {
   if (name === 'list_visual_identities') { const identities = await listIdentities(query, args); return { handled: true, data: { identities, count: identities.length } }; }
   if (name === 'get_visual_identity') {
     const identity = await getIdentity(query, cleanText(args.client_id, 160),false,'',true);
-    if (!identity) throw new Error('Identidade visual não encontrada.'); return { handled: true, data: { identity } };
+    if (!identity) throw new Error('Identidade visual não encontrada.');
+    const fonts=await query('SELECT postscript FROM studio_client_font_links WHERE client_id=$1 ORDER BY postscript',[identity.client_id]);
+    return { handled: true, data: { identity:{...identity,installed_fonts:fonts.rows.map(f=>f.postscript)} } };
   }
   if (name === 'list_visual_references') {
     const identity = await getIdentity(query, cleanText(args.client_id, 160), args.include_previews === true, cleanText(args.category, 80),true);

@@ -17,6 +17,9 @@
 .studio-psd-download:disabled,.studio-psd-card-button:disabled {opacity:.65;cursor:wait;}
 .studio-reference-guide,.studio-reference-section p {color:var(--muted);}
 .studio-reference-consent {display:flex!important;align-items:flex-start;gap:8px;}
+.studio-font-options {display:grid;grid-template-columns:repeat(auto-fill,minmax(165px,1fr));gap:8px;max-height:216px;overflow:auto;margin:12px 0;padding:10px;border:1px solid var(--line);border-radius:8px;}
+.studio-font-options [hidden] {display:none!important;}
+.studio-font-upload {margin-top:16px;}
 .studio-color-picker {display:flex;align-items:center;gap:8px;}
 .studio-visual-details summary {cursor:pointer;font-weight:700;margin-bottom:14px;}
 @media (max-width:600px) {.studio-post-files {grid-template-columns:minmax(0,1fr);}}

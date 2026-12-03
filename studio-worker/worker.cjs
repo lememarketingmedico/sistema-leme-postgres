@@ -24,7 +24,25 @@ async function run(job){
   tmp=await mkdtemp(path.join(tmpdir(),'leme-psd-'));
   const input=path.join(tmp,'job.json'), output=path.join(tmp,'output.psd');
   await writeFile(input,JSON.stringify(job.instructions),{mode:0o600});
-  try{await promisify(execFile)(process.execPath,['--max-old-space-size=384',path.join(__dirname,'render.cjs'),input,output],{timeout,killSignal:'SIGKILL',maxBuffer:16384});}
+  const names=[...new Set(job.instructions.artboards.flatMap(a=>(a.text_layers||[]).map(t=>t.font_postscript)).filter(n=>typeof n==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/.test(n)))];
+  if(names.length>30)throw Error('Muitas fontes na demanda');
+  const manifest=Object.create(null);
+  for(let start=0;start<names.length;start+=4){
+    await Promise.all(names.slice(start,start+4).map(async (name,offset)=>{
+      const index=start+offset;
+      const {font}=await api(route+'/fonts',{lease:job.lease,index});
+      if(!font)return;
+      if(font.postscript!==name||!['otf','ttf'].includes(font.extension)||typeof font.data!=='string'||font.data.length>2796204)throw Error('Fonte fora do contrato');
+      const file=`client-${index}.${font.extension}`;
+      await writeFile(path.join(tmp,file),Buffer.from(font.data,'base64'),{mode:0o600});
+      manifest[name]=file;
+    }));
+  }
+  const manifestPath=path.join(tmp,'fonts.json');
+  await writeFile(manifestPath,JSON.stringify(manifest),{mode:0o600});
+  const env={...process.env,STUDIO_JOB_FONTS_DIR:tmp};
+  delete env.STUDIO_WORKER_TOKEN;
+  try{await promisify(execFile)(process.execPath,['--max-old-space-size=384',path.join(__dirname,'render.cjs'),input,output],{timeout,killSignal:'SIGKILL',maxBuffer:16384,env});}
   catch(e){code=e.killed?'timeout':/STUDIO_FONT/.test(e.stderr)?'font':/STUDIO_LAYOUT/.test(e.stderr)?'layout':'contract';throw Error('Geração recusada');}
   const body=await readFile(output);
   const upload=await api(route+'/upload',{lease:job.lease,bytes:body.length,sha256:createHash('sha256').update(body).digest('hex')});

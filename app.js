@@ -12519,6 +12519,7 @@ async function openStudioIdentityEditor(clientId) {
   catch (error) { if(error.status!==404) return toast(error.message); }
   state.modal = { type: 'studio-identity', clientId, identity };
   render({ skipAutoSync: true });
+  loadStudioClientFonts();
 }
 
 const studioFontName = row => typeof row==='string'?row:String(row?.name||row?.postscript||'');
@@ -12648,6 +12649,18 @@ function renderStudioIdentityModal() {
           ${ref.mcp_approved||ref.preview_available?`<button class="btn small secondary" onclick="toggleStudioReferenceApproval('${escapeAttr(ref.id)}',${!ref.mcp_approved})">${ref.mcp_approved?'Tornar privada':'Autorizar no ChatGPT'}</button>`:''}
           <button class="btn small secondary" onclick="deleteStudioReference('${escapeAttr(ref.id)}')">Excluir</button>
         </div></article>`).join('') || '<div class="empty">Nenhum exemplo enviado ainda.</div>'}</div>
+    </section>
+    <section class="studio-reference-section">
+      <h3>Fontes do cliente</h3>
+      <p>Marque as fontes da biblioteca que este cliente usa. A mesma fonte pode ser usada em vários clientes, sem novo upload.</p>
+      <div id="studio-installed-fonts">${renderStudioFontLibrary(state.modal)}</div>
+      <details class="studio-visual-details studio-font-upload">
+        <summary>Enviar novas fontes para a biblioteca</summary>
+        <p>Até seis arquivos OTF ou TTF por envio, de até 2 MB cada. As fontes enviadas já ficam vinculadas a este cliente.</p>
+        <label>Arquivos de fonte <input class="input" type="file" id="studio-font-files" multiple accept=".otf,.ttf"></label>
+        <div><label class="studio-reference-consent"><input type="checkbox" id="studio-font-license"> Tenho autorização para usar estas fontes no servidor e nos clientes que as selecionarem.</label></div>
+        <button class="btn" onclick="uploadStudioClientFonts(this)">Enviar fontes</button>
+      </details>
     </section>
     <details class="studio-reference-section studio-visual-details">
       <summary>Fontes, cores e notas visuais (opcional)</summary>

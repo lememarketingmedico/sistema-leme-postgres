@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { S3Client, PutObjectCommand, HeadObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import {maxFontBatch,maxClientFonts,parseStudioFont,studioFontView,requestedFontNames} from './studio-fonts.js';
 
 export const CLOUD_ACTIVE = ['Aguardando geração','Gerando PSD','Enviando ao armazenamento'];
 export const psdFormat = value => ['post único','carrossel'].includes(String(value).toLowerCase());
@@ -8,6 +9,7 @@ export const editorialFields = ['tom_de_voz','estilo','linguagem','legendas_apro
 export const editorialView = value => Object.fromEntries(editorialFields.map(k => [k, typeof value?.[k] === 'string' ? value[k].slice(0,12000) : '']));
 export function validateCloudLayout(contract){
   const boards=contract.artboards;
+  if(requestedFontNames({instructions:contract}).length>30)throw Error('Use até 30 fontes diferentes por PSD.');
   const width=boards.reduce((n,b)=>n+b.width+64,-64),height=Math.max(...boards.map(b=>b.height));
   if(boards.length>12||width>30000||height>3000||width*height>18000000) throw Error('O PSD excede os limites de dimensão ou pranchetas.');
   let pixels=0,layers=0;
@@ -66,7 +68,72 @@ export async function cloudOverview(query){
     FROM studio_jobs j JOIN publicacoes p ON p.registro_id=j.publication_id WHERE j.execution_mode='cloud'`)).rows[0],r2_configured:!!storage()};
 }
 
-export function registerStudioCloud(app,{query,fail,ok,enqueue}) {
+export function registerStudioCloud(app,{query,pool,fail,ok,enqueue}) {
+  async function fontTransaction(clientId,run){
+    const tx=await pool.connect();
+    try{
+      await tx.query('BEGIN');
+      await tx.query("SET LOCAL lock_timeout='5s'");
+      await tx.query("SELECT pg_advisory_xact_lock(hashtextextended('studio-client-fonts:'||$1::text,0))",[clientId]);
+      const result=await run(tx);
+      await tx.query('COMMIT');
+      return result;
+    }catch(e){await tx.query('ROLLBACK');throw e;}
+    finally{tx.release();}
+  }
+  async function fontsOwner(req){
+    const owner=(await query('SELECT responsavel_id AS owner_id FROM clientes WHERE registro_id=$1',[req.params.clientId])).rows[0];
+    if(!owner||!canUse(req,owner))fail('Somente o responsável por este cliente ou administrador do Studio pode gerenciar suas fontes.',403);
+  }
+  app.get('/api/studio/client-fonts/:clientId',async(req,res)=>{
+    await fontsOwner(req);
+    const {rows}=await query(`SELECT l.postscript,l.extension,octet_length(l.content) AS bytes,
+      EXISTS(SELECT 1 FROM studio_client_font_links f WHERE f.client_id=$1 AND f.postscript=l.postscript) AS selected
+      FROM studio_font_library l ORDER BY l.postscript`,[req.params.clientId]);
+    res.json(ok({fonts:rows.map(f=>({...studioFontView(f),selected:f.selected}))}));
+  });
+  app.put('/api/studio/client-fonts/:clientId',async(req,res)=>{
+    await fontsOwner(req);
+    const keys=req.body?.postscript_names;
+    if(!Array.isArray(keys)||keys.length>maxClientFonts||keys.some(k=>typeof k!=='string'||k.length>63)||new Set(keys).size!==keys.length)fail('Selecione até 30 fontes da biblioteca.');
+    const id=req.params.clientId;
+    await fontTransaction(id,async tx=>{
+      const {rows}=await tx.query('SELECT postscript FROM studio_font_library WHERE postscript=ANY($1::text[])',[keys]);
+      if(rows.length!==keys.length)fail('Alguma fonte selecionada não está na biblioteca.',409);
+      await tx.query('DELETE FROM studio_client_font_links WHERE client_id=$1 AND NOT (postscript=ANY($2::text[]))',[id,keys]);
+      await tx.query('INSERT INTO studio_client_font_links(client_id,postscript) SELECT $1,unnest($2::text[]) ON CONFLICT DO NOTHING',[id,keys]);
+    });
+    res.json(ok({count:keys.length}));
+  });
+  app.post('/api/studio/client-fonts/:clientId',async(req,res)=>{
+    await fontsOwner(req);
+    if(req.body?.licensed!==true)fail('Confirme a autorização para usar estas fontes no servidor.');
+    const entries=req.body?.files;
+    if(!Array.isArray(entries)||!entries.length||entries.length>maxFontBatch)fail('Selecione de 1 a 6 fontes por envio.');
+    let files;
+    try{files=entries.map(parseStudioFont);}catch(e){fail(e.message);}
+    const keys=files.map(f=>f.postscript);
+    if(new Set(keys).size!==keys.length)fail('Há dois arquivos com o mesmo nome PostScript no lote.');
+    const id=req.params.clientId;
+    const fonts=await fontTransaction(id,async tx=>{
+      await tx.query("SELECT pg_advisory_xact_lock(hashtextextended('studio-shared-fonts',0))");
+      const quota=await tx.query('SELECT count(*)::int AS n FROM studio_client_font_links WHERE client_id=$1 AND NOT(postscript=ANY($2::text[]))',[id,keys]);
+      if(quota.rows[0].n+keys.length>maxClientFonts)fail('Limite de 30 fontes por cliente.',409);
+      const total=(await tx.query('SELECT count(*)::int AS n FROM studio_font_library WHERE NOT(postscript=ANY($1::text[]))',[keys])).rows[0].n;
+      if(total+keys.length>600)fail('A biblioteca atingiu o limite de 600 fontes.',409);
+      const stored=[];
+      for(const f of files){
+        const {rows}=await tx.query(`INSERT INTO studio_font_library(postscript,extension,content,added_by) VALUES($1,$2,$3,$4)
+          ON CONFLICT(postscript) DO UPDATE SET postscript=EXCLUDED.postscript WHERE studio_font_library.content=EXCLUDED.content
+          RETURNING postscript,extension,octet_length(content) AS bytes`,[f.postscript,f.extension,f.data,req.auth.colaborador_id]);
+        if(!rows.length)fail(`Já existe outro arquivo chamado ${f.postscript}. Selecione o que está na biblioteca; nada foi substituído.`,409);
+        stored.push(studioFontView(rows[0]));
+      }
+      await tx.query('INSERT INTO studio_client_font_links(client_id,postscript) SELECT $1,unnest($2::text[]) ON CONFLICT DO NOTHING',[id,keys]);
+      return stored;
+    });
+    res.json(ok({fonts}));
+  });
   app.get('/api/studio/editorial/:clientId',async(req,res)=>{
     const row=(await query('SELECT content FROM studio_editorial_identities WHERE client_id=$1',[req.params.clientId])).rows[0];
     res.json(ok({identity:editorialView(row?.content)}));
@@ -117,6 +184,16 @@ export function registerStudioCloud(app,{query,fail,ok,enqueue}) {
     if(!j) fail('Reserva inválida ou expirada.',409);
     return j;
   };
+  app.post('/api/studio/cloud-worker/:id/fonts',worker(async(req,res)=>{
+    const j=await claim(req,['Gerando PSD']);
+    const names=requestedFontNames(j);
+    const index=Number(req.body?.index);
+    if(!Number.isInteger(index)||index<0||index>=names.length)fail('Índice inválido.');
+    const {rows}=await query(`SELECT l.postscript,l.extension,l.content FROM studio_font_library l
+      JOIN studio_client_font_links f ON f.postscript=l.postscript WHERE f.client_id=$1 AND l.postscript=$2`,[j.client_id,names[index]]);
+    const font=rows[0];
+    res.json(ok({font:font?{postscript:font.postscript,extension:font.extension,data:Buffer.from(font.content).toString('base64')}:null}));
+  }));
   app.post('/api/studio/cloud-worker/:id/upload',worker(async(req,res)=>{
     const j=await claim(req,['Gerando PSD']);
     const bytes=req.body?.bytes; const digest=String(req.body?.sha256||'');
