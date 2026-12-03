@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { STUDIO_MCP_TOOLS, validateStudioContract, parseStudioLayoutTemplate, instantiateStudioTemplate, resolveStudioTemplates, enqueueStudioJobs } from './leme-studio.js';
+import { STUDIO_MCP_TOOLS, validateStudioContract, parseStudioLayoutTemplate, instantiateStudioTemplate, resolveStudioTemplates, enqueueStudioJobs, prepareStudioArtboards } from './leme-studio.js';
 
 test('aceita contrato declarativo v1.0 com composições diferentes', () => {
   const contract = validateStudioContract({
@@ -70,4 +70,15 @@ test('não cria demanda se a fonte do contrato final não estiver disponível',a
  assert.equal(result.count,0);
  assert.match(result.skipped[0].reason,/Poppins-Light.*envie/);
  assert.ok(!calls.some(sql=>sql.includes('INSERT INTO studio_jobs')));
+});
+
+test('nomeia cada prancheta pelo cliente, data e título da publicação',()=>{
+ const board={name:'Modelo',text_layers:[{name:'Título principal',max_lines:1},{name:'Pergunta em destaque',max_lines:1}]};
+ const post={nome_cliente:'Gabriel José',data_publicacao:new Date('2026-12-07T00:00:00Z'),titulo:'Entrar no mar ajuda a cicatrizar?',formato:'Post único'};
+ const [single]=prepareStudioArtboards({artboards:[board]},post).artboards;
+ assert.equal(single.name,'Feed - Gabriel José - 07-12-2026 - Entrar no mar ajuda a cicatrizar?');
+ assert.equal(single.text_layers[0].max_lines,3);
+ assert.equal(single.text_layers[1].max_lines,1);
+ assert.deepEqual(prepareStudioArtboards({artboards:[board,board,board]},{...post,formato:'Carrossel'}).artboards.map(b=>b.name),
+  [1,2,3].map(n=>'Feed '+n+' - Gabriel José - 07-12-2026 - Entrar no mar ajuda a cicatrizar?'));
 });

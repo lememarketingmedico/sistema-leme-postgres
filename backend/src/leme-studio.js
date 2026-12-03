@@ -445,12 +445,24 @@ async function listJobs(query, filters = {}) {
   return rows.rows.map(jobView);
 }
 
+export function prepareStudioArtboards(instructions,publication){
+  const plain=value=>String(value??'').replace(/\s+/g,' ').trim();
+  const date=(publication.data_publicacao instanceof Date?publication.data_publicacao.toISOString():String(publication.data_publicacao)).slice(0,10).split('-').reverse().join('-');
+  const suffix=[plain(publication.nome_cliente)||'Cliente',date,plain(publication.titulo)||'Sem título'].join(' - ');
+  const carousel=String(publication.formato).toLowerCase()==='carrossel';
+  const isTitle=t=> /^(t[ií]tulo|headline|manchete)(?:\s|$)/i.test(t.name);
+  return {...instructions,artboards:instructions.artboards.map((b,i)=>({
+    ...b,name:(carousel?'Feed '+(i+1):'Feed')+' - '+suffix,
+    text_layers:b.text_layers.map(t=>isTitle(t)?{...t,adaptive_title:true,max_lines:3}:t),
+  }))};
+}
+
 export async function enqueueStudioJobs(query, items, actor = 'sistema') {
   if (!Array.isArray(items) || !items.length || items.length > 50) throw new Error('Informe de 1 a 50 demandas.');
   const created = []; const skipped = [];
   for (const item of items) {
     const publicationId = cleanText(item?.publication_id, 160);
-    const found = await query(`SELECT p.registro_id,p.cliente_id,p.data_publicacao,p.titulo,p.formato,p.responsavel_id,p.data,c.responsavel_id AS client_responsible_id,
+    const found = await query(`SELECT p.registro_id,p.cliente_id,p.data_publicacao,p.titulo,p.formato,p.responsavel_id,p.data,c.nome_cliente,c.responsavel_id AS client_responsible_id,
       vi.id AS identity_id,vi.version AS identity_version,${fingerprintSql('p')} AS fingerprint FROM publicacoes p JOIN clientes c ON c.registro_id=p.cliente_id
       LEFT JOIN studio_visual_identities vi ON vi.client_id=p.cliente_id AND vi.status='Ativa' WHERE p.registro_id=$1 LIMIT 1`, [publicationId]);
     const publication = found.rows[0];
@@ -463,6 +475,7 @@ export async function enqueueStudioJobs(query, items, actor = 'sistema') {
     if(instructions.artboards.length!==(publication.formato.toLowerCase()==='carrossel'?Number(publication.data?.quantidade_slides||publication.data?.slide_count||4):1)) {
       skipped.push({publication_id:publicationId,reason:'Quantidade de pranchetas diferente da publicação.'}); continue;
     }
+    instructions=prepareStudioArtboards(instructions,publication);
     const responsibleId = publication.data?.responsavel_arte_id || publication.responsavel_id || publication.client_responsible_id || '';
     if(!responsibleId || !(await query('SELECT 1 FROM colaboradores WHERE registro_id=$1',[responsibleId])).rows.length){
       skipped.push({publication_id:publicationId,reason:'Defina um responsável pela arte ou pelo cliente antes de gerar.'});continue;

@@ -138,8 +138,8 @@ function studioArchiveMonth(){
 }
 function studioArchiveParams(client){
  const p=new URLSearchParams({month:studioArchiveMonth()});
- if(client||state.studio.filters?.client_id)p.set('client_id',client||state.studio.filters.client_id);
- if(state.studio.filters?.responsible_id)p.set('responsible_id',state.studio.filters.responsible_id);
+ if(client)p.set('client_id',client);
+ if(state.studio.archiveResponsible)p.set('responsible_id',state.studio.archiveResponsible);
  return p;
 }
 async function loadStudioArchive(redraw=true){
@@ -150,25 +150,42 @@ async function loadStudioArchive(redraw=true){
  finally{if(s.archiveSeq===seq){s.archiveLoading=false;if(redraw)render({skipAutoSync:true});}}
 }
 function changeStudioArchiveMonth(value){if(/^20\d{2}-\d{2}$/.test(value)){state.studio.archiveMonth=value;loadStudioArchive();}}
+function selectStudioArchiveClient(id){state.studio.archiveClient=id;state.studio.archiveView='ready';render({skipAutoSync:true});}
+function selectStudioArchiveView(view){state.studio.archiveView=view;render({skipAutoSync:true});}
+function selectStudioArchiveResponsible(id){state.studio.archiveResponsible=id;loadStudioArchive();}
 function renderStudioArchive(){
  const s=state.studio,groups=new Map();
  for(const p of s.archivePublications||[]){const j=p.latest;if(!groups.has(j.client_id))groups.set(j.client_id,[]);groups.get(j.client_id).push(p);}
- const header='<div class="studio-filter-actions"><label>Mês dos PSDs <input class="input" type="month" value="'+escapeAttr(studioArchiveMonth())+'" onchange="changeStudioArchiveMonth(this.value)"></label><button class="btn secondary" onclick="loadStudioArchive()">Atualizar arquivos</button></div><p>Organizado por cliente e dia. O ZIP inclui a última versão válida de cada publicação do mês, respeitando o responsável selecionado.</p>';
- if(s.archiveLoading)return header+'<div class="empty">Carregando arquivos…</div>';
- if(s.archiveError)return header+'<div class="empty">'+escapeHtml(s.archiveError)+'</div>';
- return header+([...groups].map(([client,pubs])=>{
-  const ready=pubs.filter(p=>p.ready), first=pubs[0].latest;
-  const days=new Map();for(const p of pubs){const d=p.latest.publication_date;if(!days.has(d))days.set(d,[]);days.get(d).push(p);}
-  return `<article class="card" style="margin-top:12px"><div class="studio-card-head"><div><h3>📁 ${escapeHtml(first.client_name)}</h3><p>${ready.length} PSD(s) disponíveis · ${pubs.length-ready.length} pendente(s) · ${escapeHtml(studioArchiveMonth())}</p></div>
-   ${ready.length?`<button class="btn" onclick="downloadStudioMonthZip(this,'${escapeAttr(client)}')">${studioPsdIcon} Baixar mês (.zip)</button>`:''}</div>
-   ${[...days].map(([day,items])=>`<details open><summary>📁 ${escapeHtml(brDate(day))} · ${items.length} publicação(ões)</summary>${items.map(p=>{
-    const j=p.ready||p.latest,latest=p.latest;
-    return `<div style="padding:12px;border-bottom:1px solid var(--border, #304050)"><div class="studio-card-head"><div><strong>${escapeHtml(j.title)}</strong><p>${escapeHtml(j.responsible_name||'Sem responsável')} · ${escapeHtml(j.format||'')}${j.artboards?' · '+Number(j.artboards)+' prancheta(s)':''}${j.version?' · v'+Number(j.version):''} · ${escapeHtml(j.status)}</p></div>
-    ${p.ready?`<button class="btn small studio-psd-download" onclick="downloadStudioPsd('${escapeAttr(j.publication_id)}','${escapeAttr(j.id)}')">${studioPsdIcon} Baixar PSD</button>`:''}</div>
-    ${latest.id!==j.id?`<small>Última tentativa: v${latest.version} · ${escapeHtml(latest.status)}</small>`:''}
-    ${p.versions.length&&(p.versions.length>1||!p.ready)?`<details><summary>Histórico (${p.versions.length})</summary>${p.versions.map(v=>`<p>v${v.version} · ${escapeHtml(v.status)} ${escapeHtml(v.error||'')} ${['Erro na geração','Erro de upload','Arquivo expirado'].includes(v.status)?`<button class="btn small secondary" onclick="retryStudioJob('${escapeAttr(v.id)}')">Reprocessar</button>`:''}</p>`).join('')}</details>`:''}</div>`;
-   }).join('')}</details>`).join('')}</article>`;
- }).join('')||'<div class="empty">Nenhum arquivo ou tentativa para este mês.</div>');
+ const clients=[...groups.entries()].sort((a,b)=>a[1][0].latest.client_name.localeCompare(b[1][0].latest.client_name,'pt-BR'));
+ const client=groups.has(s.archiveClient)?s.archiveClient:(clients.find(([,ps])=>ps.some(p=>p.ready))||clients[0])?.[0];
+ const pubs=groups.get(client)||[],ready=pubs.filter(p=>p.ready),pending=pubs.filter(p=>!p.ready);
+ const view=s.archiveView||(ready.length?'ready':'pending'),shown=view==='pending'?pending:ready;
+ const header=`<header class="studio-archive-head"><div><h2>Arquivos do mês</h2><p>Escolha um cliente para baixar um PSD ou o mês em ZIP.</p></div>
+  <button class="btn small secondary" onclick="loadStudioArchive()">Atualizar</button></header>
+  <div class="studio-archive-controls">
+    <label>Cliente<select class="select" onchange="selectStudioArchiveClient(this.value)" ${clients.length?'':'disabled'}>
+      ${clients.length?clients.map(([id,ps])=>`<option value="${escapeAttr(id)}" ${id===client?'selected':''}>${escapeHtml(ps[0].latest.client_name)}</option>`).join(''):'<option>Nenhum cliente no período</option>'}</select></label>
+    <label>Mês<input class="input" type="month" value="${escapeAttr(studioArchiveMonth())}" onchange="changeStudioArchiveMonth(this.value)"></label>
+    <label>Responsável<select class="select" onchange="selectStudioArchiveResponsible(this.value)">${studioOptions(getCollaborators(),s.archiveResponsible,'id','nome','Todos')}</select></label>
+    <button class="btn studio-archive-zip" onclick="downloadStudioMonthZip(this,'${escapeAttr(client||'')}')" ${ready.length&&!s.archiveLoading?'':'disabled'}>${studioDownloadIcon} Baixar ZIP do mês</button>
+  </div>`;
+ if(s.archiveLoading)return header+'<div class="empty" role="status">Carregando arquivos…</div>';
+ if(s.archiveError)return header+'<div class="empty" role="alert">'+escapeHtml(s.archiveError)+'</div>';
+ if(!pubs.length)return header+'<div class="empty">Nenhum PSD ou publicação elegível neste período.</div>';
+ const chip=(id,label,count)=>`<button type="button" class="studio-archive-chip" aria-pressed="${view===id}" onclick="selectStudioArchiveView('${id}')">${label} <span>${count}</span></button>`;
+ return header+`<div class="studio-archive-tabs">${chip('ready','Disponíveis',ready.length)}${chip('pending','Pendentes',pending.length)}</div>
+  ${shown.length?`<div class="studio-archive-list" role="list">${shown.map(({latest,ready,versions})=>{
+   const j=ready||latest;
+   const history=versions.length&&(versions.length>1||!ready)?`<details class="studio-archive-history"><summary>Histórico (${versions.length})</summary>
+    ${versions.map(v=>`<div>v${Number(v.version)} · ${escapeHtml(v.status)} ${escapeHtml(v.error||'')}
+     ${['Erro na geração','Erro de upload','Arquivo expirado'].includes(v.status)?`<button class="btn small secondary" onclick="retryStudioJob('${escapeAttr(v.id)}')">Reprocessar</button>`:''}</div>`).join('')}</details>`:'';
+   return `<article class="studio-archive-row" role="listitem">
+     <time datetime="${escapeAttr(j.publication_date)}">${escapeHtml(brDate(j.publication_date).slice(0,5))}</time>
+     <div class="studio-archive-title"><strong>${escapeHtml(j.title)}</strong><small>${escapeHtml(j.format||'')} · ${escapeHtml(j.responsible_name||'Sem responsável')}</small>${history}</div>
+     <div class="studio-archive-status"><span class="studio-status ${ready?'is-success':studioStatusClass(j.status)}">${ready?'Pronto':escapeHtml(j.status)}</span>${j.version?`<small>v${Number(j.version)}</small>`:''}</div>
+     ${ready?`<button class="btn small secondary studio-archive-download" onclick="downloadStudioPsd('${escapeAttr(j.publication_id)}','${escapeAttr(j.id)}')">${studioDownloadIcon} Baixar PSD</button>`:''}
+    </article>`;
+  }).join('')}</div>`:`<div class="empty">${view==='pending'?'Nenhuma publicação pendente.':'Nenhum PSD disponível para este cliente no mês.'}</div>`}`;
 }
 async function downloadStudioMonthZip(button,client){
  if(button.disabled)return;button.disabled=true;

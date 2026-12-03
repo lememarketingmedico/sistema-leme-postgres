@@ -57,3 +57,22 @@ test('ajusta a forma vetorial ao texto apenas quando o modelo solicita',()=>{
  assert.ok(shape.left<=title.left&&shape.right>=title.right);
  assert.equal(shape.top,210);
 });
+
+test('acomoda títulos de uma, duas e três linhas em uma única camada editável',()=>{
+ const samples=['Título curto','Olhar a ferida com atenção agora','Ver a pele com muito mais cuidado agora'];
+ const expected=[1,2,3];
+ for(const [i,content] of samples.entries()){
+  const b=board(0);b.name='Feed - Gabriel José - 07-12-2026 - '+content;
+  Object.assign(b.text_layers[0],{content,adaptive_title:true,width:400,height:110,y:230,size:40,min_size:40,max_lines:3,alignment:'center'});
+  b.text_layers.push({...b.text_layers[0],name:'Destaque',content:'Destaque',adaptive_title:false,y:345,max_lines:1});
+  const psd=readPsd(render({contract_version:'1.0',artboards:[b]}),{skipLayerImageData:true,skipCompositeImageData:true});
+  assert.equal(psd.children[0].name,b.name);
+  const titles=psd.children[0].children.filter(l=>l.name==='Título');
+  assert.equal(titles.length,1);
+  const [t]=titles;
+  assert.equal(t.text.text.split('\n').length,expected[i]);
+  assert.equal(t.text.text.replace(/\n/g,' '),content);
+  assert.equal(t.text.paragraphStyle.justification,'center');
+  assert.ok(t.bottom<=345-8);
+ }
+});

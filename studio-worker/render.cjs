@@ -53,13 +53,47 @@ function rect(name,x,y,w,h,color,gradient,shape='rectangle'){
  }
  return layer;
 }
+function titleGeometry(t,neighbors,W,H){
+ const gap=Math.max(8,Math.round(t.size*.18)), left=t.x, right=left+(t.max_width||t.width||W-left);
+ const peers=neighbors.filter(n=>n!==t&&n.x<right&&n.x+(n.max_width||n.width||W-n.x)>left);
+ const next=Math.min(H,...peers.filter(n=>n.y>t.y).map(n=>n.y));
+ const previous=Math.max(0,...peers.filter(n=>n.y<t.y).map(n=>Math.min(t.y,n.y+(n.height||n.size*1.2)+gap)));
+ if(next<H&&t.height&&next<=t.y+t.height+2*t.size){
+  const end=Math.min(t.y+t.height,next-gap);
+  const y=Math.min(t.y,Math.max(previous,end-Math.max(t.height,Math.ceil(t.size*3.75))));
+  return end>y?{...t,y,height:end-y,vertically:'bottom'}:t;
+ }
+ const available=Math.max(1,next-t.y-(next<H?gap:0));
+ return {...t,height:Math.min(available,Math.max(t.height||0,Math.ceil(t.size*3.75)))};
+}
+function balancedTitle(words,maxWidth,maxLines,metrics){
+ if(words.length>64)return null;
+ const memo=new Map();
+ function split(start,lines){
+  const key=start+':'+lines;
+  if(memo.has(key))return memo.get(key);
+  if(!lines)return start===words.length?{lines:[],cost:0}:null;
+  let best=null,text='';
+  for(let i=start;i<=words.length-lines;i++){
+   text+=(i===start?'':' ')+words[i];const w=metrics(text).width;
+   if(w>maxWidth)break;
+   if(lines===1&&i!==words.length-1)continue;
+   const rest=split(i+1,lines-1);if(!rest)continue;
+   const cost=(maxWidth-w)**2+rest.cost;
+   if(!best||cost<best.cost)best={lines:[text,...rest.lines],cost};
+  }
+  memo.set(key,best);return best;
+ }
+ for(let n=1;n<=Math.min(maxLines,words.length);n++){const result=split(0,n);if(result)return result.lines;}
+ return null;
+}
 function textLayers(t,x,W,H){
  const postscript=t.font_postscript||t.font, family=fonts.get(postscript);
  assert(family,'STUDIO_FONT');
  const color=palette(t.color,'#000000'), left=Math.round(t.x),top=Math.round(t.y);
  const maxWidth=Math.floor(Math.min(W-left,t.max_width||t.width||W-left)),requested=Math.round(t.size);
  const height=Math.min(H-top,t.height||H-top);
- const minSize=t.min_size??8,maxLines=t.max_lines??Infinity;
+ const minSize=t.min_size??(t.adaptive_title?Math.ceil(requested*.8):8),maxLines=t.max_lines??Infinity;
  assert(Number.isInteger(minSize)&&minSize>=8&&minSize<=requested&&(maxLines===Infinity||Number.isInteger(maxLines)&&maxLines>=1),'STUDIO_LAYOUT limites tipográficos inválidos');
  assert(requested>=8&&requested<=400&&left>=0&&top>=0&&maxWidth>0&&height>0,'STUDIO_LAYOUT texto: caixa inválida');
  const ctx=createCanvas(1,1).getContext('2d');
@@ -74,8 +108,9 @@ function textLayers(t,x,W,H){
  };
  function measure(size){
   ctx.font=`${size}px "${family}"`;
-  const lines=[];
-  for(const words of paragraphs){
+  const lines=t.adaptive_title?balancedTitle(t.content.trim().split(/\s+/),maxWidth,maxLines,metrics):[];
+  if(!lines)return null;
+  if(!t.adaptive_title)for(const words of paragraphs){
    let line='';
    for(const word of words){
     if(metrics(word).width>maxWidth)return null;
@@ -100,9 +135,11 @@ function textLayers(t,x,W,H){
  }
  assert(fit,`STUDIO_LAYOUT texto: limite de ${maxWidth}×${height}px, fonte mínima ${minSize}px${maxLines===Infinity?'':', até '+maxLines+' linhas'}`);
  const {size,lines,sizes,baseline,trackHeight,leading}=fit;
+ const totalHeight=(lines.length-1)*leading+trackHeight;
+ const originY=Math.round(top+(t.vertically==='bottom'?height-totalHeight:t.vertically==='middle'?(height-totalHeight)/2:0));
  ctx.font=`${size}px "${family}"`;
  const align=['left','center','right'].includes(t.alignment)?t.alignment:'left';
- return lines.map((line,i)=>{
+ const layers=lines.map((line,i)=>{
   if(!line)return null;
   const {width,inset}=sizes[i],offset=Math.floor(align==='right'?maxWidth-width:align==='center'?(maxWidth-width)/2:0);
   const c=createCanvas(width,trackHeight),cx=c.getContext('2d');
@@ -117,9 +154,21 @@ function textLayers(t,x,W,H){
    cursor=h.start+h.text.length;
   }
   if(runs.length&&cursor<line.length)runs.push({length:line.length-cursor,style:{fillColor:rgb(color)}});
-  return {name:lines.length===1?t.name:`${t.name} (${i+1})`,left:x+left+offset,top:top+i*leading,canvas:c,
-   text:{text:line,transform:[1,0,0,1,x+left+offset+inset,top+i*leading+baseline],style:{font:{name:postscript},fontSize:size,fillColor:rgb(color)},...(runs.length?{styleRuns:runs}:{}),paragraphStyle:{justification:'left'}}};
+  return {name:lines.length===1?t.name:`${t.name} (${i+1})`,left:x+left+offset,top:originY+i*leading,canvas:c,
+   text:{text:line,transform:[1,0,0,1,x+left+offset+inset,originY+i*leading+baseline],style:{font:{name:postscript},fontSize:size,fillColor:rgb(color)},...(runs.length?{styleRuns:runs}:{}),paragraphStyle:{justification:'left'}}};
  }).filter(Boolean);
+ if(!t.adaptive_title)return layers;
+ const start=Math.min(...layers.map(l=>l.left)),end=Math.max(...layers.map(l=>l.left+l.canvas.width));
+ const canvas=createCanvas(end-start,totalHeight),out=canvas.getContext('2d');
+ for(const l of layers)out.drawImage(l.canvas,l.left-start,l.top-originY);
+ const runs=layers.flatMap((l,i)=>[
+  ...(l.text.styleRuns||[{length:l.text.text.length,style:{fillColor:rgb(color)}}]),
+  ...(i<layers.length-1?[{length:1,style:{fillColor:rgb(color)}}]:[])
+ ]);
+ const anchor=x+left+(align==='center'?maxWidth/2:align==='right'?maxWidth:0);
+ return [{name:t.name,left:start,top:originY,canvas,
+  text:{text:lines.join('\n'),transform:[1,0,0,1,anchor,originY+baseline],style:{font:{name:postscript},fontSize:size,fillColor:rgb(color),autoLeading:false,leading},
+   ...(layers.some(l=>l.text.styleRuns)?{styleRuns:runs}:{}),paragraphStyle:{justification:align}}}];
 }
 function render(contract){
  assert(contract.contract_version==='1.0','Versão inválida');
@@ -141,7 +190,11 @@ function render(contract){
   };
   const fontsInBoard=b.text_layers||[];
   const rendered=fontsInBoard.map((t,layerIndex)=>{
-   try{return textLayers(t,x,W,H);}
+   try{
+    const title=t.adaptive_title===true;
+    const accent=!title&&t.height>0&&t.max_lines===1&&/destaque/i.test(t.name);
+    return textLayers(title?titleGeometry(t,fontsInBoard,W,H):accent?{...t,vertically:'middle'}:t,x,W,H);
+   }
    catch(e){
     const code=String(e.message).startsWith('STUDIO_FONT')?'FONT':String(e.message).startsWith('STUDIO_LAYOUT')?'LAYOUT':'';
     if(code){
@@ -176,6 +229,7 @@ function render(contract){
  const parsed=readPsd(buffer,{skipLayerImageData:true,skipCompositeImageData:true,skipThumbnail:true});
  assert.equal(parsed.children.length,boards.length);
  for(const [i,b] of parsed.children.entries()){
+  assert.equal(b.name,boards[i].name);
   assert.deepEqual(b.artboard.rect,boards[i].artboard.rect);
   assert.deepEqual(b.children.map(l=>l.name),boards[i].children.map(l=>l.name));
   for(const [k,l] of b.children.entries()){
