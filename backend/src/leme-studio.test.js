@@ -38,7 +38,7 @@ test('expõe todas as ferramentas previstas para o Studio', () => {
 
 test('modelo JSON guarda composição e somente substitui texto',()=>{
  const model=parseStudioLayoutTemplate({contract_version:'1.0',artboards:[{name:'Post',width:1080,height:1350,background:{color:'#FFFFFF'},text_layers:[{name:'Título',content:'Exemplo',font_postscript:'Fiona-Regular',size:100,color:'#FFFFFF',x:80,y:900,max_width:920,height:200,alignment:'center'}],graphic_elements:[{name:'Destaque',x:320,y:1100,w:440,h:60,color:'#034A92'}]}]},'Post único').artboards[0];
- assert.equal(model.role,'post_unico');
+ assert.equal(model.role,'post_unico');assert.equal(model.text_layers[0].min_size,80);assert.equal(model.text_layers[0].max_lines,1);
  const output=instantiateStudioTemplate({text_layers:[{name:'Título',content:'Novo assunto',x:0,size:8}]},model,'ref-1');
  assert.equal(output.text_layers[0].content,'Novo assunto');
  assert.equal(output.text_layers[0].x,80);assert.equal(output.text_layers[0].size,100);

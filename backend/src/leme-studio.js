@@ -70,7 +70,7 @@ export const STUDIO_MCP_TOOLS = [
   },
   {
     name: 'enqueue_psd_jobs',
-    description: 'Enfileira PSDs em nuvem. instructions: contract_version "1.0", artboards:[{name,role,width,height,background:{color,gradient:{start,end,angle,scale,opacity}},text_layers:[{name,content,font_postscript,x,y,size,color,max_width,line_height,alignment,z}],graphic_elements:[{name,type,x,y,width,height,color,gradient,z}],photo_placeholders:[]}]. Se houver modelo JSON aprovado, informe composition_model_id e os nomes e conteúdos das camadas de texto do modelo; o servidor conserva a geometria original. Para carrossel completo, repita o id em cada prancheta na ordem do modelo. Coordenadas relativas; y do texto é topo. Formas rectangle, ellipse, line. Respeite slide_count. Não aceita código. force_new_version é só para regeneração explícita.',
+    description: 'Enfileira PSDs em nuvem. instructions: contract_version "1.0", artboards:[{name,role,width,height,background:{color,gradient:{start,end,angle,scale,opacity}},text_layers:[{name,content,font_postscript,x,y,size,color,max_width,line_height,alignment,z}],graphic_elements:[{name,type,x,y,width,height,color,gradient,z}],photo_placeholders:[]}]. Se houver modelo JSON aprovado, respeite os limites min_size e max_lines e informe composition_model_id e os nomes e conteúdos das camadas de texto do modelo; o servidor conserva a geometria original. Para carrossel completo, repita o id em cada prancheta na ordem do modelo. Coordenadas relativas; y do texto é topo. Formas rectangle, ellipse, line. Respeite slide_count. Não aceita código. force_new_version é só para regeneração explícita.',
     annotations: { readOnlyHint: false, destructiveHint: false },
     inputSchema: {
       type: 'object', required: ['jobs'],
@@ -227,7 +227,7 @@ export function validateStudioContract(input) {
           font: cleanText(text.font, 200), font_postscript: cleanText(text.font_postscript, 200), size,
           color: cleanText(text.color, 32), x: Number(text.x || 0), y: Number(text.y || 0),
           width: Number(text.width || 0), height: Number(text.height || 0), alignment: cleanText(text.alignment, 20) || 'left',
-          line_height: Number(text.line_height || 0), max_width: Number(text.max_width || 0), highlights: asArray(text.highlights),z:Number(text.z??20)
+          line_height: Number(text.line_height || 0), max_width: Number(text.max_width || 0), ...(text.min_size!=null?{min_size:Number(text.min_size)}:{}), ...(text.max_lines!=null?{max_lines:Number(text.max_lines)}:{}), highlights: asArray(text.highlights),z:Number(text.z??20)
         };
       }),
       graphic_elements: asArray(item.graphic_elements).slice(0, 100).map(element => asObject(element)),
@@ -255,7 +255,7 @@ export function parseStudioLayoutTemplate(raw, category){
   const artboards=normalized.artboards.map(b=>{
     const names=b.text_layers.map(t=>t.name);
     if(!names.length||new Set(names).size!==names.length)throw Error('Cada prancheta precisa de camadas de texto com nomes únicos.');
-    const text_layers=b.text_layers.map(t=>({...t,color:color(t.color),highlights:t.highlights.map(h=>({text:cleanText(h.text,5000),color:color(h.color)}))}));
+    const text_layers=b.text_layers.map(t=>({...t,min_size:t.min_size??Math.max(8,Math.ceil(t.size*.8)),max_lines:t.max_lines??Math.max(1,t.content.split('\n').length),color:color(t.color),highlights:t.highlights.map(h=>({text:cleanText(h.text,5000),color:color(h.color)}))}));
     if(text_layers.some(t=>![t.x,t.y,t.width,t.height,t.max_width,t.line_height,t.z].every(Number.isFinite)||t.width<0||t.height<0||t.max_width<0||t.line_height<0||!['left','center','right'].includes(t.alignment)))throw Error('Caixa de texto inválida.');
     const graphic_elements=b.graphic_elements.map(shape),photo_placeholders=b.photo_placeholders.map(e=>shape({...e,z:e.z??0}));
     if([...graphic_elements,...photo_placeholders].some(e=>!Number.isFinite(e.z)))throw Error('Ordem de camada inválida.');
@@ -604,8 +604,13 @@ export function registerLemeStudio(app, deps) {
         JSON.stringify(metadata),Number(body.sort_order||0),body.mcp_approved===true]);
     broadcastRealtime('studio_visual_references','created',id,{identity_id:identityId}); res.status(201).json(ok({reference:referenceView(saved.rows[0])}));
   });
-  app.delete('/api/studio/references/:referenceId',async(req,res)=>{await ready();const removed=await query('DELETE FROM studio_visual_references WHERE id=$1 RETURNING id',[req.params.referenceId]);if(!removed.rows[0])fail('Referência não encontrada.',404);res.json(ok({deleted:true,id:removed.rows[0].id}));});
+  async function checkTemplateOwner(req){
+    const row=(await query(`SELECT r.mime_type,c.responsavel_id AS owner_id FROM studio_visual_references r JOIN studio_visual_identities vi ON vi.id=r.identity_id JOIN clientes c ON c.registro_id=vi.client_id WHERE r.id=$1`,[req.params.referenceId])).rows[0];
+    if(row?.mime_type==='application/json'&&!canUse(req,row))fail('Sem permissão para alterar o modelo deste cliente.',403);
+  }
+  app.delete('/api/studio/references/:referenceId',async(req,res)=>{await ready();await checkTemplateOwner(req);const removed=await query('DELETE FROM studio_visual_references WHERE id=$1 RETURNING id',[req.params.referenceId]);if(!removed.rows[0])fail('Referência não encontrada.',404);res.json(ok({deleted:true,id:removed.rows[0].id}));});
   app.patch('/api/studio/references/:referenceId',async(req,res)=>{
+    await checkTemplateOwner(req);
     const saved=await query('UPDATE studio_visual_references SET mcp_approved=$2 WHERE id=$1 RETURNING id',[req.params.referenceId,req.body?.mcp_approved===true]);
     if(!saved.rowCount)fail('Referência não encontrada.',404);
     res.json(ok());

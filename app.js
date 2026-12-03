@@ -12505,10 +12505,10 @@ function renderLemeStudioPage() {
     ${studio.tab==='identities'?'<p class="studio-reference-guide">Use exemplos de artes aprovadas para mostrar o estilo visual. O contexto de conteúdo vem do projeto do cliente no ChatGPT.</p>':`<section class="card studio-filter-card"><div class="studio-filters">
       <label>Cliente<select class="select" onchange="updateStudioFilter('client_id',this.value)">${studioOptions(getClients(), filters.client_id, 'id', 'nome_cliente', 'Todos')}</select></label>
       <label>Responsável<select class="select" onchange="updateStudioFilter('responsible_id',this.value)">${studioOptions(getCollaborators(), filters.responsible_id, 'id', 'nome', 'Todos')}</select></label>
-      <label>Formato<select class="select" onchange="updateStudioFilter('format',this.value)"><option value="">Todos</option>${['Post único','Carrossel'].map(v=>`<option ${filters.format===v?'selected':''}>${v}</option>`).join('')}</select></label>
+      ${studio.tab==='history'?'':`<label>Formato<select class="select" onchange="updateStudioFilter('format',this.value)"><option value="">Todos</option>${['Post único','Carrossel'].map(v=>`<option ${filters.format===v?'selected':''}>${v}</option>`).join('')}</select></label>
       <label>Status<select class="select" onchange="updateStudioFilter('status',this.value)"><option value="">Todos</option>${(studio.statuses||[]).map(v=>`<option ${filters.status===v?'selected':''}>${escapeHtml(v)}</option>`).join('')}</select></label>
       <label>De<input class="input" type="date" value="${escapeAttr(filters.start_date||'')}" onchange="updateStudioFilter('start_date',this.value)"></label>
-      <label>Até<input class="input" type="date" value="${escapeAttr(filters.end_date||'')}" onchange="updateStudioFilter('end_date',this.value)"></label>
+      <label>Até<input class="input" type="date" value="${escapeAttr(filters.end_date||'')}" onchange="updateStudioFilter('end_date',this.value)"></label>`}
       <div class="studio-filter-actions"><button class="btn" onclick="applyStudioFilters()">Filtrar</button><button class="btn secondary" onclick="resetStudioFilters()">Limpar</button></div>
     </div></section>`}
     <section class="card studio-content-card">${studio.tab==='identities'?renderStudioIdentities():(studio.tab==='history'?renderStudioArchive():renderStudioQueue(false))}</section>`;

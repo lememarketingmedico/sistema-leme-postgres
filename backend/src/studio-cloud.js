@@ -23,6 +23,8 @@ export function validateCloudLayout(contract){
     }
     for(const t of b.text_layers){
       if(!t.font_postscript||t.size<8||t.size>400||!Number.isFinite(t.size)||!Number.isFinite(t.x)||!Number.isFinite(t.y)||t.x<0||t.y<0||t.x>=b.width||t.y>=b.height) throw Error('Informe a fonte PostScript e a posição/tamanho válidos para cada texto.');
+      if(t.min_size!=null&&(!Number.isInteger(t.min_size)||t.min_size<8||t.min_size>t.size))throw Error('Tamanho mínimo da fonte inválido.');
+      if(t.max_lines!=null&&(!Number.isInteger(t.max_lines)||t.max_lines<1||t.max_lines>40))throw Error('Limite de linhas inválido.');
       if(t.highlights.length>20||t.highlights.some(h=>typeof h?.text!=='string'||!h.text||!t.content.includes(h.text)||!/^#[\da-f]{6}$/i.test(h.color))) throw Error('Destaque inválido: indique texto presente na camada e cor em HEX.');
       layers++;pixels+=Math.min(b.width-t.x,t.max_width||t.width||b.width)*Math.min(b.height-t.y,t.height||b.height);
     }

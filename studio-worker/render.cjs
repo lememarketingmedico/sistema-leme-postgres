@@ -59,6 +59,8 @@ function textLayers(t,x,W,H){
  const color=palette(t.color,'#000000'), left=Math.round(t.x),top=Math.round(t.y);
  const maxWidth=Math.floor(Math.min(W-left,t.max_width||t.width||W-left)),requested=Math.round(t.size);
  const height=Math.min(H-top,t.height||H-top);
+ const minSize=t.min_size??8,maxLines=t.max_lines??Infinity;
+ assert(Number.isInteger(minSize)&&minSize>=8&&minSize<=requested&&(maxLines===Infinity||Number.isInteger(maxLines)&&maxLines>=1),'STUDIO_LAYOUT limites tipográficos inválidos');
  assert(requested>=8&&requested<=400&&left>=0&&top>=0&&maxWidth>0&&height>0,'STUDIO_LAYOUT texto: caixa inválida');
  const ctx=createCanvas(1,1).getContext('2d');
  const paragraphs=t.content.split('\n').map(p=>p.trim().split(/\s+/));
@@ -82,6 +84,7 @@ function textLayers(t,x,W,H){
    }
    lines.push(line);
   }
+  if(lines.length>maxLines)return null;
   const sizes=lines.map(metrics), baseline=Math.max(...sizes.map(m=>m.ascent));
   const trackHeight=baseline+Math.max(...sizes.map(m=>m.descent));
   const leading=Math.max(trackHeight,Math.ceil(size*Math.max(.8,Math.min(ratio,4))));
@@ -92,7 +95,7 @@ function textLayers(t,x,W,H){
  // the box using the actual font metrics, without trimming or replacing the text.
  let fit=measure(requested);
  if(!fit){
-  let lo=8,hi=requested-1;
+  let lo=minSize,hi=requested-1;
   while(lo<=hi){const mid=Math.floor((lo+hi)/2),candidate=measure(mid);if(candidate){fit=candidate;lo=mid+1;}else hi=mid-1;}
  }
  assert(fit,'STUDIO_LAYOUT texto: impossível encaixar sem cortar');
