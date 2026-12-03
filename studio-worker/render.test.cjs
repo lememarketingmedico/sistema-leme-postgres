@@ -1,10 +1,34 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict');
 const {readPsd}=require('ag-psd');
-const {render}=require('./render.cjs');
+const {render,loadPngs}=require('./render.cjs');
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+const {createCanvas}=require('@napi-rs/canvas');
 const board=i=>({name:'Slide '+i,role:i===0?'capa':'desenvolvimento',width:500,height:600,
  background:{color:'#FFFFFF'},text_layers:[{name:'Título',content:'Título editável',font_postscript:'DejaVuSans',x:20,y:30,size:34,color:'#000000',width:450}],
  graphic_elements:[{name:'Forma',type:i%2?'ellipse':'rectangle',x:20,y:210,width:120,height:110,color:'#000000',gradient:{start:'#183957',end:'#456789',angle:30,scale:.8,opacity:.8}}]});
+test('preserva transparência, recorte, cor e posição do PNG em camada separada',async()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'studio-png-test-'));
+ try{
+  const source=createCanvas(12,8),ctx=source.getContext('2d');
+  ctx.fillStyle='#FF0000';ctx.fillRect(1,0,6,8);
+  fs.writeFileSync(path.join(dir,'tag.png'),source.toBuffer('image/png'));
+  const artboards=[board(0),board(1)];
+  artboards[1].image_layers=[{asset_key:'tag',name:'Tag PNG',x:21,y:160,width:40,height:40,fit:'stretch',clip:'ellipse',crop:[1,0,8,8],tint:'#1B2A4B',z:16}];
+  const contract={contract_version:'1.0',artboards};
+  const psd=readPsd(render(contract,await loadPngs(contract,dir)),{useImageData:true,skipCompositeImageData:true});
+  const layer=psd.children[1].children.find(l=>l.name==='Tag PNG');
+  assert.deepEqual([layer.left,layer.top,layer.imageData.width,layer.imageData.height],[585,160,40,40]);
+  const pixel=(x,y)=>Array.from(layer.imageData.data.subarray((y*40+x)*4,(y*40+x)*4+4));
+  assert.deepEqual(pixel(20,20),[27,42,75,255]);
+  assert.equal(pixel(0,0)[3],0);
+  assert.equal(pixel(37,20)[3],0);
+  artboards[1].image_layers[0].asset_key='ausente';
+  await assert.rejects(()=>loadPngs(contract,dir),/STUDIO_PNG/);
+ }finally{
+  fs.unlinkSync(path.join(dir,'tag.png'));fs.rmdirSync(dir);
+ }
+});
 for(const quantity of [1,3,4])test(`Renderiza ${quantity} prancheta(s) com forma, degradê e texto editáveis`,()=>{
  const buffer=render({contract_version:'1.0',artboards:Array.from({length:quantity},(_,i)=>board(i))});
  const {children}=readPsd(buffer,{skipLayerImageData:true,skipCompositeImageData:true});

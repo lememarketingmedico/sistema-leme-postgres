@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import {ensureStudioPngAssets,listStudioPngAssets,parseStudioPng,studioPngKey,studioPngKeys} from './studio-png.js';
 import {pipeline} from 'node:stream/promises';
 import {writeStudioZip} from './studio-zip.js';
 import { S3Client, PutObjectCommand, HeadObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
@@ -12,11 +13,16 @@ export const editorialView = value => Object.fromEntries(editorialFields.map(k =
 export function validateCloudLayout(contract){
   const boards=contract.artboards;
   if(requestedFontNames({instructions:contract}).length>30)throw Error('Use até 30 fontes diferentes por PSD.');
+  if(studioPngKeys(contract).length>12)throw Error('Use até 12 PNGs diferentes por PSD.');
   const width=boards.reduce((n,b)=>n+b.width+64,-64),height=Math.max(...boards.map(b=>b.height));
   if(boards.length>12||width>30000||height>3000||width*height>18000000) throw Error('O PSD excede os limites de dimensão ou pranchetas.');
   let pixels=0,layers=0;
   for(const b of boards){
     pixels+=b.width*b.height;layers+=1;
+    for(const e of b.image_layers||[]){
+      if(e.x+e.width>b.width||e.y+e.height>b.height)throw Error('PNG fora da prancheta.');
+      pixels+=e.width*e.height;layers++;
+    }
     for(const e of [...b.graphic_elements,...b.photo_placeholders]){
       const w=e.w??e.width,h=e.h??e.height;
       if(![e.x,e.y,w,h].every(Number.isFinite)||e.x<0||e.y<0||w<1||h<1||e.x+w>b.width||e.y+h>b.height||!['rectangle','ellipse','line'].includes(e.type||'rectangle')) throw Error('Forma inválida ou fora da prancheta.');
@@ -85,10 +91,34 @@ export function registerStudioCloud(app,{query,pool,fail,ok,enqueue}) {
     }catch(e){await tx.query('ROLLBACK');throw e;}
     finally{tx.release();}
   }
-  async function fontsOwner(req){
+  async function fontsOwner(req,resource='suas fontes'){
     const owner=(await query('SELECT responsavel_id AS owner_id FROM clientes WHERE registro_id=$1',[req.params.clientId])).rows[0];
-    if(!owner||!canUse(req,owner))fail('Somente o responsável por este cliente ou administrador do Studio pode gerenciar suas fontes.',403);
+    if(!owner||!canUse(req,owner))fail('Somente o responsável por este cliente ou administrador do Studio pode gerenciar '+resource+'.',403);
   }
+  app.get('/api/studio/client-pngs/:clientId',async(req,res)=>{
+    await fontsOwner(req,'seus elementos PNG');
+    await ensureStudioPngAssets(query);
+    res.set('Cache-Control','no-store').json(ok({assets:await listStudioPngAssets(query,req.params.clientId)}));
+  });
+  app.post('/api/studio/client-pngs/:clientId',async(req,res)=>{
+    await fontsOwner(req,'seus elementos PNG');
+    await ensureStudioPngAssets(query);
+    const key=req.body?.key;
+    if(typeof key!=='string'||!studioPngKey.test(key))fail('Use uma chave com letras minúsculas, números e hífens.');
+    let a;try{a=parseStudioPng(req.body?.data);}catch(error){fail(error.message);}
+    const name=String(req.body?.file_name||key+'.png').split(/[/\\]/).pop().slice(0,120);
+    await fontTransaction(req.params.clientId,async tx=>{
+      const count=(await tx.query('SELECT count(*)::int AS n FROM studio_png_assets WHERE client_id=$1 AND key<>$2',[req.params.clientId,key])).rows[0].n;
+      if(count>=40)fail('Limite de 40 PNGs por cliente.',409);
+      const saved=await tx.query(`INSERT INTO studio_png_assets(client_id,key,file_name,content,width,height,sha256)
+        VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(client_id,key) DO UPDATE
+        SET file_name=EXCLUDED.file_name,content=EXCLUDED.content,width=EXCLUDED.width,height=EXCLUDED.height,sha256=EXCLUDED.sha256,updated_at=now()
+        WHERE $8 OR studio_png_assets.sha256=EXCLUDED.sha256 RETURNING key`,
+        [req.params.clientId,key,name,a.bytes,a.width,a.height,a.sha256,req.body?.replace===true]);
+      if(!saved.rows.length)fail('Essa chave já existe. Marque a opção de substituir para trocar a imagem.',409);
+    });
+    res.status(201).json(ok({assets:await listStudioPngAssets(query,req.params.clientId)}));
+  });
   app.get('/api/studio/client-fonts/:clientId',async(req,res)=>{
     await fontsOwner(req);
     const {rows}=await query(`SELECT l.postscript,l.extension,octet_length(l.content) AS bytes,
@@ -176,10 +206,11 @@ export function registerStudioCloud(app,{query,pool,fail,ok,enqueue}) {
     const lease=crypto.randomUUID();
     const {rows}=await query(`WITH guard AS MATERIALIZED (SELECT pg_try_advisory_xact_lock(137908) AS locked),
       next AS (SELECT id FROM studio_jobs WHERE execution_mode='cloud' AND status='Aguardando geração' AND (SELECT locked FROM guard)
+        AND ($2 OR NOT (instructions ? 'png_versions'))
         AND NOT EXISTS(SELECT 1 FROM studio_jobs WHERE execution_mode='cloud' AND status IN ('Gerando PSD','Enviando ao armazenamento'))
         ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
       UPDATE studio_jobs SET status='Gerando PSD', locked_by=$1,lock_expires_at=now()+interval '5 minutes',attempts=attempts+1,
-        started_at=now(),error_message='',updated_at=now() WHERE id IN (SELECT id FROM next) RETURNING id,instructions`,[lease]).catch(e=>{if(e.code==='23505')return {rows:[]};throw e;});
+        started_at=now(),error_message='',updated_at=now() WHERE id IN (SELECT id FROM next) RETURNING id,instructions`,[lease,req.body?.png_layers===true]).catch(e=>{if(e.code==='23505')return {rows:[]};throw e;});
     res.json(ok({job:rows[0]?{...rows[0],lease}:null}));
   }));
   const claim = async(req,states)=>{
@@ -197,6 +228,14 @@ export function registerStudioCloud(app,{query,pool,fail,ok,enqueue}) {
       JOIN studio_client_font_links f ON f.postscript=l.postscript WHERE f.client_id=$1 AND l.postscript=$2`,[j.client_id,names[index]]);
     const font=rows[0];
     res.json(ok({font:font?{postscript:font.postscript,extension:font.extension,data:Buffer.from(font.content).toString('base64')}:null}));
+  }));
+  app.post('/api/studio/cloud-worker/:id/png',worker(async(req,res)=>{
+    const j=await claim(req,['Gerando PSD']),key=req.body?.key;
+    const assets=j.instructions?.png_versions||{};
+    if(typeof key!=='string'||!studioPngKey.test(key)||!Object.hasOwn(assets,key))fail('PNG não pertence à demanda.',404);
+    const {rows}=await query('SELECT content FROM studio_png_assets WHERE client_id=$1 AND key=$2 AND sha256=$3',[j.client_id,key,assets[key]]);
+    if(!rows[0])fail('PNG alterado após o envio da demanda. Gere uma nova versão.',409);
+    res.json(ok({key,data:Buffer.from(rows[0].content).toString('base64')}));
   }));
   app.post('/api/studio/cloud-worker/:id/upload',worker(async(req,res)=>{
     const j=await claim(req,['Gerando PSD']);
@@ -226,7 +265,7 @@ export function registerStudioCloud(app,{query,pool,fail,ok,enqueue}) {
   app.post('/api/studio/cloud-worker/:id/error',worker(async(req,res)=>{
     const j=await claim(req,['Gerando PSD','Enviando ao armazenamento']);
     const uploading=j.status==='Enviando ao armazenamento';
-    const safeErrors={'font':'Fonte indisponível no gerador.','layout':'O texto ou elemento não cabe na prancheta.','contract':'O contrato contém uma composição não suportada.','timeout':'O gerador excedeu o prazo.'};
+    const safeErrors={'font':'Fonte indisponível no gerador.','png':'PNG inválido, indisponível ou alterado após envio. Confira os PNGs do cliente e gere uma nova versão.','layout':'O texto ou elemento não cabe na prancheta.','contract':'O contrato contém uma composição não suportada.','timeout':'O gerador excedeu o prazo.'};
     const code=req.body?.code,d=req.body?.detail,b=Number.isInteger(d?.board)?j.instructions?.artboards?.[d.board]:null;
     const t=Number.isInteger(d?.layer)?b?.text_layers?.[d.layer]:null;
     const label=t?` Prancheta ${d.board+1}, camada “${t.name}”.`:'';

@@ -40,11 +40,23 @@ async function run(job){
   }
   const manifestPath=path.join(tmp,'fonts.json');
   await writeFile(manifestPath,JSON.stringify(manifest),{mode:0o600});
+  const pngs=Object.keys(job.instructions.png_versions||{});
+  if(pngs.length>12)throw Error('Muitos PNGs na demanda');
+  if(pngs.length){
+    code='png';
+    for(let start=0;start<pngs.length;start+=3)await Promise.all(pngs.slice(start,start+3).map(async key=>{
+      if(!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(key))throw Error('Chave PNG inválida');
+      const image=await api(route+'/png',{lease:job.lease,key});
+      if(image.key!==key||typeof image.data!=='string'||image.data.length>2796204)throw Error('PNG fora do contrato');
+      await writeFile(path.join(tmp,key+'.png'),Buffer.from(image.data,'base64'),{mode:0o600});
+    }));
+    code='contract';
+  }
   const env={...process.env,STUDIO_JOB_FONTS_DIR:tmp};
   delete env.STUDIO_WORKER_TOKEN;
   try{await promisify(execFile)(process.execPath,['--max-old-space-size=384',path.join(__dirname,'render.cjs'),input,output],{timeout,killSignal:'SIGKILL',maxBuffer:16384,env});}
   catch(e){
-   code=e.killed?'timeout':/STUDIO_FONT/.test(e.stderr)?'font':/STUDIO_LAYOUT/.test(e.stderr)?'layout':'contract';
+   code=e.killed?'timeout':/STUDIO_PNG/.test(e.stderr)?'png':/STUDIO_FONT/.test(e.stderr)?'font':/STUDIO_LAYOUT/.test(e.stderr)?'layout':'contract';
    const marker=String(e.stderr||'').match(/^Error: STUDIO_(?:FONT|LAYOUT) (\{[^\r\n]+\})$/m);
    if(marker)try{detail=JSON.parse(marker[1]);}catch{}
    throw Error('Geração recusada');
@@ -64,7 +76,7 @@ async function run(job){
 }
 (async()=>{
  for(;;){
-  try{const {job}=await api('reserve',{});if(job) await run(job);else await wait(5000);}
+  try{const {job}=await api('reserve',{png_layers:true});if(job) await run(job);else await wait(5000);}
   catch(e){console.error('Gerador aguardando servidor:',e.message);await wait(15000);}
  }
 })();

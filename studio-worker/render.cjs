@@ -3,7 +3,7 @@
 const fs=require('node:fs');
 const path=require('node:path');
 const assert=require('node:assert/strict');
-const {createCanvas,GlobalFonts}=require('@napi-rs/canvas');
+const {createCanvas,GlobalFonts,loadImage}=require('@napi-rs/canvas');
 const {initializeCanvas,writePsdBuffer,readPsd}=require('ag-psd');
 initializeCanvas(createCanvas);
 const px=value=>({units:'Pixels',value});
@@ -170,7 +170,36 @@ function textLayers(t,x,W,H){
   text:{text:lines.join('\n'),transform:[1,0,0,1,anchor,originY+baseline],style:{font:{name:postscript},fontSize:size,fillColor:rgb(color),autoLeading:false,leading},
    ...(layers.some(l=>l.text.styleRuns)?{styleRuns:runs}:{}),paragraphStyle:{justification:align}}}];
 }
-function render(contract){
+async function loadPngs(contract,dir=process.env.STUDIO_JOB_FONTS_DIR){
+ const images=new Map(),keys=new Set(contract.artboards.flatMap(b=>(b.image_layers||[]).map(e=>e.asset_key)));
+ assert(keys.size<=12,'STUDIO_PNG');
+ for(const key of keys){
+  try{
+   assert(typeof key==='string'&&/^[a-z0-9][a-z0-9_-]{0,63}$/.test(key));
+   const stored=fs.readFileSync(path.join(dir,key+'.png'));
+   assert(stored.length<=2097152&&stored.length>=45&&stored.subarray(0,8).toString('hex')==='89504e470d0a1a0a');
+   assert(stored.readUInt32BE(16)<=2048&&stored.readUInt32BE(20)<=2048);
+   const image=await loadImage(stored);
+   assert(image.width>0&&image.height>0&&image.width<=2048&&image.height<=2048);
+   images.set(key,image);
+  }catch{throw Error('STUDIO_PNG');}
+ }
+ return images;
+}
+function pngLayer(el,offset,W,H,images){
+ const {x,y,width,height,asset_key:key}=el;
+ assert(images.has(key)&&[x,y,width,height].every(Number.isInteger)&&x>=0&&y>=0&&width>0&&height>0&&x+width<=W&&y+height<=H,'STUDIO_PNG');
+ const image=images.get(key),[sx,sy,sw,sh]=el.crop||[0,0,image.width,image.height];
+ assert([sx,sy,sw,sh].every(Number.isInteger)&&sx>=0&&sy>=0&&sw>0&&sh>0&&sx+sw<=image.width&&sy+sh<=image.height,'STUDIO_PNG recorte fora da imagem');
+ const canvas=createCanvas(width,height),ctx=canvas.getContext('2d');
+ if(el.clip==='ellipse'){ctx.beginPath();ctx.ellipse(width/2,height/2,width/2,height/2,0,0,2*Math.PI);ctx.clip();}
+ const scale=el.fit==='cover'?Math.max(width/sw,height/sh):Math.min(width/sw,height/sh);
+ const dw=el.fit==='stretch'?width:sw*scale,dh=el.fit==='stretch'?height:sh*scale;
+ ctx.drawImage(image,sx,sy,sw,sh,(width-dw)/2,(height-dh)/2,dw,dh);
+ if(el.tint){assert(validColor(el.tint),'STUDIO_PNG');ctx.globalCompositeOperation='source-in';ctx.fillStyle=el.tint;ctx.fillRect(0,0,width,height);}
+ return {name:el.name,left:x+offset,top:y,canvas,png:true};
+}
+function render(contract,images=new Map()){
  assert(contract.contract_version==='1.0','Versão inválida');
  let x=0,totalLayers=0,totalPixels=0;const layers=contract.artboards;
  assert(layers.length>=1&&layers.length<=12,'Limite de pranchetas');
@@ -216,6 +245,7 @@ function render(contract){
    return {...el,x:left,w:desired,width:desired};
   }
   const top=[...(b.photo_placeholders||[]).map(el=>({layer:make(el,true),z:el.z??0})),...(b.graphic_elements||[]).map(el=>({layer:make(fitted(el)),z:el.z??10})),
+   ...(b.image_layers||[]).map(el=>({layer:pngLayer(el,x,W,H,images),z:el.z??15})),
    ...rendered.flatMap((list,i)=>list.map(layer=>({layer,z:fontsInBoard[i].z??20})))].sort((a,b)=>a.z-b.z);
   children.push(...top.map(o=>o.layer));
   totalLayers+=children.length;totalPixels+=children.reduce((n,l)=>n+l.canvas.width*l.canvas.height,0);
@@ -235,11 +265,15 @@ function render(contract){
   for(const [k,l] of b.children.entries()){
    const expected=boards[i].children[k];
    if(expected.text){assert.equal(l.text.text,expected.text.text);assert.equal(l.text.style.font.name,expected.text.style.font.name);}
+   else if(expected.png)assert(l.right-l.left===expected.canvas.width&&l.bottom-l.top===expected.canvas.height);
    else assert(l.vectorMask&&l.vectorFill);
    if(expected.effects)assert(l.effects?.gradientOverlay?.[0]?.enabled);
   }
  }
  return buffer;
 }
-module.exports={render};
-if(require.main===module)fs.writeFileSync(process.argv[3],render(JSON.parse(fs.readFileSync(process.argv[2],'utf8'))),{flag:'wx',mode:0o600});
+module.exports={render,loadPngs};
+if(require.main===module)(async()=>{
+ const contract=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
+ fs.writeFileSync(process.argv[3],render(contract,await loadPngs(contract)),{flag:'wx',mode:0o600});
+})().catch(error=>{console.error(error);process.exitCode=1;});

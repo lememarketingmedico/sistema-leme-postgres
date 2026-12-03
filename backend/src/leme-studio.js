@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import {ensureStudioPngAssets,listStudioPngAssets,normalizeStudioImageLayers,studioPngKeys} from './studio-png.js';
 import {requestedFontNames,studioFontReadiness,maxClientFonts} from './studio-fonts.js';
 import { psdFormat, fingerprintSql, effectiveStatusSql, editorialView, validateCloudLayout, cloudOverview, canUse } from './studio-cloud.js';
 
@@ -139,6 +140,7 @@ function referenceMime(bytes) {
 }
 
 export async function ensureLemeStudioTables(query) {
+  await ensureStudioPngAssets(query);
   await query(`CREATE TABLE IF NOT EXISTS studio_visual_identities (
     id text PRIMARY KEY, client_id text NOT NULL UNIQUE REFERENCES clientes(registro_id) ON DELETE CASCADE,
     version integer NOT NULL DEFAULT 1, status text NOT NULL DEFAULT 'Ativa',
@@ -231,6 +233,7 @@ export function validateStudioContract(input) {
           line_height: Number(text.line_height || 0), max_width: Number(text.max_width || 0), ...(text.min_size!=null?{min_size:Number(text.min_size)}:{}), ...(text.max_lines!=null?{max_lines:Number(text.max_lines)}:{}), highlights: asArray(text.highlights),z:Number(text.z??20)
         };
       }),
+      image_layers: normalizeStudioImageLayers(item.image_layers),
       graphic_elements: asArray(item.graphic_elements).slice(0, 100).map(element => asObject(element)),
       photo_placeholders: asArray(item.photo_placeholders).slice(0, 30).map(element => asObject(element))
     };
@@ -264,7 +267,7 @@ export function parseStudioLayoutTemplate(raw, category){
     if(photo_placeholders.some(e=>e.fit_text)||graphic_elements.some(e=>e.fit_text&&
       (e.type!=='rectangle'||!names.includes(e.fit_text.layer)||!Number.isFinite(e.fit_text.padding)||e.fit_text.padding<0||e.fit_text.padding>200||
         !Number.isFinite(e.fit_text.min_width)||e.fit_text.min_width<1||e.fit_text.min_width>e.width)))throw Error('Ajuste de destaque inválido: indique uma camada de texto deste modelo e limites válidos.');
-    return {name:b.name,role:b.role,width:b.width,height:b.height,background:{color:color(b.background.color||'#FFFFFF'),gradient:gradient(b.background.gradient)},text_layers,graphic_elements,photo_placeholders};
+    return {name:b.name,role:b.role,width:b.width,height:b.height,background:{color:color(b.background.color||'#FFFFFF'),gradient:gradient(b.background.gradient)},text_layers,graphic_elements,photo_placeholders,image_layers:b.image_layers};
   });
   const contract={contract_version:'1.0',artboards};validateCloudLayout(contract);return contract;
 }
@@ -476,6 +479,14 @@ export async function enqueueStudioJobs(query, items, actor = 'sistema') {
       skipped.push({publication_id:publicationId,reason:'Quantidade de pranchetas diferente da publicação.'}); continue;
     }
     instructions=prepareStudioArtboards(instructions,publication);
+    const keys=studioPngKeys(instructions);
+    if(keys.length){
+      const {rows}=await query('SELECT key,sha256 FROM studio_png_assets WHERE client_id=$1 AND key=ANY($2::text[])',[publication.cliente_id,keys]);
+      const versions=Object.fromEntries(rows.map(a=>[a.key,a.sha256]));
+      const missing=keys.filter(name=>!Object.hasOwn(versions,name));
+      if(missing.length){skipped.push({publication_id:publicationId,reason:'PNG não cadastrado neste cliente: '+missing.join(', ')});continue;}
+      instructions.png_versions=versions;
+    }
     const responsibleId = publication.data?.responsavel_arte_id || publication.responsavel_id || publication.client_responsible_id || '';
     if(!responsibleId || !(await query('SELECT 1 FROM colaboradores WHERE registro_id=$1',[responsibleId])).rows.length){
       skipped.push({publication_id:publicationId,reason:'Defina um responsável pela arte ou pelo cliente antes de gerar.'});continue;
@@ -559,7 +570,7 @@ export async function callStudioMcpTool(query, name, args = {}, key = {}) {
     const identity = await getIdentity(query, cleanText(args.client_id, 160),false,'',true);
     if (!identity) throw new Error('Identidade visual não encontrada.');
     const fonts=await query('SELECT postscript FROM studio_client_font_links WHERE client_id=$1 ORDER BY postscript',[identity.client_id]);
-    return { handled: true, data: { identity:{...identity,installed_fonts:fonts.rows.map(f=>f.postscript)} } };
+    return { handled: true, data: { identity:{...identity,installed_fonts:fonts.rows.map(f=>f.postscript),png_assets:await listStudioPngAssets(query,identity.client_id)} } };
   }
   if (name === 'list_visual_references') {
     const identity = await getIdentity(query, cleanText(args.client_id, 160), args.include_previews === true, cleanText(args.category, 80),true);

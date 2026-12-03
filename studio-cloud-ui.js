@@ -210,6 +210,47 @@ function renderStudioTemplateImport(identity){
  ${refs.length?categories.map(category=>{const list=refs.filter(r=>r.category===category);return list.length?`<h4>${escapeHtml(category)}</h4><div class="studio-reference-list">${list.map(r=>`<article><div><strong>${escapeHtml(r.name)}</strong><small>${r.mcp_approved?(r.ready?'Pronto para geração':'Ativo · conferir fontes'):'Privado'} · ${r.composition_metadata?.layout_template?.artboards?.length||1} prancheta(s)</small>${(r.required_fonts||[]).map(f=>`<small>${escapeHtml(f.postscript)} — ${({linked:'vinculada',bundled:'incluída no gerador',unlinked:'vincular da biblioteca',missing:'enviar à biblioteca'})[f.status]||'verificar'}</small>`).join('')}</div><div><button class="btn small secondary" onclick="openStudioReference('${escapeAttr(r.id)}','file')">Baixar JSON</button><button class="btn small secondary" onclick="toggleStudioReferenceApproval('${escapeAttr(r.id)}',${!r.mcp_approved})">${r.mcp_approved?'Desativar':'Ativar'}</button><button class="btn small secondary" onclick="deleteStudioReference('${escapeAttr(r.id)}')">Excluir</button></div></article>`).join('')}</div>`:'';}).join(''):'<div class="empty">Nenhum modelo JSON cadastrado.</div>'}
  </section>`;
 }
+function renderStudioPngAssets(){
+ return `<details class="studio-reference-section studio-visual-details" ontoggle="if(this.open)loadStudioPngAssets(this)">
+ <summary>Elementos PNG do cliente</summary>
+ <h3>Adicionar elemento reutilizável</h3>
+ <p>Envie logos, etiquetas e assinaturas em PNG com transparência. Em <code>image_layers</code> do JSON, use a chave em <code>asset_key</code> e informe posição e tamanho.</p>
+ <div class="form-grid">
+ <label>Chave no JSON<input class="input" id="studio_png_key" maxlength="48" placeholder="ex.: gabriel-perfil"></label>
+ <label>Arquivo PNG<input class="input" id="studio_png_file" type="file" accept=".png,image/png"></label>
+ <div class="full"><label class="studio-reference-consent"><input type="checkbox" id="studio_png_replace"> Substituir imagem com a mesma chave (use uma nova chave se houver gerações na fila)</label></div>
+ <div class="full"><button type="button" class="btn" onclick="saveStudioPngAsset(this)">Salvar PNG</button></div>
+ </div>
+ <h3>Elementos cadastrados</h3><div id="studio-png-assets-list" aria-live="polite"></div></details>`;
+}
+function showStudioPngAssets(node,assets){
+ node.className='studio-reference-list';
+ node.innerHTML=assets.length?assets.map(a=>`<article><div><strong>${escapeHtml(a.key)}</strong><small>${escapeHtml(a.file_name)} · ${Number(a.width)} × ${Number(a.height)} px</small></div></article>`).join(''):'<p>Nenhum elemento PNG cadastrado.</p>';
+}
+async function loadStudioPngAssets(section){
+ const client=state.modal?.clientId,node=section.querySelector('#studio-png-assets-list');
+ if(!client||!node||!section.isConnected)return;
+ node.textContent='Carregando…';
+ try{
+  const data=await fetchApiJson('/api/studio/client-pngs/'+encodeURIComponent(client));
+  if(section.isConnected)showStudioPngAssets(node,data.assets||[]);
+ }catch(e){if(section.isConnected)node.textContent=e.message;}
+}
+async function saveStudioPngAsset(button){
+ const section=button.closest('details'),client=state.modal?.clientId;
+ const input=section.querySelector('#studio_png_file'),keyInput=section.querySelector('#studio_png_key');
+ const key=keyInput.value.trim(),file=input.files?.[0],replace=section.querySelector('#studio_png_replace');
+ if(!client||button.disabled)return;
+ if(!key)return toast('Informe a chave que será usada no JSON.');
+ if(!file||!/\.png$/i.test(file.name)||file.size>2*1024*1024)return toast('Selecione um PNG de até 2 MB.');
+ button.disabled=true;
+ try{
+  const data=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(',')[1]);reader.onerror=()=>reject(Error('Não foi possível ler o PNG.'));reader.readAsDataURL(file);});
+  const result=await fetchApiJson('/api/studio/client-pngs/'+encodeURIComponent(client),{method:'POST',body:JSON.stringify({key,file_name:file.name,data,replace:replace.checked})});
+  if(section.isConnected){showStudioPngAssets(section.querySelector('#studio-png-assets-list'),result.assets||[]);input.value='';keyInput.value='';replace.checked=false;}
+  toast('Elemento PNG salvo.');
+ }catch(e){toast(e.message);}finally{button.disabled=false;}
+}
 async function importStudioTemplate(button){
  const modal=state.modal,file=document.getElementById('studio_template_file')?.files?.[0];
  if(!modal?.clientId||button.disabled)return;
