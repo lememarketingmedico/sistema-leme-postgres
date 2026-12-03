@@ -582,6 +582,33 @@ export function registerLemeStudio(app, deps) {
         cleanText(body.text_instructions),cleanText(body.composition_instructions),cleanText(body.restrictions),req.auth?.colaborador_id || req.auth?.usuario || 'sistema']);
     const identity = await getIdentity(query, clientId); broadcastRealtime('studio_visual_identities','updated',identity.id,{client_id:clientId}); res.json(ok({ identity }));
   });
+  app.post('/api/studio/templates/:clientId',async(req,res)=>{
+    await ready();
+    const clientId=cleanText(req.params.clientId,160);
+    const owner=(await query('SELECT responsavel_id AS owner_id FROM clientes WHERE registro_id=$1',[clientId])).rows[0];
+    if(!owner||!canUse(req,owner))fail('Somente o responsável pelo cliente ou administrador pode importar modelos.',403);
+    const body=asObject(req.body),category=cleanText(body.category,80);
+    if(body.approved!==true)fail('Confirme a autorização para uso do modelo.');
+    const raw=JSON.stringify(body.model??null);
+    if(Buffer.byteLength(raw)>512*1024)fail('O modelo deve ter até 512 KB.');
+    let template;try{template=parseStudioLayoutTemplate(body.model,category);}catch(e){fail('Modelo inválido: '+e.message);}
+    const fileName=cleanText(body.file_name,200).split(/[/\\]/).pop()||'modelo.json';
+    const id='studio_identity_'+crypto.randomUUID();
+    await query(`INSERT INTO studio_visual_identities(id,client_id,status,created_by) VALUES($1,$2,'Ativa',$3) ON CONFLICT(client_id) DO NOTHING`,[id,clientId,req.auth.colaborador_id]);
+    const vi=(await query('SELECT id,status FROM studio_visual_identities WHERE client_id=$1',[clientId])).rows[0];
+    if(!vi||vi.status!=='Ativa')fail('Ative a identidade do cliente antes de importar modelos.',409);
+    const refId='studio_ref_'+crypto.randomUUID();
+    await query(`INSERT INTO studio_visual_references(id,identity_id,category,name,mime_type,file_name,file_size,file_content,composition_metadata,mcp_approved)
+      VALUES($1,$2,$3,$4,'application/json',$5,$6,$7,$8::jsonb,true)`,[refId,vi.id,category,fileName.replace(/\.json$/i,''),fileName,Buffer.byteLength(raw),Buffer.from(raw),JSON.stringify({layout_template:template})]);
+    const names=[...new Set(template.artboards.flatMap(board=>board.text_layers.map(t=>t.font_postscript)))];
+    const available=(await query('SELECT postscript FROM studio_font_library WHERE postscript=ANY($1::text[])',[names])).rows.map(r=>r.postscript);
+    const linked=(await query('SELECT postscript FROM studio_client_font_links WHERE client_id=$1',[clientId])).rows.map(r=>r.postscript);
+    const toLink=available.filter(name=>!linked.includes(name)).slice(0,Math.max(0,30-linked.length));
+    if(toLink.length)await query('INSERT INTO studio_client_font_links(client_id,postscript) SELECT $1,unnest($2::text[]) ON CONFLICT DO NOTHING',[clientId,toLink]);
+    const effective=new Set([...linked,...toLink,'DejaVuSans','DejaVuSans-Bold']);
+    broadcastRealtime('studio_visual_references','created',refId,{identity_id:vi.id});
+    res.status(201).json(ok({identity:await getIdentity(query,clientId),missing_fonts:names.filter(n=>!effective.has(n))}));
+  });
   app.post('/api/studio/visual-identities/:identityId/references', async (req, res) => {
     await ready(); const identityId = cleanText(req.params.identityId, 160); const identity = await query('SELECT id FROM studio_visual_identities WHERE id=$1 LIMIT 1',[identityId]);
     if (!identity.rows[0]) fail('Identidade visual não encontrada.',404);

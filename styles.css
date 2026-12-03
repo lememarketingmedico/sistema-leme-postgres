@@ -9339,3 +9339,5 @@ body.dark-theme .leme-art-dropzone {
     white-space: normal;
   }
 }
+
+.studio-release{font-size:12px;font-weight:600;color:var(--muted,#8ca5b8);vertical-align:middle}.studio-template-main{border:1px solid #347ca5;border-radius:12px;padding:16px}.studio-template-main h4{margin:12px 0 6px}.studio-post-files .studio-psd-download{background:#102e48;color:#eef8ff;border:1px solid #3187b7;justify-content:flex-start;min-height:44px}.studio-post-files .studio-psd-icon{width:28px;height:28px}.studio-post-files [data-studio-psd][hidden]{display:none!important}

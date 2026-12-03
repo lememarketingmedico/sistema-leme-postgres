@@ -1360,7 +1360,7 @@ app.get('/api/system-health', async (_req, res) => {
   `);
   const sessions = await query(`SELECT COUNT(*)::int AS ativas FROM user_sessions WHERE revoked_at IS NULL AND expires_at > now()`);
   res.json(ok({
-    version: '112.61.0',
+    version: '112.63.0',
     banco: dbSize.rows[0],
     tabelas: tables.rows,
     sessoes_ativas: sessions.rows[0]?.ativas || 0,
@@ -5193,6 +5193,11 @@ app.get(['/', '/index.html'], async (_req, res) => {
   res.sendFile(path.join(ROOT_DIR, 'index.html'));
 });
 
+// Caminhos versionados por release para evitar misturar JS antigo e novo no CDN.
+app.get('/leme-build-11263/:asset(app.js|studio-cloud-ui.js|styles.css)', (req,res)=>{
+  res.setHeader('Cache-Control','no-store, no-cache, must-revalidate');
+  res.sendFile(path.join(ROOT_DIR,req.params.asset));
+});
 app.use(express.static(ROOT_DIR, staticNoCache));
 
 app.get('*', async (req, res) => {
@@ -5310,4 +5315,4 @@ await repairCrudWrapperRows();
 await repairPlaintextPasswords();
 await repairPlaintextClientSecrets();
 await seedIfEmpty();
-app.listen(PORT, () => console.log(`Sistema LEME v112.61.0 rodando na porta ${PORT} com LEME Studio`));
+app.listen(PORT, () => console.log(`Sistema LEME v112.63.0 rodando na porta ${PORT} com LEME Studio`));

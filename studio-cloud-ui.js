@@ -75,7 +75,7 @@ async function refreshStudioPsdSlots(){
       const id=node.dataset.studioPsd;
       if(!requested.has(id))continue;
       const file=files.get(id),compact=node.dataset.studioCompact==='yes';
-      if(!file){node.hidden=true;node.replaceChildren();continue;}
+      if(!file){node.hidden=true;node.replaceChildren();delete node.dataset.studioRenderedJob;continue;}
       if(node.dataset.studioRenderedJob===file.id&&node.firstChild)continue;
       const button=document.createElement('button');
       button.type='button';
@@ -96,8 +96,11 @@ async function refreshStudioPsdSlots(){
       node.dataset.studioRenderedJob=file.id;
       node.hidden=false;
     }
-  }catch{
-    // Uma falha transitória na consulta não substitui o último estado conhecido.
+  }catch(error){
+    for(const node of document.querySelectorAll('[data-studio-psd][data-studio-compact="no"]')){
+      if(node.dataset.studioRenderedJob)continue;
+      node.hidden=false;node.textContent='Não foi possível consultar o PSD. '+String(error.message||'');
+    }
   }finally{studioPsdPending=false;if(studioPsdRefreshAgain){studioPsdRefreshAgain=false;queueMicrotask(refreshStudioPsdSlots);}}
 }
 async function downloadStudioPsd(id,jobId){
@@ -160,5 +163,33 @@ async function downloadStudioMonthZip(button,client){
   if(!response.ok){let error;try{error=await response.json();}catch{}throw Error(error?.error||'Não foi possível baixar o ZIP.');}
   const blob=await response.blob();const url=URL.createObjectURL(blob);
   const a=document.createElement('a');a.href=url;a.download=(studioClientName(client)||'Cliente')+' - '+studioArchiveMonth()+'.zip';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);
+ }catch(e){toast(e.message);}finally{button.disabled=false;}
+}
+
+function renderStudioTemplateImport(identity){
+ const refs=(identity.references||[]).filter(r=>r.mime_type==='application/json');
+ const categories=['Post único','Carrossel','Capa de carrossel','Slide de desenvolvimento','Slide de destaque','Slide de fechamento'];
+ return `<section class="studio-reference-section studio-template-main">
+ <h3>Importar modelo JSON</h3><p>Selecione o formato e o arquivo gerado no ChatGPT. Não é preciso cadastrar cores, tamanhos ou posições manualmente.</p>
+ <div class="form-grid"><label>Formato<select class="select" id="studio_template_category">${categories.map(c=>`<option>${escapeHtml(c)}</option>`).join('')}</select></label>
+ <label>Arquivo JSON<input class="input" id="studio_template_file" type="file" accept=".json,application/json"></label>
+ <div class="full"><label class="studio-reference-consent"><input id="studio_template_approve" type="checkbox"> Autorizo o uso do modelo pelo ChatGPT e confirmo que não contém dados identificáveis de pacientes.</label></div>
+ <div class="full"><button class="btn" onclick="importStudioTemplate(this)">Importar JSON</button></div></div>
+ <h3>Modelos cadastrados</h3>
+ ${refs.length?categories.map(category=>{const list=refs.filter(r=>r.category===category);return list.length?`<h4>${escapeHtml(category)}</h4><div class="studio-reference-list">${list.map(r=>`<article><div><strong>${escapeHtml(r.name)}</strong><small>${r.mcp_approved?'Ativo para geração':'Privado'} · ${r.composition_metadata?.layout_template?.artboards?.length||1} prancheta(s)</small></div><div><button class="btn small secondary" onclick="openStudioReference('${escapeAttr(r.id)}','file')">Baixar JSON</button><button class="btn small secondary" onclick="toggleStudioReferenceApproval('${escapeAttr(r.id)}',${!r.mcp_approved})">${r.mcp_approved?'Desativar':'Ativar'}</button><button class="btn small secondary" onclick="deleteStudioReference('${escapeAttr(r.id)}')">Excluir</button></div></article>`).join('')}</div>`:'';}).join(''):'<div class="empty">Nenhum modelo JSON cadastrado.</div>'}
+ </section>`;
+}
+async function importStudioTemplate(button){
+ const modal=state.modal,file=document.getElementById('studio_template_file')?.files?.[0];
+ if(!modal?.clientId||button.disabled)return;
+ if(!file||file.size>512*1024||!/\.json$/i.test(file.name))return toast('Selecione um arquivo JSON de até 512 KB.');
+ if(!document.getElementById('studio_template_approve')?.checked)return toast('Confirme a autorização do modelo.');
+ button.disabled=true;
+ try{
+  let model;try{model=JSON.parse((await file.text()).replace(/^\uFEFF/,''));}catch{throw Error('O arquivo não é um JSON válido.');}
+  const data=await fetchApiJson('/api/studio/templates/'+encodeURIComponent(modal.clientId),{method:'POST',body:JSON.stringify({category:val('studio_template_category'),file_name:file.name,model,approved:true})});
+  modal.identity=data.identity;state.studio.loaded=false;
+  if(state.modal===modal){render({skipAutoSync:true});loadStudioClientFonts();}
+  toast(data.missing_fonts?.length?'Modelo salvo. Envie estas fontes na biblioteca: '+data.missing_fonts.join(', '):'Modelo importado e pronto para geração.');
  }catch(e){toast(e.message);}finally{button.disabled=false;}
 }

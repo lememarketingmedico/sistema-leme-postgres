@@ -12457,12 +12457,12 @@ function renderStudioIdentities() {
     ${identities.length ? identities.map(identity => `<article class="card studio-identity-card">
       <div class="studio-card-head"><div><p class="eyebrow">Versão ${Number(identity.version || 1)}</p><h3>${escapeHtml(identity.client_name || studioClientName(identity.client_id))}</h3></div><span class="badge">${escapeHtml(identity.status || 'Ativa')}</span></div>
       <p>${Number(identity.reference_count || 0)} referência(s) visual(is)</p>
-      <button class="btn" onclick="openStudioIdentityEditor('${escapeAttr(identity.client_id)}')">Ver referências</button>
+      <button class="btn" onclick="openStudioIdentityEditor('${escapeAttr(identity.client_id)}')">Gerenciar modelos</button>
     </article>`).join('') : `<div class="empty">Nenhuma identidade cadastrada. Escolha um cliente abaixo para começar.</div>`}
     <article class="card studio-new-identity">
-      <p class="eyebrow">Por cliente</p><h3>Adicionar referências visuais</h3>
+      <p class="eyebrow">Por cliente</p><h3>Adicionar modelos de um cliente</h3>
       <select class="select" id="studio_new_identity_client">${studioOptions(getClients().filter(c => String(c.status || 'Ativo') !== 'Encerrado'), '', 'id', 'nome_cliente', 'Selecione o cliente')}</select>
-      <button class="btn" onclick="openStudioIdentityEditor(val('studio_new_identity_client'))">Abrir referências</button>
+      <button class="btn" onclick="openStudioIdentityEditor(val('studio_new_identity_client'))">Gerenciar modelos</button>
     </article>
   </section>`;
 }
@@ -12499,10 +12499,10 @@ function renderLemeStudioPage() {
   if (studio.loading && !studio.loaded) return `<section class="card"><div class="empty">Carregando LEME Studio...</div></section>`;
   const filters = studio.filters || {};
   const cloud=studio.cloud||{};
-  return `<section class="topbar studio-topbar"><div><p class="eyebrow">Automação criativa</p><h1>LEME Studio</h1><p>Pré-produção gráfica no EasyPanel, com arquivos privados para download no calendário.</p></div><button class="btn secondary" onclick="loadLemeStudio()">Atualizar</button></section>
+  return `<section class="topbar studio-topbar"><div><p class="eyebrow">Automação criativa</p><h1>LEME Studio <small class="studio-release">v112.63.0</small></h1><p>Modelos JSON por cliente, fila de geração e pastas mensais de PSD.</p></div><button class="btn secondary" onclick="loadLemeStudio()">Atualizar</button></section>
     <section class="grid cols-3 studio-metrics">${metric('Na fila',Number(cloud.queued||0)+Number(cloud.running||0),'Aguardando ou processando')}${metric('PSDs prontos',cloud.available||0,`${cloud.expiring||0} expiram em até três dias`)}${metric('Gerador',cloud.worker_online?'Online':'Sem comunicação',cloud.r2_configured?'Armazenamento configurado':'Armazenamento pendente')}</section>
-    <div class="tabs studio-tabs">${[['identities','Referências visuais'],['queue','Fila de geração'],['history','Arquivos e histórico']].map(([k,label])=>`<button class="${studio.tab===k?'active':''}" onclick="setStudioTab('${k}')">${label}</button>`).join('')}</div>
-    ${studio.tab==='identities'?'<p class="studio-reference-guide">Use exemplos de artes aprovadas para mostrar o estilo visual. O contexto de conteúdo vem do projeto do cliente no ChatGPT.</p>':`<section class="card studio-filter-card"><div class="studio-filters">
+    <div class="tabs studio-tabs">${[['identities','Modelos JSON'],['queue','Fila de geração'],['history','Baixar PSDs por mês']].map(([k,label])=>`<button class="${studio.tab===k?'active':''}" onclick="setStudioTab('${k}')">${label}</button>`).join('')}</div>
+    ${studio.tab==='identities'?'<p class="studio-reference-guide">Escolha o cliente e importe o JSON criado no ChatGPT. Fontes, cores e posições vêm do arquivo; não é necessário redigitar a identidade visual.</p>':`<section class="card studio-filter-card"><div class="studio-filters">
       <label>Cliente<select class="select" onchange="updateStudioFilter('client_id',this.value)">${studioOptions(getClients(), filters.client_id, 'id', 'nome_cliente', 'Todos')}</select></label>
       <label>Responsável<select class="select" onchange="updateStudioFilter('responsible_id',this.value)">${studioOptions(getCollaborators(), filters.responsible_id, 'id', 'nome', 'Todos')}</select></label>
       ${studio.tab==='history'?'':`<label>Formato<select class="select" onchange="updateStudioFilter('format',this.value)"><option value="">Todos</option>${['Post único','Carrossel'].map(v=>`<option ${filters.format===v?'selected':''}>${v}</option>`).join('')}</select></label>
@@ -12629,22 +12629,24 @@ function renderStudioIdentityModal() {
   const identity = state.modal?.identity || {}; const clientId = state.modal?.clientId || '';
   const refs = identity.references || [];
   return `<div class="modal-backdrop" onclick="handleModalBackdropClick(event)"><div class="modal studio-identity-modal"><div class="modal-header">
-      <div><p class="eyebrow">Referências visuais</p><h2>${escapeHtml(studioClientName(clientId))}</h2></div><button class="close" onclick="closeModal()">×</button>
+      <div><p class="eyebrow">Modelos de layout · v112.63.0</p><h2>${escapeHtml(studioClientName(clientId))}</h2></div><button class="close" onclick="closeModal()">×</button>
     </div>
-    <section class="studio-reference-section">
-      <h3>Adicionar referência ou modelo de layout</h3>
-      <p>Importe o JSON de composição gerado pelo ChatGPT (Post único, Carrossel completo ou slide específico). O modelo aprovado será usado para manter posições, fontes e formas. Para referência visual, envie PNG, JPG ou PSD com prévia.</p>
+    ${renderStudioTemplateImport(identity)}
+    <details class="studio-reference-section studio-visual-details">
+      <summary>Referências de imagem e PSD (opcional)</summary>
+      <h3>Adicionar referência visual</h3>
+      <p>Esta área é opcional. Guarde aqui exemplos visuais em PNG, JPG ou PSD com prévia.</p>
       <div class="form-grid">
         <label>Categoria<select class="select" id="studio_ref_category">${(state.studio.referenceCategories?.length?state.studio.referenceCategories:['Post único','Carrossel','Capa de carrossel','Slide de desenvolvimento','Slide de destaque','Slide de fechamento','Outros modelos personalizados']).map(item=>`<option>${escapeHtml(item)}</option>`).join('')}</select></label>
         <label>Nome (opcional)<input class="input" id="studio_ref_name" placeholder="Ex.: capa com foto de fundo"></label>
-        <label>Importar modelo JSON ou referência visual<input class="input" id="studio_ref_file" type="file" accept="application/json,.json,image/png,image/jpeg,.psd"></label>
+        <label>Arquivo de referência<input class="input" id="studio_ref_file" type="file" accept="image/png,image/jpeg,.psd"></label>
         <label>Prévia do PSD · PNG ou JPG<input class="input" id="studio_ref_preview" type="file" accept="image/png,image/jpeg"></label>
         <label class="full">Nota de uso (opcional)<input class="input" id="studio_ref_description" placeholder="Ex.: usar como base para capas"></label>
         <div class="full"><label class="studio-reference-consent"><input type="checkbox" id="studio_ref_approve"> Autorizo o ChatGPT a consultar esta referência. Ela não contém dados identificáveis de pacientes.</label></div>
-        <div class="full"><button class="btn" onclick="uploadStudioReference(this)">Importar modelo / referência</button></div>
+        <div class="full"><button class="btn" onclick="uploadStudioReference(this)">Enviar referência visual</button></div>
       </div>
       <h3>Exemplos salvos</h3>
-      <div class="studio-reference-list">${refs.map(ref=>`<article>
+      <div class="studio-reference-list">${refs.filter(ref=>ref.mime_type!=='application/json').map(ref=>`<article>
         <div><strong>${escapeHtml(ref.name)}</strong><small>${escapeHtml(ref.category)} · ${ref.mime_type==='application/json'?'Modelo JSON · ':''}${ref.mcp_approved?'Disponível no ChatGPT':'Privada'}</small></div>
         <div>
           ${ref.preview_available?`<button class="btn small secondary" onclick="openStudioReference('${escapeAttr(ref.id)}','preview')">Ver</button>`:''}
@@ -12652,8 +12654,9 @@ function renderStudioIdentityModal() {
           ${ref.mcp_approved||ref.preview_available||ref.mime_type==='application/json'?`<button class="btn small secondary" onclick="toggleStudioReferenceApproval('${escapeAttr(ref.id)}',${!ref.mcp_approved})">${ref.mcp_approved?'Tornar privada':'Autorizar no ChatGPT'}</button>`:''}
           <button class="btn small secondary" onclick="deleteStudioReference('${escapeAttr(ref.id)}')">Excluir</button>
         </div></article>`).join('') || '<div class="empty">Nenhum exemplo enviado ainda.</div>'}</div>
-    </section>
-    <section class="studio-reference-section">
+    </details>
+    <details class="studio-reference-section studio-visual-details">
+      <summary>Biblioteca de fontes (só se alguma estiver faltando)</summary>
       <h3>Fontes do cliente</h3>
       <p>Marque as fontes da biblioteca que este cliente usa. A mesma fonte pode ser usada em vários clientes, sem novo upload.</p>
       <div id="studio-installed-fonts">${renderStudioFontLibrary(state.modal)}</div>
@@ -12664,9 +12667,9 @@ function renderStudioIdentityModal() {
         <div><label class="studio-reference-consent"><input type="checkbox" id="studio-font-license"> Tenho autorização para usar estas fontes no servidor e nos clientes que as selecionarem.</label></div>
         <button class="btn" onclick="uploadStudioClientFonts(this)">Enviar fontes</button>
       </details>
-    </section>
+    </details>
     <details class="studio-reference-section studio-visual-details">
-      <summary>Fontes, cores e notas visuais (opcional)</summary>
+      <summary>Configurações antigas de fontes, cores e notas (opcional)</summary>
       <div class="form-grid">
         <label>Fontes principais<textarea class="textarea" id="studio_primary_fonts" rows="3" placeholder="Ex.: Montserrat Bold (uma por linha)">${escapeHtml((identity.primary_fonts||[]).map(studioFontName).join('\n'))}</textarea></label>
         <label>Fontes secundárias<textarea class="textarea" id="studio_secondary_fonts" rows="3" placeholder="Ex.: Lato Regular (uma por linha)">${escapeHtml((identity.secondary_fonts||[]).map(studioFontName).join('\n'))}</textarea></label>
