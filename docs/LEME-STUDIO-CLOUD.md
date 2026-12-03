@@ -130,3 +130,8 @@ aceitam `job_id` para escolher uma versão. Não existe ZIP de download em lote.
 A migração amplia `studio_jobs`, registra a comunicação do worker, cria a identidade
 editorial e guarda o consentimento das referências. As tabelas e rotas de estações
 legadas são preservadas, mas não participam das novas demandas.
+
+## Modelos JSON e arquivos mensais (112.62.0)
+
+- Em LEME Studio → Referências visuais → cliente, selecione a categoria Post único, Carrossel ou função do slide, importe o JSON declarativo de contrato 1.0 e autorize seu uso pelo ChatGPT. O JSON não contém código executável. Os modelos ficam no banco privado e podem ser reutilizados. O MCP retorna os modelos aprovados em `composition_metadata.layout_template`; use `composition_model_id` e os nomes das camadas para preencher os textos. O backend aplica as propriedades do modelo; `min_size` e `max_lines` limitam os ajustes no worker. Faça deploy também de `gerador-psd` para atualizar esse motor.
+- Em Arquivos e histórico, escolha o mês e filtre cliente/responsável. A última versão disponível aparece mesmo se uma tentativa posterior falhou. Baixar mês reúne somente arquivos atuais válidos, em ZIP organizado por cliente/ano/mês/dia. Limite de 200 arquivos e 512 MiB por ZIP. O servidor transmite cada objeto do R2 sem acumular os PSDs na RAM. O navegador recebe o ZIP.

@@ -58,9 +58,9 @@ function renderStudioPsdSlot(post, compact=false) {
   const id=post?.registro_id||post?.id;
   return id&&studioPsdEligible(post)?`<span hidden data-studio-psd="${escapeAttr(id)}" data-studio-compact="${compact?'yes':'no'}"></span>`:'';
 }
-let studioPsdPending=false;
+let studioPsdPending=false,studioPsdRefreshAgain=false;
 async function refreshStudioPsdSlots(){
-  if(studioPsdPending)return;
+  if(studioPsdPending){studioPsdRefreshAgain=true;return;}
   const nodes=[...document.querySelectorAll('[data-studio-psd]')];
   if(!nodes.length)return;
   studioPsdPending=true;
@@ -98,7 +98,7 @@ async function refreshStudioPsdSlots(){
     }
   }catch{
     // Uma falha transitória na consulta não substitui o último estado conhecido.
-  }finally{studioPsdPending=false;}
+  }finally{studioPsdPending=false;if(studioPsdRefreshAgain){studioPsdRefreshAgain=false;queueMicrotask(refreshStudioPsdSlots);}}
 }
 async function downloadStudioPsd(id,jobId){
   try{

@@ -616,7 +616,7 @@ export function registerLemeStudio(app, deps) {
     res.json(ok());
   });
   app.get('/api/studio/references/:referenceId/:kind(file|preview)',async(req,res)=>{
-    await ready();const found=await query('SELECT file_content,mime_type,file_name,preview_content,preview_mime_type FROM studio_visual_references WHERE id=$1 LIMIT 1',[req.params.referenceId]);
+    await ready();await checkTemplateOwner(req);const found=await query('SELECT file_content,mime_type,file_name,preview_content,preview_mime_type FROM studio_visual_references WHERE id=$1 LIMIT 1',[req.params.referenceId]);
     if(!found.rows[0])fail('Referência não encontrada.',404);const preview=req.params.kind==='preview';const content=preview?found.rows[0].preview_content:found.rows[0].file_content;
     const mime=referenceMime(content);
     if(!content||(preview&&!['image/png','image/jpeg'].includes(mime)))fail('Arquivo não disponível.',404);

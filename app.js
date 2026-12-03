@@ -12637,11 +12637,11 @@ function renderStudioIdentityModal() {
       <div class="form-grid">
         <label>Categoria<select class="select" id="studio_ref_category">${(state.studio.referenceCategories?.length?state.studio.referenceCategories:['Post único','Carrossel','Capa de carrossel','Slide de desenvolvimento','Slide de destaque','Slide de fechamento','Outros modelos personalizados']).map(item=>`<option>${escapeHtml(item)}</option>`).join('')}</select></label>
         <label>Nome (opcional)<input class="input" id="studio_ref_name" placeholder="Ex.: capa com foto de fundo"></label>
-        <label>Referência ou modelo · JSON, PNG, JPG, PSD<input class="input" id="studio_ref_file" type="file" accept="application/json,.json,image/png,image/jpeg,.psd"></label>
+        <label>Importar modelo JSON ou referência visual<input class="input" id="studio_ref_file" type="file" accept="application/json,.json,image/png,image/jpeg,.psd"></label>
         <label>Prévia do PSD · PNG ou JPG<input class="input" id="studio_ref_preview" type="file" accept="image/png,image/jpeg"></label>
         <label class="full">Nota de uso (opcional)<input class="input" id="studio_ref_description" placeholder="Ex.: usar como base para capas"></label>
         <div class="full"><label class="studio-reference-consent"><input type="checkbox" id="studio_ref_approve"> Autorizo o ChatGPT a consultar esta referência. Ela não contém dados identificáveis de pacientes.</label></div>
-        <div class="full"><button class="btn" onclick="uploadStudioReference(this)">Enviar referência</button></div>
+        <div class="full"><button class="btn" onclick="uploadStudioReference(this)">Importar modelo / referência</button></div>
       </div>
       <h3>Exemplos salvos</h3>
       <div class="studio-reference-list">${refs.map(ref=>`<article>
