@@ -115,3 +115,50 @@ async function toggleStudioReferenceApproval(id,approved){
   }catch(error){toast(error.message);}
 }
 setInterval(()=>{if(document.visibilityState==='visible'&&document.querySelector('[data-studio-psd]'))refreshStudioPsdSlots();},15000);
+
+function studioArchiveMonth(){
+ const now=new Date();return state.studio.archiveMonth||now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0');
+}
+function studioArchiveParams(client){
+ const p=new URLSearchParams({month:studioArchiveMonth()});
+ if(client||state.studio.filters?.client_id)p.set('client_id',client||state.studio.filters.client_id);
+ if(state.studio.filters?.responsible_id)p.set('responsible_id',state.studio.filters.responsible_id);
+ return p;
+}
+async function loadStudioArchive(redraw=true){
+ const s=state.studio,seq=(s.archiveSeq||0)+1;s.archiveSeq=seq;s.archiveLoading=true;s.archiveError='';
+ if(redraw)render({skipAutoSync:true});
+ try{const data=await fetchApiJson('/api/studio/archive?'+studioArchiveParams());if(s.archiveSeq===seq)s.archivePublications=data.publications||[];}
+ catch(e){if(s.archiveSeq===seq){s.archivePublications=[];s.archiveError=e.message;}}
+ finally{if(s.archiveSeq===seq){s.archiveLoading=false;if(redraw)render({skipAutoSync:true});}}
+}
+function changeStudioArchiveMonth(value){if(/^20\d{2}-\d{2}$/.test(value)){state.studio.archiveMonth=value;loadStudioArchive();}}
+function renderStudioArchive(){
+ const s=state.studio,groups=new Map();
+ for(const p of s.archivePublications||[]){const j=p.latest;if(!groups.has(j.client_id))groups.set(j.client_id,[]);groups.get(j.client_id).push(p);}
+ const header='<div class="studio-filter-actions"><label>Mês dos PSDs <input class="input" type="month" value="'+escapeAttr(studioArchiveMonth())+'" onchange="changeStudioArchiveMonth(this.value)"></label><button class="btn secondary" onclick="loadStudioArchive()">Atualizar arquivos</button></div><p>Organizado por cliente e dia. O ZIP inclui a última versão válida de cada publicação do mês, respeitando o responsável selecionado.</p>';
+ if(s.archiveLoading)return header+'<div class="empty">Carregando arquivos…</div>';
+ if(s.archiveError)return header+'<div class="empty">'+escapeHtml(s.archiveError)+'</div>';
+ return header+([...groups].map(([client,pubs])=>{
+  const ready=pubs.filter(p=>p.ready), first=pubs[0].latest;
+  const days=new Map();for(const p of pubs){const d=p.latest.publication_date;if(!days.has(d))days.set(d,[]);days.get(d).push(p);}
+  return `<article class="card" style="margin-top:12px"><div class="studio-card-head"><div><h3>📁 ${escapeHtml(first.client_name)}</h3><p>${ready.length} PSD(s) disponíveis · ${escapeHtml(studioArchiveMonth())}</p></div>
+   ${ready.length?`<button class="btn" onclick="downloadStudioMonthZip(this,'${escapeAttr(client)}')">${studioPsdIcon} Baixar mês (.zip)</button>`:''}</div>
+   ${[...days].map(([day,items])=>`<details open><summary>📁 ${escapeHtml(brDate(day))} · ${items.length} publicação(ões)</summary>${items.map(p=>{
+    const j=p.ready||p.latest,latest=p.latest;
+    return `<div style="padding:12px;border-bottom:1px solid var(--border, #304050)"><div class="studio-card-head"><div><strong>${escapeHtml(j.title)}</strong><p>${escapeHtml(j.responsible_name||'Sem responsável')} · v${j.version} · ${escapeHtml(j.status)}</p></div>
+    ${p.ready?`<button class="btn small studio-psd-download" onclick="downloadStudioPsd('${escapeAttr(j.publication_id)}','${escapeAttr(j.id)}')">${studioPsdIcon} Baixar PSD</button>`:''}</div>
+    ${latest.id!==j.id?`<small>Última tentativa: v${latest.version} · ${escapeHtml(latest.status)}</small>`:''}
+    ${p.versions.length>1||!p.ready?`<details><summary>Histórico (${p.versions.length})</summary>${p.versions.map(v=>`<p>v${v.version} · ${escapeHtml(v.status)} ${escapeHtml(v.error||'')} ${['Erro na geração','Erro de upload','Arquivo expirado'].includes(v.status)?`<button class="btn small secondary" onclick="retryStudioJob('${escapeAttr(v.id)}')">Reprocessar</button>`:''}</p>`).join('')}</details>`:''}</div>`;
+   }).join('')}</details>`).join('')}</article>`;
+ }).join('')||'<div class="empty">Nenhum arquivo ou tentativa para este mês.</div>');
+}
+async function downloadStudioMonthZip(button,client){
+ if(button.disabled)return;button.disabled=true;
+ try{
+  const response=await fetch('/api/studio/archive/zip?'+studioArchiveParams(client),{headers:authHeaders()});
+  if(!response.ok){let error;try{error=await response.json();}catch{}throw Error(error?.error||'Não foi possível baixar o ZIP.');}
+  const blob=await response.blob();const url=URL.createObjectURL(blob);
+  const a=document.createElement('a');a.href=url;a.download=(studioClientName(client)||'Cliente')+' - '+studioArchiveMonth()+'.zip';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);
+ }catch(e){toast(e.message);}finally{button.disabled=false;}
+}

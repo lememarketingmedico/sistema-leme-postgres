@@ -277,6 +277,7 @@ async function resolveStudioTemplates(query, identityId, format, input){
   const boards=asArray(input.artboards);
   const {rows}=await query(`SELECT id,category,composition_metadata->'layout_template' AS template FROM studio_visual_references
     WHERE identity_id=$1 AND mime_type='application/json' AND mcp_approved=true ORDER BY created_at DESC`,[identityId]);
+  if(!rows.length)return input;
   const post=String(format).toLowerCase()==='post único';
   const roles={'post_unico':'Post único','capa':'Capa de carrossel','desenvolvimento':'Slide de desenvolvimento','destaque':'Slide de destaque','fechamento':'Slide de fechamento'};
   return {...input,artboards:boards.map((b,i)=>{

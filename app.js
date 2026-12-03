@@ -12420,6 +12420,7 @@ async function loadLemeStudio(options = {}) {
     state.studio.statuses = data.statuses || [];
     state.studio.cloud = data.cloud || {};
     state.studio.referenceCategories = data.reference_categories || [];
+    if(state.studio.tab==='history')await loadStudioArchive(false);
     state.studio.loaded = true;
   } catch (error) {
     toast(error.message || 'Não foi possível carregar o LEME Studio.');
@@ -12432,6 +12433,7 @@ async function loadLemeStudio(options = {}) {
 function setStudioTab(tab) {
   state.studio.tab = ['identities','queue','history'].includes(tab) ? tab : 'identities';
   render({ skipAutoSync: true });
+  if(state.studio.tab==='history')loadStudioArchive();
 }
 
 function updateStudioFilter(name, value) {
@@ -12509,7 +12511,7 @@ function renderLemeStudioPage() {
       <label>Até<input class="input" type="date" value="${escapeAttr(filters.end_date||'')}" onchange="updateStudioFilter('end_date',this.value)"></label>
       <div class="studio-filter-actions"><button class="btn" onclick="applyStudioFilters()">Filtrar</button><button class="btn secondary" onclick="resetStudioFilters()">Limpar</button></div>
     </div></section>`}
-    <section class="card studio-content-card">${studio.tab==='identities'?renderStudioIdentities():renderStudioQueue(studio.tab==='history')}</section>`;
+    <section class="card studio-content-card">${studio.tab==='identities'?renderStudioIdentities():(studio.tab==='history'?renderStudioArchive():renderStudioQueue(false))}</section>`;
 }
 
 async function openStudioIdentityEditor(clientId) {

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import {writeStudioZip} from './studio-zip.js';
 import { S3Client, PutObjectCommand, HeadObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import {maxFontBatch,maxClientFonts,parseStudioFont,studioFontView,requestedFontNames} from './studio-fonts.js';
@@ -229,6 +230,69 @@ export function registerStudioCloud(app,{query,pool,fail,ok,enqueue}) {
       WHERE id=$1 AND locked_by=$2 AND lock_expires_at>now()`,[j.id,j.locked_by,status,error]);
     res.json(ok());
   }));
+
+  const archiveOwner = "COALESCE(NULLIF(p.data->>'responsavel_arte_id',''),NULLIF(p.responsavel_id,''),c.responsavel_id)";
+  async function archiveRows(req){
+    if(req.auth?.type!=='session'||!req.auth.colaborador_id)fail('Sessão obrigatória.',401);
+    const month=String(req.query.month||'');
+    if(!/^20\d{2}-(0[1-9]|1[0-2])$/.test(month))fail('Informe o mês no formato AAAA-MM.');
+    const admin=String(process.env.STUDIO_ADMIN_COLLABORATOR_IDS||'').split(',').map(x=>x.trim()).includes(req.auth.colaborador_id);
+    const {rows}=await query(`SELECT j.id,j.publication_id,j.output_version,j.file_bytes,j.expires_at,j.artboard_count,j.error_message,j.generated_file_name,j.object_key,j.status,
+      p.cliente_id AS client_id,p.data_publicacao AS publication_date,p.titulo AS title,c.nome_cliente AS client_name,
+      ${archiveOwner} AS owner_id,r.nome AS responsible_name,${effectiveStatusSql('j','p')} AS display_status
+      FROM studio_jobs j JOIN publicacoes p ON p.registro_id=j.publication_id JOIN clientes c ON c.registro_id=p.cliente_id
+      LEFT JOIN colaboradores r ON r.registro_id=${archiveOwner}
+      WHERE j.execution_mode='cloud' AND p.data_publicacao>=($1||'-01')::date AND p.data_publicacao<($1||'-01')::date+interval '1 month'
+      AND ($2='' OR p.cliente_id=$2) AND ($3='' OR ${archiveOwner}=$3) AND ($4 OR ${archiveOwner}=$5)
+      ORDER BY p.data_publicacao,j.publication_id,j.output_version DESC LIMIT 5001`,
+      [month,String(req.query.client_id||''),String(req.query.responsible_id||''),admin,req.auth.colaborador_id]);
+    if(rows.length>5000)fail('Muitas versões neste mês. Filtre por cliente ou responsável.',400);
+    return rows.filter(r=>canUse(req,r));
+  }
+  function archiveGroups(rows){
+    const grouped=new Map();
+    for(const j of rows){
+      if(!grouped.has(j.publication_id))grouped.set(j.publication_id,[]);
+      grouped.get(j.publication_id).push(j);
+    }
+    return [...grouped.values()].map(versions=>({latest:versions[0],ready:versions.find(j=>j.display_status==='PSD disponível'),versions}));
+  }
+  app.get('/api/studio/archive',async(req,res)=>{
+    res.set('Cache-Control','no-store');
+    const groups=archiveGroups(await archiveRows(req));
+    const view=j=>({...fileView(j),title:j.title,client_id:j.client_id,client_name:j.client_name,responsible_id:j.owner_id,responsible_name:j.responsible_name,publication_date:dayString(j.publication_date)});
+    res.json(ok({publications:groups.map(g=>({latest:view(g.latest),ready:g.ready?view(g.ready):null,versions:g.versions.map(view)}))}));
+  });
+  app.get('/api/studio/archive/zip',async(req,res)=>{
+    res.set('Cache-Control','no-store');
+    if(!req.query.client_id)fail('Selecione um cliente.');
+    if(!storage())fail('Armazenamento indisponível.',503);
+    const jobs=archiveGroups(await archiveRows(req)).map(g=>g.ready).filter(Boolean);
+    if(!jobs.length)fail('Nenhum PSD disponível neste mês.',404);
+    if(jobs.length>200||jobs.reduce((n,j)=>n+Number(j.file_bytes),0)>512*1024*1024)fail('O ZIP excede 200 arquivos ou 512 MB.',413);
+    const used=new Set();
+    const part=(s,fallback)=>safeName(s).replace(/^\.+|\.+$/g,'').slice(0,180)||fallback;
+    const entries=[];
+    for(const j of jobs){
+      const head=await uploaded(j);
+      const size=Number(j.file_bytes);
+      if(!head||Number(head.ContentLength)!==size||!Number.isSafeInteger(size)||size<26)fail('Um PSD não está mais disponível. Atualize ou regenere antes de baixar o mês.',409);
+      const [year,month,day]=dayString(j.publication_date).split('-');
+      const folder=part(j.client_name,'Cliente')+'/'+year+'/'+month+'/'+day+'-'+month+'/';
+      const name=part(j.generated_file_name,'publicacao.psd');
+      let path=folder+name,counter=2;while(used.has(path.toLowerCase()))path=folder+name.replace(/\.psd$/i,'')+' ('+counter+++').psd';
+      used.add(path.toLowerCase());entries.push({path,size,key:j.object_key});
+    }
+    const archiveName=part(jobs[0].client_name,'Cliente')+' - '+req.query.month+'.zip';
+    res.set('Content-Type','application/zip');
+    res.set('Content-Disposition',"attachment; filename=\"psds.zip\"; filename*=UTF-8''"+encodeURIComponent(archiveName).replace(/['()*]/g,c=>'%'+c.charCodeAt(0).toString(16)));
+    const abort=new AbortController();res.on('close',()=>abort.abort());
+    try{
+      await writeStudioZip(res,entries,async entry=>(await storage().send(new GetObjectCommand({Bucket:bucket(),Key:entry.key}),{abortSignal:abort.signal})).Body,abort.signal);
+      res.end();
+    }catch(e){if(res.headersSent)res.destroy();else throw e;}
+  });
+
   app.post('/api/studio/psd-status',async(req,res)=>{
     if(req.auth?.type!=='session') fail('Sessão obrigatória.',401);
     res.set('Cache-Control','no-store');
