@@ -6,7 +6,7 @@ import { psdFormat, fingerprintSql, effectiveStatusSql, editorialView, validateC
 export const STUDIO_JOB_STATUSES = [
   'Aguardando geração', 'Aguardando computador', 'Gerando PSD',
   'PSD preparado', 'Erro na geração', 'Cancelado', 'Enviando ao armazenamento',
-  'PSD disponível','Erro de upload','PSD desatualizado','Arquivo expirado'
+  'PSD disponível','Erro de upload','PSD desatualizado','Arquivo expirado','PSD excluído'
 ];
 
 const ACTIVE_JOB_STATUSES = ['Aguardando geração', 'Aguardando computador', 'Gerando PSD'];

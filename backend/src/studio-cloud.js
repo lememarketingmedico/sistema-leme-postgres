@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import {ensureStudioPngAssets,listStudioPngAssets,parseStudioPng,studioPngKey,studioPngKeys} from './studio-png.js';
 import {pipeline} from 'node:stream/promises';
 import {writeStudioZip} from './studio-zip.js';
-import { S3Client, PutObjectCommand, HeadObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
+import { S3Client, PutObjectCommand, HeadObjectCommand, GetObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import {maxFontBatch,maxClientFonts,parseStudioFont,studioFontView,requestedFontNames} from './studio-fonts.js';
 
@@ -50,6 +50,14 @@ function storage() {
     credentials:{accessKeyId:process.env.R2_ACCESS_KEY_ID,secretAccessKey:process.env.R2_SECRET_ACCESS_KEY}});
 }
 const bucket = () => process.env.R2_BUCKET;
+const PSD_DELETED='PSD excluído';
+const removablePsd=j=>!!j.object_key&&['PSD disponível','Arquivo expirado','PSD desatualizado'].includes(j.status);
+async function removePsdObject(key){
+  const client=storage();
+  if(!client)throw Error('Armazenamento indisponível.');
+  try{await client.send(new DeleteObjectCommand({Bucket:bucket(),Key:key}),{abortSignal:AbortSignal.timeout(10000)});}
+  catch(error){if(error.$metadata?.httpStatusCode!==404)throw error;}
+}
 const pathSegment = value => Buffer.from(String(value)).toString('base64url');
 const safeName = s => String(s||'').replace(/[\u0000-\u001f\u007f/\\:*?"<>|]/g,' ').trim();
 const dayString = d => d instanceof Date ? d.toISOString().slice(0,10) : String(d).slice(0,10);
@@ -64,7 +72,7 @@ function tokenMatches(header) {
 export const canUse = (req, row) => req.auth?.type === 'session' && !!req.auth.colaborador_id &&
   (row.owner_id === req.auth.colaborador_id || String(process.env.STUDIO_ADMIN_COLLABORATOR_IDS||'').split(',').map(x=>x.trim()).includes(req.auth.colaborador_id));
 const fileView = j => ({id:j.id,publication_id:j.publication_id,status:j.display_status||j.status,size:Number(j.file_bytes||0),
-  version:j.output_version,artboards:j.artboard_count,created_at:j.completed_at,expires_at:j.expires_at,error:j.error_message||''});
+  version:j.output_version,artboards:j.artboard_count,created_at:j.completed_at,expires_at:j.expires_at,error:j.error_message||'',can_delete:removablePsd(j)});
 export async function cloudOverview(query){
   return {...(await query(`SELECT
     (SELECT count(*)::int FROM studio_editorial_identities) AS editorial,
@@ -78,7 +86,7 @@ export async function cloudOverview(query){
     FROM studio_jobs j JOIN publicacoes p ON p.registro_id=j.publication_id WHERE j.execution_mode='cloud'`)).rows[0],r2_configured:!!storage()};
 }
 
-export function registerStudioCloud(app,{query,pool,fail,ok,enqueue}) {
+export function registerStudioCloud(app,{query,pool,fail,ok,enqueue,deletePsdObject=removePsdObject}) {
   async function fontTransaction(clientId,run){
     const tx=await pool.connect();
     try{
@@ -345,12 +353,37 @@ export function registerStudioCloud(app,{query,pool,fail,ok,enqueue}) {
     if(req.auth?.type!=='session') fail('Sessão obrigatória.',401);
     res.set('Cache-Control','no-store');
     const ids=Array.isArray(req.body?.ids)?req.body.ids.filter(v=>typeof v==='string'&&v.length<=160).slice(0,200):[];
-    const {rows}=await query(`SELECT DISTINCT ON (j.publication_id) j.id,j.publication_id,j.status,j.output_version,j.file_bytes,j.artboard_count,j.expires_at,j.completed_at,j.error_message,
+    const {rows}=await query(`SELECT DISTINCT ON (j.publication_id) j.id,j.publication_id,j.status,j.output_version,j.file_bytes,j.artboard_count,j.expires_at,j.completed_at,j.error_message,j.object_key,
       COALESCE(NULLIF(p.data->>'responsavel_arte_id',''),NULLIF(p.responsavel_id,''),c.responsavel_id) AS owner_id,
       ${effectiveStatusSql('j','p')} AS display_status FROM studio_jobs j JOIN publicacoes p ON p.registro_id=j.publication_id
       JOIN clientes c ON c.registro_id=p.cliente_id WHERE j.execution_mode='cloud' AND j.publication_id=ANY($1::text[])
       ORDER BY j.publication_id,CASE WHEN ${effectiveStatusSql('j','p')}='PSD disponível' THEN 0 ELSE 1 END,j.output_version DESC`,[ids]);
     res.json(ok({files:rows.filter(j=>canUse(req,j)).map(fileView)}));
+  });
+  app.delete('/api/studio/publications/:id/psds/:jobId',async(req,res)=>{
+    if(req.auth?.type!=='session'||!req.auth.colaborador_id)fail('Sessão obrigatória.',401);
+    const tx=await pool.connect();
+    try{
+      await tx.query('BEGIN');
+      await tx.query("SET LOCAL lock_timeout='5s'");
+      const {rows}=await tx.query(`SELECT j.id,j.status,j.object_key,j.output_version,
+        COALESCE(NULLIF(p.data->>'responsavel_arte_id',''),NULLIF(p.responsavel_id,''),c.responsavel_id) AS owner_id
+        FROM studio_jobs j JOIN publicacoes p ON p.registro_id=j.publication_id JOIN clientes c ON c.registro_id=p.cliente_id
+        WHERE j.id=$1 AND j.publication_id=$2 AND j.execution_mode='cloud' FOR UPDATE OF j`,[req.params.jobId,req.params.id]);
+      const j=rows[0];
+      if(!j||!canUse(req,j))fail('PSD não encontrado para este usuário.',404);
+      if(j.status!==PSD_DELETED){
+        if(!removablePsd(j))fail('A versão selecionada não contém um PSD que possa ser excluído.',409);
+        await tx.query(`UPDATE studio_jobs SET status=$2,object_key='',file_bytes=0,generated_file_name='',
+          generated_file_fingerprint='',expires_at=NULL,error_message='',updated_at=now() WHERE id=$1`,[j.id,PSD_DELETED]);
+        await tx.query(`INSERT INTO studio_job_events(job_id,event_type,message,data)
+          VALUES($1,'psd_deleted','Arquivo PSD excluído',$2::jsonb)`,[j.id,JSON.stringify({actor:req.auth.colaborador_id,version:j.output_version})]);
+        try{await deletePsdObject(j.object_key);}catch{fail('Não foi possível excluir o PSD do armazenamento. Tente novamente.',503);}
+      }
+      await tx.query('COMMIT');
+      res.set('Cache-Control','private, no-store').json(ok({id:j.id,status:PSD_DELETED}));
+    }catch(error){await tx.query('ROLLBACK');throw error;}
+    finally{tx.release();}
   });
   app.post('/api/studio/publications/:id/download',async(req,res)=>{
     res.set('Cache-Control','private, no-store');
@@ -373,11 +406,14 @@ export function registerStudioCloud(app,{query,pool,fail,ok,enqueue}) {
     catch{if(!res.destroyed)res.destroy();}
   });
   app.post('/api/studio/publications/:id/regenerate',async(req,res)=>{
-    const j=await readJob(req.params.id,true);
-    if(!j||!canUse(req,j)) fail('PSD não encontrado para este usuário.',404);
-    if(!['Arquivo expirado','Erro na geração','Erro de upload'].includes(j.display_status)) fail('Use o projeto do cliente para gerar instruções atualizadas.',409);
+    const jobId=req.body?.job_id;
+    const j=await readJob(jobId||req.params.id,!jobId);
+    if(!j||j.publication_id!==req.params.id||!canUse(req,j)) fail('PSD não encontrado para este usuário.',404);
+    if(!['Arquivo expirado','Erro na geração','Erro de upload',PSD_DELETED].includes(j.display_status)) fail('Use o projeto do cliente para gerar instruções atualizadas.',409);
     const current=(await query(`SELECT ${fingerprintSql('p')} AS fingerprint FROM publicacoes p WHERE registro_id=$1`,[j.publication_id])).rows[0];
     if(current?.fingerprint!==j.publication_fingerprint) fail('O conteúdo mudou. Gere instruções atualizadas no ChatGPT.',409);
-    res.json(ok(await enqueue(query,[{publication_id:j.publication_id,instructions:j.instructions,force_new_version:true}],req.auth.colaborador_id)));
+    const result=await enqueue(query,[{publication_id:j.publication_id,instructions:j.instructions,force_new_version:true}],req.auth.colaborador_id);
+    if(!result.count)fail(result.skipped?.[0]?.reason||'Não foi possível gerar uma nova versão.',409);
+    res.json(ok(result));
   });
 }

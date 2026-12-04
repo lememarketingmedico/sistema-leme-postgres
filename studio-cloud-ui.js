@@ -76,31 +76,42 @@ async function refreshStudioPsdSlots(){
     const requested=new Set(ids), files=new Map();
     for(let i=0;i<ids.length;i+=200){
       const response=await fetchApiJson('/api/studio/psd-status',{method:'POST',body:JSON.stringify({ids:ids.slice(i,i+200)})});
-      for(const j of response.files||[]) if(j.status==='PSD disponível')files.set(j.publication_id,j);
+      for(const j of response.files||[]) if(['PSD disponível','PSD excluído'].includes(j.status))files.set(j.publication_id,j);
     }
     for(const node of document.querySelectorAll('[data-studio-psd]')){
       const id=node.dataset.studioPsd;
       if(!requested.has(id))continue;
       const file=files.get(id);
       if(!file){node.hidden=true;node.replaceChildren();delete node.dataset.studioRenderedJob;continue;}
-      if(node.dataset.studioRenderedJob===file.id&&node.firstChild)continue;
+      const renderedKey=file.id+':'+file.status;
+      if(node.dataset.studioRenderedJob===renderedKey&&node.firstChild)continue;
       const button=document.createElement('button');
       button.type='button';
+      const deleted=file.status==='PSD excluído';
+      const label=deleted?'Gerar novo PSD':'Baixar PSD';
       button.className='studio-psd-download';
-      button.title='Baixar PSD';
-      button.setAttribute('aria-label','Baixar PSD');
-      button.innerHTML=`${studioPsdIcon}<strong>Baixar PSD</strong>${studioDownloadIcon}`;
+      button.title=label;
+      button.setAttribute('aria-label',label);
+      button.innerHTML=`${studioPsdIcon}<strong>${label}</strong>${deleted?'':studioDownloadIcon}`;
       button.addEventListener('mousedown',e=>e.stopPropagation());
       button.addEventListener('dblclick',e=>e.stopPropagation());
       button.addEventListener('click',async e=>{
         e.stopPropagation();
+        if(deleted){await regenerateDeletedStudioPsd(button,id,file.id);return;}
         if(button.disabled)return;
         button.disabled=true;
         try{await downloadStudioPsd(id,file.id);}
         finally{button.disabled=false;}
       });
-      node.replaceChildren(button);
-      node.dataset.studioRenderedJob=file.id;
+      if(file.can_delete&&!deleted){
+        const actions=document.createElement('span');
+        actions.className='studio-psd-editor-actions';
+        const remove=document.createElement('button');
+        remove.type='button';remove.className='btn small secondary studio-psd-delete';remove.textContent='Excluir PSD';
+        remove.addEventListener('click',e=>{e.stopPropagation();deleteStudioPsd(remove,id,file.id,file.version);});
+        actions.append(button,remove);node.replaceChildren(actions);
+      }else node.replaceChildren(button);
+      node.dataset.studioRenderedJob=renderedKey;
       node.hidden=false;
     }
   }catch(error){
@@ -122,6 +133,33 @@ async function downloadStudioPsd(id,jobId){
     const a=document.createElement('a');a.href=url;a.download=name?decodeURIComponent(name):'publicacao.psd';
     document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);
   }catch(error){toast(error.message);await refreshStudioPsdSlots();}
+}
+async function deleteStudioPsd(button,id,jobId,version){
+ if(button.disabled||!window.confirm(`Excluir definitivamente o PSD v${Number(version)}? A publicação e as outras versões serão mantidas.`))return;
+ button.disabled=true;
+ try{
+  await fetchApiJson(`/api/studio/publications/${encodeURIComponent(id)}/psds/${encodeURIComponent(jobId)}`,{method:'DELETE'});
+  toast('PSD excluído. A publicação foi mantida.');
+  if(button.closest('.studio-archive-list'))await loadStudioArchive();
+  await refreshStudioPsdSlots();
+ }catch(error){toast(error.message);}
+ finally{button.disabled=false;}
+}
+async function regenerateDeletedStudioPsd(button,id,jobId){
+ if(button.disabled)return;
+ button.disabled=true;
+ try{
+  await fetchApiJson(`/api/studio/publications/${encodeURIComponent(id)}/regenerate`,{method:'POST',body:JSON.stringify({job_id:jobId})});
+  toast('Nova geração adicionada à fila.');
+  if(button.closest('.studio-archive-list'))await loadStudioArchive();
+  await refreshStudioPsdSlots();
+ }catch(error){toast(error.message);}
+ finally{button.disabled=false;}
+}
+function studioArchivePsdAction(job,regenerate=false){
+ return `<button type="button" class="btn small secondary${regenerate?'':' studio-psd-delete'}"
+   data-publication="${escapeAttr(job.publication_id)}" data-job="${escapeAttr(job.id)}" data-version="${Number(job.version)}"
+   onclick="${regenerate?'regenerateDeletedStudioPsd':'deleteStudioPsd'}(this,this.dataset.publication,this.dataset.job,this.dataset.version)">${regenerate?'Gerar novo PSD':'Excluir PSD'}</button>`;
 }
 async function toggleStudioReferenceApproval(id,approved){
   if(approved&&!window.confirm('Confirma que esta referência pode ser consultada pelo ChatGPT e não contém dados identificáveis de pacientes?'))return;
@@ -184,12 +222,17 @@ function renderStudioArchive(){
    const j=ready||latest;
    const history=versions.length&&(versions.length>1||!ready)?`<details class="studio-archive-history"><summary>Histórico (${versions.length})</summary>
     ${versions.map(v=>`<div>v${Number(v.version)} · ${escapeHtml(v.status)} ${escapeHtml(v.error||'')}
-     ${['Erro na geração','Erro de upload','Arquivo expirado'].includes(v.status)?`<button class="btn small secondary" onclick="retryStudioJob('${escapeAttr(v.id)}')">Reprocessar</button>`:''}</div>`).join('')}</details>`:'';
+     ${['Erro na geração','Erro de upload','Arquivo expirado'].includes(v.status)?`<button class="btn small secondary" onclick="retryStudioJob('${escapeAttr(v.id)}')">Reprocessar</button>`:''}
+     ${v.can_delete&&v.id!==j.id?studioArchivePsdAction(v):''}
+     ${v.status==='PSD excluído'&&v.id===latest.id&&v.id!==j.id?studioArchivePsdAction(v,true):''}</div>`).join('')}</details>`:'';
    return `<article class="studio-archive-row" role="listitem">
      <time datetime="${escapeAttr(j.publication_date)}">${escapeHtml(brDate(j.publication_date).slice(0,5))}</time>
      <div class="studio-archive-title"><strong>${escapeHtml(j.title)}</strong><small>${escapeHtml(j.format||'')} · ${escapeHtml(j.responsible_name||'Sem responsável')}</small>${history}</div>
      <div class="studio-archive-status"><span class="studio-status ${ready?'is-success':studioStatusClass(j.status)}">${ready?'Pronto':escapeHtml(j.status)}</span>${j.version?`<small>v${Number(j.version)}</small>`:''}</div>
+     <div class="studio-archive-actions">
      ${ready?`<button class="btn small secondary studio-archive-download" onclick="downloadStudioPsd('${escapeAttr(j.publication_id)}','${escapeAttr(j.id)}')">${studioDownloadIcon} Baixar PSD</button>`:''}
+     ${j.can_delete?studioArchivePsdAction(j):''}
+     ${j.status==='PSD excluído'?studioArchivePsdAction(j,true):''}</div>
     </article>`;
   }).join('')}</div>`:`<div class="empty">${view==='pending'?'Nenhuma publicação pendente.':'Nenhum PSD disponível para este cliente no mês.'}</div>`}`;
 }
