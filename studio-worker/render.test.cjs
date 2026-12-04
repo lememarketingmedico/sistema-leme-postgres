@@ -58,6 +58,30 @@ test('incorpora PNG azul sem alterações, com sobreposição branca nativa só 
   fs.unlinkSync(filename);fs.rmdirSync(dir);
  }
 });
+test('preserva traços finos e alfa quando o Objeto Inteligente abre em tamanho pequeno',async()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'studio-logo-minify-'));
+ const filename=path.join(dir,'logo.png');
+ try{
+  const source=createCanvas(1792,1792),ctx=source.getContext('2d');
+  ctx.fillStyle='#1B2A4B';
+  for(let x=0;x<1792;x+=16)ctx.fillRect(x,0,1,1792);
+  const original=source.toBuffer('image/png');fs.writeFileSync(filename,original);
+  const b={...board(0),text_layers:[],background:{color:'#000000'}};
+  b.image_layers=[{asset_key:'logo',name:'Logo',x:38,y:38,width:112,height:112,smart_object:true,color_overlay:'#FFFFFF'}];
+  const contract={contract_version:'1.0',artboards:[b]};
+  const psd=readPsd(render(contract,await loadPngs(contract,dir)),{useImageData:true});
+  const layer=psd.children[0].children.find(l=>l.name==='Logo');
+  const pixel=(bitmap,x,y)=>Array.from(bitmap.data.subarray((y*bitmap.width+x)*4,(y*bitmap.width+x)*4+4));
+  for(const x of [5,45,105]){
+   const a=pixel(layer.imageData,x,50)[3];
+   assert(Math.abs(a-255/16)<=2,`Traço fino perdeu cobertura no cache: ${a}`);
+   assert.deepEqual(pixel(psd.imageData,38+x,88),[a,a,a,255]);
+  }
+  assert.deepEqual(Buffer.from(psd.linkedFiles.find(f=>f.id===layer.placedLayer.id).data),original);
+ }finally{
+  fs.unlinkSync(filename);fs.rmdirSync(dir);
+ }
+});
 for(const quantity of [1,3,4])test(`Renderiza ${quantity} prancheta(s) com forma, degradê e texto editáveis`,()=>{
  const buffer=render({contract_version:'1.0',artboards:Array.from({length:quantity},(_,i)=>board(i))});
  const {children}=readPsd(buffer,{skipLayerImageData:true,skipCompositeImageData:true});

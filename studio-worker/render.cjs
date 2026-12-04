@@ -225,6 +225,12 @@ function pngLayer(el,offset,W,H,images,embedded){
  if(el.clip==='ellipse'){ctx.beginPath();ctx.ellipse(width/2,height/2,width/2,height/2,0,0,2*Math.PI);ctx.clip();}
  const scale=el.fit==='cover'?Math.max(width/sw,height/sh):Math.min(width/sw,height/sh);
  const dw=el.fit==='stretch'?width:sw*scale,dh=el.fit==='stretch'?height:sh*scale;
+ // Skia uses mipmaps for "medium"; "high" is bicubic but samples too few
+ // source pixels when shrinking sharply, dropping thin strokes from the cache.
+ if(el.smart_object&&dw<sw&&dh<sh){
+  ctx.imageSmoothingEnabled=true;
+  ctx.imageSmoothingQuality='medium';
+ }
  ctx.drawImage(image,sx,sy,sw,sh,(width-dw)/2,(height-dh)/2,dw,dh);
  if(el.tint){assert(validColor(el.tint),'STUDIO_PNG');ctx.globalCompositeOperation='source-in';ctx.fillStyle=el.tint;ctx.fillRect(0,0,width,height);}
  const layer={name:el.name,left:x+offset,top:y,canvas,png:true};
