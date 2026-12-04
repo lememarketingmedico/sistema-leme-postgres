@@ -157,6 +157,12 @@ function renderStudioArchive(){
  const s=state.studio,groups=new Map();
  for(const p of s.archivePublications||[]){const j=p.latest;if(!groups.has(j.client_id))groups.set(j.client_id,[]);groups.get(j.client_id).push(p);}
  const clients=[...groups.entries()].sort((a,b)=>a[1][0].latest.client_name.localeCompare(b[1][0].latest.client_name,'pt-BR'));
+ const byResponsible=new Map();
+ for(const [id,ps] of clients){
+  const j=ps[0].latest,key=j.responsible_id||'';
+  if(!byResponsible.has(key))byResponsible.set(key,{name:j.responsible_name||'Sem responsável cadastrado',options:[]});
+  byResponsible.get(key).options.push([id,j.client_name]);
+ }
  const client=groups.has(s.archiveClient)?s.archiveClient:(clients.find(([,ps])=>ps.some(p=>p.ready))||clients[0])?.[0];
  const pubs=groups.get(client)||[],ready=pubs.filter(p=>p.ready),pending=pubs.filter(p=>!p.ready);
  const view=s.archiveView||(ready.length?'ready':'pending'),shown=view==='pending'?pending:ready;
@@ -164,9 +170,9 @@ function renderStudioArchive(){
   <button class="btn small secondary" onclick="loadStudioArchive()">Atualizar</button></header>
   <div class="studio-archive-controls">
     <label>Cliente<select class="select" onchange="selectStudioArchiveClient(this.value)" ${clients.length?'':'disabled'}>
-      ${clients.length?clients.map(([id,ps])=>`<option value="${escapeAttr(id)}" ${id===client?'selected':''}>${escapeHtml(ps[0].latest.client_name)}</option>`).join(''):'<option>Nenhum cliente no período</option>'}</select></label>
+      ${clients.length?[...byResponsible.values()].sort((a,b)=>a.name.localeCompare(b.name,'pt-BR')).map(group=>`<optgroup label="${escapeAttr(group.name)}">${group.options.map(([id,name])=>`<option value="${escapeAttr(id)}" ${id===client?'selected':''}>${escapeHtml(name)}</option>`).join('')}</optgroup>`).join(''):'<option>Nenhum cliente no período</option>'}</select></label>
     <label>Mês<input class="input" type="month" value="${escapeAttr(studioArchiveMonth())}" onchange="changeStudioArchiveMonth(this.value)"></label>
-    <label>Responsável<select class="select" onchange="selectStudioArchiveResponsible(this.value)">${studioOptions(getCollaborators(),s.archiveResponsible,'id','nome','Todos')}</select></label>
+    <label>Responsável do cliente<select class="select" onchange="selectStudioArchiveResponsible(this.value)">${studioOptions(getCollaborators(),s.archiveResponsible,'id','nome','Todos')}</select></label>
     <button class="btn studio-archive-zip" onclick="downloadStudioMonthZip(this,'${escapeAttr(client||'')}')" ${ready.length&&!s.archiveLoading?'':'disabled'}>${studioDownloadIcon} Baixar ZIP do mês</button>
   </div>`;
  if(s.archiveLoading)return header+'<div class="empty" role="status">Carregando arquivos…</div>';

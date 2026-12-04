@@ -2,6 +2,25 @@ import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {registerStudioCloud} from './studio-cloud.js';
+
+test('arquivos agrupam pelo responsável cadastrado do cliente sem mudar acesso da arte',async()=>{
+ const routes={};let result;
+ const app={get:(path,handler)=>{routes[path]=handler;},post(){},put(){},delete(){}};
+ const query=async(sql,params)=>{
+   assert.match(sql,/c\.responsavel_id AS client_responsible_id/);
+   assert.match(sql,/\(\$3='' OR c\.responsavel_id=\$3\)/);
+   assert.match(sql,/\(\$4 OR COALESCE\(NULLIF\(p\.data->>'responsavel_arte_id'/);
+   assert.deepEqual(params.slice(0,3),['2026-12','','cadastro']);
+   return {rows:[{publication_id:'p1',client_id:'c1',publication_date:'2026-12-04',owner_id:'arte',client_responsible_id:'cadastro',client_responsible_name:'Responsável cadastrado'}]};
+ };
+ registerStudioCloud(app,{query,ok:x=>x,fail:message=>{throw Error(message);}});
+ const res={set(){},json(x){result=x;}};
+ await routes['/api/studio/archive']({auth:{type:'session',colaborador_id:'arte'},query:{month:'2026-12',responsible_id:'cadastro'}},res);
+ assert.equal(result.publications[0].latest.responsible_id,'cadastro');
+ await routes['/api/studio/archive']({auth:{type:'session',colaborador_id:'sem-acesso'},query:{month:'2026-12',responsible_id:'cadastro'}},res);
+ assert.deepEqual(result.publications,[]);
+});
 
 test('calendário oferece somente download de PSD pronto e usa a versão correta',async()=>{
   const makeSlot=(id,compact)=>({dataset:{studioPsd:id,studioCompact:compact},hidden:true,replaceChildren(child){this.firstChild=child;}});
@@ -39,5 +58,5 @@ test('o editor ativo tem o slot PSD ao lado do Drive e o card não solicita PSD'
  const index=readFileSync(new URL('../../index.html',import.meta.url),'utf8');
  assert.match(editor,/studio-post-files[\s\S]*?id="p_drive_folder_url"[\s\S]*?renderStudioPsdSlot\(editing\)/);
  assert.doesNotMatch(app,/renderStudioPsdSlot\(post,\s*true\)/);
- assert.match(index,/\/leme-build-11267\/carousel-calendar\.js/);
+ assert.match(index,/\/leme-build-11268\/carousel-calendar\.js/);
 });

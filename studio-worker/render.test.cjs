@@ -48,12 +48,13 @@ test('Palavra que não cabe no bloco derruba o job com erro de layout',()=>{
  const b=board(0);b.text_layers[0].width=10;
  assert.throws(()=>render({contract_version:'1.0',artboards:[b]}),/STUDIO_LAYOUT/);
 });
-test('ajusta título de duas linhas ao espaço vertical sem perder palavras ou fonte',()=>{
+test('ajusta título comprido sem perder palavras ou fonte',()=>{
  const b=board(0);
- Object.assign(b.text_layers[0],{content:'Entrar no mar ajuda a cicatrizar?',size:99,width:340,height:70,line_height:110,alignment:'center'});
+ Object.assign(b.text_layers[0],{content:'Entrar no mar ajuda a cicatrizar?',size:99,min_size:55,width:340,height:70,line_height:110,alignment:'center'});
  const psd=readPsd(render({contract_version:'1.0',artboards:[b]}),{skipLayerImageData:true,skipCompositeImageData:true});
  const lines=psd.children[0].children.filter(l=>l.text);
- assert.equal(lines.map(l=>l.text.text).join(' '),'Entrar no mar ajuda a cicatrizar?');
+ assert.equal(lines.length,1);
+ assert.equal(lines[0].text.text.replace(/\n/g,' '),'Entrar no mar ajuda a cicatrizar?');
  assert.ok(lines.every(l=>l.text.style.font.name==='DejaVuSans'&&l.text.style.fontSize<99));
 });
 test('entrelinha fornecida em proporção não impede a renderização',()=>{
@@ -112,6 +113,8 @@ test('acomoda títulos de uma, duas e três linhas em uma única camada editáve
   const titles=psd.children[0].children.filter(l=>l.name==='Título');
   assert.equal(titles.length,1);
   const [t]=titles;
+  assert.equal(t.text.shapeType,'point');
+  assert.equal(t.text.boxBounds,undefined);
   assert.equal(t.text.text.split('\n').length,expected[i]);
   assert.equal(t.text.text.replace(/\n/g,' '),content);
   assert.equal(t.text.paragraphStyle.justification,'center');

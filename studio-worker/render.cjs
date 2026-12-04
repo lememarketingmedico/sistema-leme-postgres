@@ -180,8 +180,14 @@ function textLayers(t,x,W,H){
   }
  }
  const boxHeight=Math.min(top+height-originY,t.height?height:totalHeight+leading);
+ const anchor=x+left+(align==='center'?maxWidth/2:align==='right'?maxWidth:0);
+ // Photoshop paragraph boxes may overflow on recompose despite the cached preview.
+ // Headlines use point text and only the measured line breaks; body copy still reflows.
+ const geometry=t.adaptive_title
+  ?{shapeType:'point',pointBase:[0,0],transform:[1,0,0,1,anchor,originY+baseline]}
+  :{shapeType:'box',boxBounds:[0,0,maxWidth,boxHeight],transform:[1,0,0,1,x+left,originY]};
  return [{name:t.name,left:x+left+start,top:originY,canvas,
-  text:{text:body,shapeType:'box',boxBounds:[0,0,maxWidth,boxHeight],transform:[1,0,0,1,x+left,originY],
+  text:{text:body,...geometry,
    style:{font:{name:postscript},fontSize:size,fillColor:rgb(color),autoLeading:false,leading},
    ...(runs.length?{styleRuns:runs}:{}),paragraphStyle:{justification:align,autoHyphenate:false}}}];
 }
@@ -235,9 +241,10 @@ function render(contract,images=new Map()){
   const fontsInBoard=b.text_layers||[];
   const rendered=fontsInBoard.map((t,layerIndex)=>{
    try{
-    const title=t.adaptive_title===true;
+    const title=t.adaptive_title===true||/^(t[ií]tulo|headline|manchete)(?:\s|$)/i.test(t.name);
     const accent=!title&&t.height>0&&t.max_lines===1&&/destaque/i.test(t.name);
-    return textLayers(title?titleGeometry(t,fontsInBoard,W,H):accent?{...t,vertically:'middle'}:t,x,W,H);
+    const headlineNeighbors=title?[...fontsInBoard.filter(n=>n!==t),...(b.image_layers||[])]:null;
+    return textLayers(title?titleGeometry({...t,adaptive_title:true,max_lines:3},headlineNeighbors,W,H):accent?{...t,vertically:'middle'}:t,x,W,H);
    }
    catch(e){
     const code=String(e.message).startsWith('STUDIO_FONT')?'FONT':String(e.message).startsWith('STUDIO_LAYOUT')?'LAYOUT':'';
@@ -279,7 +286,7 @@ function render(contract,images=new Map()){
   assert.deepEqual(b.children.map(l=>l.name),boards[i].children.map(l=>l.name));
   for(const [k,l] of b.children.entries()){
    const expected=boards[i].children[k];
-   if(expected.text){assert.equal(l.text.text,expected.text.text);assert.equal(l.text.style.font.name,expected.text.style.font.name);assert.equal(l.text.shapeType,'box');assert.equal(l.text.paragraphStyle.autoHyphenate,false);}
+   if(expected.text){assert.equal(l.text.text,expected.text.text);assert.equal(l.text.style.font.name,expected.text.style.font.name);assert.equal(l.text.shapeType,expected.text.shapeType);assert.equal(l.text.paragraphStyle.autoHyphenate,false);}
    else if(expected.png)assert(l.right-l.left===expected.canvas.width&&l.bottom-l.top===expected.canvas.height);
    else assert(l.vectorMask&&l.vectorFill);
    if(expected.effects)assert(l.effects?.gradientOverlay?.[0]?.enabled);

@@ -286,12 +286,12 @@ export function registerStudioCloud(app,{query,pool,fail,ok,enqueue}) {
     const admin=String(process.env.STUDIO_ADMIN_COLLABORATOR_IDS||'').split(',').map(x=>x.trim()).includes(req.auth.colaborador_id);
     const {rows}=await query(`SELECT j.id,p.registro_id AS publication_id,j.output_version,j.file_bytes,j.expires_at,j.artboard_count,j.error_message,j.generated_file_name,j.object_key,j.status,p.formato AS format,
       p.cliente_id AS client_id,p.data_publicacao AS publication_date,p.titulo AS title,c.nome_cliente AS client_name,
-      ${archiveOwner} AS owner_id,r.nome AS responsible_name,${effectiveStatusSql('j','p')} AS display_status
+      ${archiveOwner} AS owner_id,c.responsavel_id AS client_responsible_id,r.nome AS client_responsible_name,${effectiveStatusSql('j','p')} AS display_status
       FROM publicacoes p JOIN clientes c ON c.registro_id=p.cliente_id
       LEFT JOIN studio_jobs j ON j.publication_id=p.registro_id AND j.execution_mode='cloud'
-      LEFT JOIN colaboradores r ON r.registro_id=${archiveOwner}
+      LEFT JOIN colaboradores r ON r.registro_id=c.responsavel_id
       WHERE lower(p.formato) IN ('post único','carrossel') AND p.data_publicacao>=($1||'-01')::date AND p.data_publicacao<($1||'-01')::date+interval '1 month'
-      AND ($2='' OR p.cliente_id=$2) AND ($3='' OR ${archiveOwner}=$3) AND ($4 OR ${archiveOwner}=$5)
+      AND ($2='' OR p.cliente_id=$2) AND ($3='' OR c.responsavel_id=$3) AND ($4 OR ${archiveOwner}=$5)
       ORDER BY p.data_publicacao,p.registro_id,j.output_version DESC LIMIT 5001`,
       [month,String(req.query.client_id||''),String(req.query.responsible_id||''),admin,req.auth.colaborador_id]);
     if(rows.length>5000)fail('Muitas versões neste mês. Filtre por cliente ou responsável.',400);
@@ -308,7 +308,7 @@ export function registerStudioCloud(app,{query,pool,fail,ok,enqueue}) {
   app.get('/api/studio/archive',async(req,res)=>{
     res.set('Cache-Control','no-store');
     const groups=archiveGroups(await archiveRows(req));
-    const view=j=>({...fileView(j),status:j.id?j.display_status:'Sem PSD',format:j.format,title:j.title,client_id:j.client_id,client_name:j.client_name,responsible_id:j.owner_id,responsible_name:j.responsible_name,publication_date:dayString(j.publication_date)});
+    const view=j=>({...fileView(j),status:j.id?j.display_status:'Sem PSD',format:j.format,title:j.title,client_id:j.client_id,client_name:j.client_name,responsible_id:j.client_responsible_id,responsible_name:j.client_responsible_name,publication_date:dayString(j.publication_date)});
     res.json(ok({publications:groups.map(g=>({latest:view(g.latest),ready:g.ready?view(g.ready):null,versions:g.versions.map(view)}))}));
   });
   app.get('/api/studio/archive/zip',async(req,res)=>{
@@ -317,7 +317,7 @@ export function registerStudioCloud(app,{query,pool,fail,ok,enqueue}) {
     if(!storage())fail('Armazenamento indisponível.',503);
     const jobs=archiveGroups(await archiveRows(req)).map(g=>g.ready).filter(Boolean);
     if(!jobs.length)fail('Nenhum PSD disponível neste mês.',404);
-    if(jobs.length>200||jobs.reduce((n,j)=>n+Number(j.file_bytes),0)>512*1024*1024)fail('O mês excede 200 arquivos ou 512 MB. Divida pelo filtro de responsável ou baixe individualmente.',413);
+    if(jobs.length>200||jobs.reduce((n,j)=>n+Number(j.file_bytes),0)>512*1024*1024)fail('O mês excede 200 arquivos ou 512 MB. Baixe os PSDs individualmente.',413);
     const used=new Set();
     const part=(s,fallback)=>safeName(s).replace(/^\.+|\.+$/g,'').slice(0,180)||fallback;
     const entries=[];
