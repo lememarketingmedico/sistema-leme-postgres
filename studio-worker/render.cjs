@@ -4,6 +4,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const assert=require('node:assert/strict');
 const {randomUUID}=require('node:crypto');
+const {minifyPng}=require('./png-minify.cjs');
 const {createCanvas,GlobalFonts,loadImage}=require('@napi-rs/canvas');
 const {initializeCanvas,writePsdBuffer,readPsd}=require('ag-psd');
 initializeCanvas(createCanvas);
@@ -225,17 +226,19 @@ function pngLayer(el,offset,W,H,images,embedded){
  if(el.clip==='ellipse'){ctx.beginPath();ctx.ellipse(width/2,height/2,width/2,height/2,0,0,2*Math.PI);ctx.clip();}
  const scale=el.fit==='cover'?Math.max(width/sw,height/sh):Math.min(width/sw,height/sh);
  const dw=el.fit==='stretch'?width:sw*scale,dh=el.fit==='stretch'?height:sh*scale;
- // Skia uses mipmaps for "medium"; "high" is bicubic but samples too few
- // source pixels when shrinking sharply, dropping thin strokes from the cache.
- if(el.smart_object&&dw<sw&&dh<sh){
-  ctx.imageSmoothingEnabled=true;
-  ctx.imageSmoothingQuality='medium';
+ const dx=(width-dw)/2,dy=(height-dh)/2;
+ if(el.smart_object){
+  assert(!el.crop&&!el.clip&&!el.tint&&el.fit!=='cover','STUDIO_PNG objeto inteligente requer o PNG inteiro');
  }
- ctx.drawImage(image,sx,sy,sw,sh,(width-dw)/2,(height-dh)/2,dw,dh);
+ // Generate a sharper placement cache without changing the embedded original.
+ if(el.smart_object&&dw<=sw/2&&dh<=sh/2)minifyPng(ctx,image,dx,dy,dw,dh);
+ else{
+  if(el.smart_object&&dw<sw&&dh<sh)ctx.imageSmoothingQuality='medium';
+  ctx.drawImage(image,sx,sy,sw,sh,dx,dy,dw,dh);
+ }
  if(el.tint){assert(validColor(el.tint),'STUDIO_PNG');ctx.globalCompositeOperation='source-in';ctx.fillStyle=el.tint;ctx.fillRect(0,0,width,height);}
  const layer={name:el.name,left:x+offset,top:y,canvas,png:true};
  if(el.smart_object){
-  assert(!el.crop&&!el.clip&&!el.tint&&el.fit!=='cover','STUDIO_PNG objeto inteligente requer o PNG inteiro');
   if(!embedded.has(key))embedded.set(key,{id:randomUUID(),name:key+'.png',type:'PNGf',data:stored});
   const left=layer.left+(width-dw)/2,top=y+(height-dh)/2;
   layer.placedLayer={id:embedded.get(key).id,placed:randomUUID(),type:'raster',width:image.width,height:image.height,

@@ -82,6 +82,24 @@ test('preserva traços finos e alfa quando o Objeto Inteligente abre em tamanho 
   fs.unlinkSync(filename);fs.rmdirSync(dir);
  }
 });
+test('redução não inteira preserva as transições da borda e a cor original',()=>{
+ const source=createCanvas(512,512),ctx=source.getContext('2d');
+ ctx.fillStyle='#092342';ctx.fillRect(163,0,52,512);
+ const b={...board(0),text_layers:[],image_layers:[
+  {asset_key:'logo',name:'Logo',x:38,y:38,width:34,height:34,smart_object:true,color_overlay:'#FFFFFF'}
+ ]};
+ const images=new Map([['logo',{image:source,stored:source.toBuffer('image/png')}]]);
+ const psd=readPsd(render({contract_version:'1.0',artboards:[b]},images),{useImageData:true});
+ const {data}=psd.children[0].children.find(l=>l.name==='Logo').imageData;
+ const pixel=x=>Array.from(data.subarray((16*34+x)*4,(16*34+x)*4+4));
+ assert.deepEqual(pixel(11),[9,35,66,255]);
+ const edge=pixel(14);
+ // The previous mipmap render only retained ~46/255 at this edge.
+ assert(edge[3]>=65&&edge[3]<=80);
+ assert(edge.slice(0,3).every((channel,i)=>Math.abs(channel-[9,35,66][i])<=3));
+ assert(pixel(16)[3]<=5, 'a oscilação do filtro longe da borda deve ser imperceptível');
+ assert.equal(pixel(18)[3],0, 'fora do alcance do filtro a camada deve ficar transparente');
+});
 for(const quantity of [1,3,4])test(`Renderiza ${quantity} prancheta(s) com forma, degradê e texto editáveis`,()=>{
  const buffer=render({contract_version:'1.0',artboards:Array.from({length:quantity},(_,i)=>board(i))});
  const {children}=readPsd(buffer,{skipLayerImageData:true,skipCompositeImageData:true});
