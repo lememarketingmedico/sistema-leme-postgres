@@ -72,7 +72,7 @@ export const STUDIO_MCP_TOOLS = [
   },
   {
     name: 'enqueue_psd_jobs',
-    description: 'Enfileira PSDs em nuvem. instructions: contract_version "1.0", artboards:[{name,role,width,height,background:{color,gradient:{start,end,angle,scale,opacity}},text_layers:[{name,content,font_postscript,x,y,size,color,max_width,line_height,alignment,z}],graphic_elements:[{name,type,x,y,width,height,color,gradient,z}],photo_placeholders:[]}]. Se houver modelo JSON aprovado, respeite os limites min_size e max_lines e informe composition_model_id e os nomes e conteúdos das camadas de texto do modelo; o servidor conserva a geometria original. Para carrossel completo, repita o id em cada prancheta na ordem do modelo. Coordenadas relativas; y do texto é topo. Formas rectangle, ellipse, line. Respeite slide_count. Não aceita código. force_new_version é só para regeneração explícita.',
+    description: 'Enfileira PSDs em nuvem. instructions: contract_version "1.0", artboards:[{name,role,width,height,background:{color,gradient:{start,end,angle,scale,opacity}},text_layers:[{name,content,font_postscript,x,y,size,color,max_width,line_height,space_after,alignment,z}],graphic_elements:[{name,type,x,y,width,height,color,gradient,z}],photo_placeholders:[]}]. Se houver modelo JSON aprovado, respeite min_size e max_lines e informe composition_model_id e os nomes e conteúdos exatos das camadas. Não quebre linhas visualmente no corpo: use um Enter apenas entre parágrafos reais. Se o modelo prevê uma camada de tópicos, envie todos os itens nela, um por parágrafo, sem linhas vazias. Para carrossel completo, repita o id em cada prancheta na ordem do modelo. Coordenadas relativas; y do texto é topo. Formas rectangle, ellipse, line. Respeite slide_count. Não aceita código. force_new_version é só para regeneração explícita.',
     annotations: { readOnlyHint: false, destructiveHint: false },
     inputSchema: {
       type: 'object', required: ['jobs'],
@@ -223,6 +223,8 @@ export function validateStudioContract(input) {
       background: asObject(item.background),
       text_layers: textLayers.map((layer, layerIndex) => {
         const text = asObject(layer); const size = Number(text.size || 0);
+        const spaceAfter=text.space_after;
+        if(spaceAfter!=null&&(!Number.isFinite(spaceAfter)||spaceAfter<0||spaceAfter>120))throw Error('Espaçamento após parágrafo deve estar entre 0 e 120 pt.');
         if (!cleanText(text.content, 5000)) throw new Error(`Texto vazio na camada ${layerIndex + 1} da prancheta ${index + 1}.`);
         if (size && (!Number.isFinite(size) || size < 1 || size > 1000)) throw new Error('Tamanho tipográfico inválido.');
         return {
@@ -230,7 +232,7 @@ export function validateStudioContract(input) {
           font: cleanText(text.font, 200), font_postscript: cleanText(text.font_postscript, 200), size,
           color: cleanText(text.color, 32), x: Number(text.x || 0), y: Number(text.y || 0),
           width: Number(text.width || 0), height: Number(text.height || 0), alignment: cleanText(text.alignment, 20) || 'left',
-          line_height: Number(text.line_height || 0), max_width: Number(text.max_width || 0), ...(text.min_size!=null?{min_size:Number(text.min_size)}:{}), ...(text.max_lines!=null?{max_lines:Number(text.max_lines)}:{}), highlights: asArray(text.highlights),z:Number(text.z??20)
+          line_height: Number(text.line_height || 0), max_width: Number(text.max_width || 0), ...(spaceAfter!=null?{space_after:spaceAfter}:{}), ...(text.min_size!=null?{min_size:Number(text.min_size)}:{}), ...(text.max_lines!=null?{max_lines:Number(text.max_lines)}:{}), highlights: asArray(text.highlights),z:Number(text.z??20)
         };
       }),
       image_layers: normalizeStudioImageLayers(item.image_layers),
@@ -256,7 +258,8 @@ export function parseStudioLayoutTemplate(raw, category){
     return {start:color(g.start),end:color(g.end),angle,scale,opacity};
   };
   const shape=e=>({name:cleanText(e.name,120),type:e.type||'rectangle',x:Number(e.x),y:Number(e.y),width:Number(e.w??e.width),height:Number(e.h??e.height),color:color(e.color),gradient:gradient(e.gradient),z:Number(e.z??10),
-    ...(e.fit_text?{fit_text:{layer:cleanText(e.fit_text.layer,120),padding:Number(e.fit_text.padding??16),min_width:Number(e.fit_text.min_width??1)}}:{})});
+    ...(e.fit_text?{fit_text:{layer:cleanText(e.fit_text.layer,120),padding:Number(e.fit_text.padding??16),
+      ...(e.fit_text.axis==='height'?{axis:'height',min_height:Number(e.fit_text.min_height??1)}:{min_width:Number(e.fit_text.min_width??1)})}}:{})});
   const artboards=normalized.artboards.map(b=>{
     const names=b.text_layers.map(t=>t.name);
     if(!names.length||new Set(names).size!==names.length)throw Error('Cada prancheta precisa de camadas de texto com nomes únicos.');
@@ -266,7 +269,8 @@ export function parseStudioLayoutTemplate(raw, category){
     if([...graphic_elements,...photo_placeholders].some(e=>!Number.isFinite(e.z)))throw Error('Ordem de camada inválida.');
     if(photo_placeholders.some(e=>e.fit_text)||graphic_elements.some(e=>e.fit_text&&
       (e.type!=='rectangle'||!names.includes(e.fit_text.layer)||!Number.isFinite(e.fit_text.padding)||e.fit_text.padding<0||e.fit_text.padding>200||
-        !Number.isFinite(e.fit_text.min_width)||e.fit_text.min_width<1||e.fit_text.min_width>e.width)))throw Error('Ajuste de destaque inválido: indique uma camada de texto deste modelo e limites válidos.');
+        (e.fit_text.axis==='height'?(!Number.isFinite(e.fit_text.min_height)||e.fit_text.min_height<1||e.fit_text.min_height>e.height):
+        (!Number.isFinite(e.fit_text.min_width)||e.fit_text.min_width<1||e.fit_text.min_width>e.width)))))throw Error('Ajuste de destaque inválido: indique uma camada de texto deste modelo e limites válidos.');
     return {name:b.name,role:b.role,width:b.width,height:b.height,background:{color:color(b.background.color||'#FFFFFF'),gradient:gradient(b.background.gradient)},text_layers,graphic_elements,photo_placeholders,image_layers:b.image_layers};
   });
   const contract={contract_version:'1.0',artboards};validateCloudLayout(contract);return contract;

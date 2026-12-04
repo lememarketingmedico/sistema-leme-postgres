@@ -81,6 +81,24 @@ test('grava um bloco nativo com reflow entre palavras e parágrafos, sem hifeniz
  assert.ok(layer.bottom-layer.top>3*34);
  assert.ok(layer.text.styleRuns.some(r=>r.length==='suficientemente comprida'.length&&Math.round(r.style.fillColor?.r)===202));
 });
+test('usa espaçamento nativo e um bloco com a lista inteira; o painel cresce com mais tópicos',()=>{
+ const run=count=>{
+  const b=board(0),texts=Array.from({length:count},(_,i)=>'• Tópico '+(i+1));
+  Object.assign(b.text_layers[0],{name:'Tópicos',content:texts.join('\n\n'),x:40,y:230,width:300,height:250,size:26,space_after:17});
+  Object.assign(b.graphic_elements[0],{name:'Painel',x:20,y:210,width:340,height:300,fit_text:{layer:'Tópicos',axis:'height',padding:20,min_height:130}});
+  const children=readPsd(render({contract_version:'1.0',artboards:[b]}),{skipLayerImageData:true,skipCompositeImageData:true}).children[0].children;
+  const [layer]=children.filter(l=>l.text);
+  const panel=children.find(l=>l.name==='Painel');
+  assert.equal(children.filter(l=>l.text).length,1);
+  assert.equal(layer.text.text,texts.join('\n'));
+  assert.equal(layer.text.paragraphStyle.spaceAfter,17);
+  assert.equal(layer.text.paragraphStyle.autoHyphenate,false);
+  assert.equal(layer.text.shapeType,'box');
+  assert.ok(layer.bottom+20<=panel.bottom);
+  return panel.bottom-panel.top;
+ };
+ assert.ok(run(5)>run(3));
+});
 test('arredonda forma que toca a borda sem passar do limite',()=>{
  const b=board(0);
  Object.assign(b.graphic_elements[0],{x:350.5,width:149.5});

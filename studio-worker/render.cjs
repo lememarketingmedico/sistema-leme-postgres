@@ -98,7 +98,9 @@ function textLayers(t,x,W,H){
  assert(requested>=8&&requested<=400&&left>=0&&top>=0&&maxWidth>0&&height>0,'STUDIO_LAYOUT texto: caixa inválida');
  const ctx=createCanvas(1,1).getContext('2d');
  const content=t.content.replace(/\u00ad/g,'').replace(/\r\n?/g,'\n');
- const paragraphs=content.split('\n').map(p=>p.trim().replace(/[^\S\n]+/g,' '));
+ const authoredSpaceAfter=t.adaptive_title?undefined:t.space_after;
+ assert(authoredSpaceAfter==null||(Number.isFinite(authoredSpaceAfter)&&authoredSpaceAfter>=0&&authoredSpaceAfter<=120),'STUDIO_LAYOUT espaçamento após parágrafo inválido');
+ const paragraphs=content.split('\n').map(p=>p.trim().replace(/[^\S\n]+/g,' ')).filter(p=>authoredSpaceAfter==null||p);
  const configuredLeading=Number(t.line_height)||0;
  const ratio=configuredLeading>0&&configuredLeading<=4?configuredLeading:configuredLeading/requested||1.25;
  const metrics=line=>{
@@ -110,6 +112,7 @@ function textLayers(t,x,W,H){
  function measure(size){
   ctx.font=`${size}px "${family}"`;
   const lines=t.adaptive_title?balancedTitle(content.trim().split(/\s+/),maxWidth,maxLines,metrics):[];
+  const paragraphEnds=new Set();
   if(!lines)return null;
   if(!t.adaptive_title)for(const paragraph of paragraphs){
    if(!paragraph){lines.push('');continue;}
@@ -120,13 +123,18 @@ function textLayers(t,x,W,H){
     else line+=(line?' ':'')+word;
    }
    lines.push(line);
+   paragraphEnds.add(lines.length-1);
   }
   if(lines.length>maxLines)return null;
   const sizes=lines.map(metrics), baseline=Math.max(...sizes.map(m=>m.ascent));
   const trackHeight=baseline+Math.max(...sizes.map(m=>m.descent));
   const leading=Math.max(trackHeight,Math.ceil(size*Math.max(.8,Math.min(ratio,4))));
-  if((lines.length-1)*leading+trackHeight>height)return null;
-  return {size,lines,sizes,baseline,trackHeight,leading};
+  const spaceAfter=Math.round((authoredSpaceAfter??0)*size/requested);
+  let y=0;
+  const offsets=lines.map((_,i)=>{const start=y;y+=leading+(paragraphEnds.has(i)?spaceAfter:0);return start;});
+  const totalHeight=offsets.at(-1)+trackHeight;
+  if(!Number.isFinite(totalHeight)||totalHeight>height)return null;
+  return {size,lines,sizes,baseline,leading,spaceAfter,offsets,totalHeight};
  }
  // Keep the requested size if it fits. Otherwise find the largest size that fits
  // the box using the actual font metrics, without trimming or replacing the text.
@@ -136,8 +144,7 @@ function textLayers(t,x,W,H){
   while(lo<=hi){const mid=Math.floor((lo+hi)/2),candidate=measure(mid);if(candidate){fit=candidate;lo=mid+1;}else hi=mid-1;}
  }
  assert(fit,`STUDIO_LAYOUT texto: limite de ${maxWidth}×${height}px, fonte mínima ${minSize}px${maxLines===Infinity?'':', até '+maxLines+' linhas'}`);
- const {size,lines,sizes,baseline,trackHeight,leading}=fit;
- const totalHeight=(lines.length-1)*leading+trackHeight;
+ const {size,lines,sizes,baseline,leading,spaceAfter,offsets,totalHeight}=fit;
  const originY=Math.round(top+(t.vertically==='bottom'?height-totalHeight:t.vertically==='middle'?(height-totalHeight)/2:0));
  ctx.font=`${size}px "${family}"`;
  const align=['left','center','right'].includes(t.alignment)?t.alignment:'left';
@@ -166,7 +173,7 @@ function textLayers(t,x,W,H){
   assert(start>=0,'STUDIO_LAYOUT índices de texto inválidos');
   searchStart=start+line.length;
   const {width,inset}=sizes[i],offset=Math.floor(align==='right'?maxWidth-width:align==='center'?(maxWidth-width)/2:0);
-  return {line,start,width,inset,offset,y:i*leading+baseline};
+  return {line,start,width,inset,offset,y:offsets[i]+baseline};
  }).filter(Boolean);
  const start=Math.min(...layouts.map(l=>l.offset)),end=Math.max(...layouts.map(l=>l.offset+l.width));
  const canvas=createCanvas(end-start,totalHeight),out=canvas.getContext('2d');out.font=ctx.font;
@@ -189,7 +196,7 @@ function textLayers(t,x,W,H){
  return [{name:t.name,left:x+left+start,top:originY,canvas,
   text:{text:body,...geometry,
    style:{font:{name:postscript},fontSize:size,fillColor:rgb(color),autoLeading:false,leading},
-   ...(runs.length?{styleRuns:runs}:{}),paragraphStyle:{justification:align,autoHyphenate:false}}}];
+   ...(runs.length?{styleRuns:runs}:{}),paragraphStyle:{justification:align,autoHyphenate:false,spaceAfter}}}];
 }
 async function loadPngs(contract,dir=process.env.STUDIO_JOB_FONTS_DIR){
  const images=new Map(),keys=new Set(contract.artboards.flatMap(b=>(b.image_layers||[]).map(e=>e.asset_key)));
@@ -259,6 +266,13 @@ function render(contract,images=new Map()){
    if(!el.fit_text)return el;
    const related=rendered[fontsInBoard.findIndex(t=>t.name===el.fit_text.layer)];
    assert(related?.length,'STUDIO_LAYOUT destaque sem texto');
+   if(el.fit_text.axis==='height'){
+    const [layer]=related;
+    const desired=Math.max(el.fit_text.min_height,layer.top+layer.canvas.height-el.y+el.fit_text.padding);
+    assert(layer.text.shapeType==='box'&&layer.top>=el.y&&desired<=el.height,'STUDIO_LAYOUT lista fora do painel');
+    layer.text.boxBounds[3]=Math.min(layer.text.boxBounds[3],Math.floor(el.y+desired-el.fit_text.padding-layer.top));
+    return {...el,h:desired,height:desired};
+   }
    const min=Math.min(...related.map(l=>l.left-x))-el.fit_text.padding;
    const max=Math.max(...related.map(l=>l.left-x+l.canvas.width))+el.fit_text.padding;
    const desired=Math.max(max-min,el.fit_text.min_width);
