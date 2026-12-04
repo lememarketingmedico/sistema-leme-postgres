@@ -58,6 +58,22 @@ test('incorpora PNG azul sem alterações, com sobreposição branca nativa só 
   fs.unlinkSync(filename);fs.rmdirSync(dir);
  }
 });
+test('embute variantes ocultas sem desenhá-las na composição inicial',()=>{
+ const source=createCanvas(24,24),ctx=source.getContext('2d');
+ ctx.fillStyle='#00FF00';ctx.fillRect(0,0,24,24);
+ const bytes=source.toBuffer('image/png'),images=new Map([['logo',{image:source,stored:bytes}]]);
+ const b={...board(0),background:{color:'#000000'},text_layers:[],image_layers:[
+  {asset_key:'logo',name:'Oculto',x:20,y:30,width:12,height:12,smart_object:true,hidden:true},
+  {asset_key:'logo',name:'Visível',x:50,y:30,width:12,height:12,smart_object:true}
+ ]};
+ const psd=readPsd(render({contract_version:'1.0',artboards:[b]},images),{useImageData:true});
+ const l=psd.children[0].children.find(l=>l.name==='Oculto');
+ assert.equal(l.hidden,true);
+ assert.deepEqual(Buffer.from(psd.linkedFiles.find(f=>f.id===l.placedLayer.id).data),bytes);
+ const pixel=(x,y)=>Array.from(psd.imageData.data.slice((y*psd.width+x)*4,(y*psd.width+x)*4+4));
+ assert.deepEqual(pixel(26,36),[0,0,0,255]);
+ assert.deepEqual(pixel(56,36),[0,255,0,255]);
+});
 test('preserva traços finos e alfa quando o Objeto Inteligente abre em tamanho pequeno',async()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'studio-logo-minify-'));
  const filename=path.join(dir,'logo.png');

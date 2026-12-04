@@ -26,6 +26,9 @@ export function validateCloudLayout(contract){
     for(const e of [...b.graphic_elements,...b.photo_placeholders]){
       const w=e.w??e.width,h=e.h??e.height;
       if(![e.x,e.y,w,h].every(Number.isFinite)||e.x<0||e.y<0||w<1||h<1||e.x+w>b.width||e.y+h>b.height||!['rectangle','ellipse','line'].includes(e.type||'rectangle')) throw Error('Forma inválida ou fora da prancheta.');
+      if(e.radius!=null&&((e.type||'rectangle')!=='rectangle'||!Number.isFinite(e.radius)||e.radius<0||e.radius>Math.min(w,h)/2))throw Error('Raio dos cantos inválido.');
+      if(e.opacity!=null&&(!Number.isFinite(e.opacity)||e.opacity<0||e.opacity>1))throw Error('Opacidade da forma inválida.');
+      if(e.blend_mode!=null&&!['normal','multiply'].includes(e.blend_mode))throw Error('Modo de mesclagem inválido.');
       pixels+=w*h;layers++;
     }
     for(const t of b.text_layers){

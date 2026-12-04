@@ -58,6 +58,23 @@ test('modelo mantém Objeto Inteligente e Sobreposição de Cor até o contrato 
   assert.throws(()=>parseStudioLayoutTemplate(input,'Post único'));
  }
 });
+test('modelo conserva logos ocultos e rodapé fixo nas gerações',()=>{
+ const input={contract_version:'1.0',artboards:[{name:'Post',width:1080,height:1350,
+  text_layers:[{name:'Rodapé',content:'CRM 123',font_postscript:'Poppins-ExtraLight',size:16,color:'#FFFFFF',tracking:360,fixed:true,point_text:true,space_after:26.5}],
+  graphic_elements:[{name:'Faixa',x:80,y:80,width:100,height:52,color:'#56371F',radius:26,opacity:.49,blend_mode:'multiply'}],
+  image_layers:[{asset_key:'logo',x:38,y:38,width:112,height:112,smart_object:true,hidden:true}]}]};
+ const model=parseStudioLayoutTemplate(input,'Post único').artboards[0];
+ const output=instantiateStudioTemplate({text_layers:[{name:'Rodapé',content:'Valor diferente'}]},model,'modelo');
+ assert.deepEqual(output.text_layers,model.text_layers);
+ assert.deepEqual(instantiateStudioTemplate({},model,'modelo').text_layers,model.text_layers);
+ assert.equal(output.text_layers[0].point_text,true);
+ assert.equal(output.text_layers[0].tracking,360);
+ assert.equal(output.image_layers[0].hidden,true);
+ assert.equal(output.image_layers[0].smart_object,true);
+ assert.equal(output.graphic_elements[0].radius,26);
+ assert.equal(output.graphic_elements[0].opacity,.49);
+ assert.equal(output.graphic_elements[0].blend_mode,'multiply');
+});
 test('modelo rejeita categoria e código arbitrário',()=>{
  const input={contract_version:'1.0',artboards:[{width:1080,height:1350,script:'x',text_layers:[]}]};
  assert.throws(()=>parseStudioLayoutTemplate(input,'Carrossel'),/Quantidade/);

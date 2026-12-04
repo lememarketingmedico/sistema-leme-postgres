@@ -224,6 +224,9 @@ export function validateStudioContract(input) {
       text_layers: textLayers.map((layer, layerIndex) => {
         const text = asObject(layer); const size = Number(text.size || 0);
         const spaceAfter=text.space_after;
+        const tracking=text.tracking;
+        if(tracking!=null&&(!Number.isInteger(tracking)||tracking<0||tracking>1000))throw Error('Tracking deve ser um inteiro entre 0 e 1000.');
+        for(const flag of ['fixed','point_text'])if(text[flag]!=null&&typeof text[flag]!=='boolean')throw Error(flag+' deve ser verdadeiro ou falso.');
         if(spaceAfter!=null&&(!Number.isFinite(spaceAfter)||spaceAfter<0||spaceAfter>120))throw Error('Espaçamento após parágrafo deve estar entre 0 e 120 pt.');
         if (!cleanText(text.content, 5000)) throw new Error(`Texto vazio na camada ${layerIndex + 1} da prancheta ${index + 1}.`);
         if (size && (!Number.isFinite(size) || size < 1 || size > 1000)) throw new Error('Tamanho tipográfico inválido.');
@@ -232,7 +235,9 @@ export function validateStudioContract(input) {
           font: cleanText(text.font, 200), font_postscript: cleanText(text.font_postscript, 200), size,
           color: cleanText(text.color, 32), x: Number(text.x || 0), y: Number(text.y || 0),
           width: Number(text.width || 0), height: Number(text.height || 0), alignment: cleanText(text.alignment, 20) || 'left',
-          line_height: Number(text.line_height || 0), max_width: Number(text.max_width || 0), ...(spaceAfter!=null?{space_after:spaceAfter}:{}), ...(text.min_size!=null?{min_size:Number(text.min_size)}:{}), ...(text.max_lines!=null?{max_lines:Number(text.max_lines)}:{}), highlights: asArray(text.highlights),z:Number(text.z??20)
+          line_height: Number(text.line_height || 0), max_width: Number(text.max_width || 0), ...(spaceAfter!=null?{space_after:spaceAfter}:{}), ...(tracking!=null?{tracking}:{}),
+          ...(text.fixed?{fixed:true}:{}),...(text.point_text?{point_text:true}:{}),
+          ...(text.min_size!=null?{min_size:Number(text.min_size)}:{}), ...(text.max_lines!=null?{max_lines:Number(text.max_lines)}:{}), highlights: asArray(text.highlights),z:Number(text.z??20)
         };
       }),
       image_layers: normalizeStudioImageLayers(item.image_layers),
@@ -258,6 +263,7 @@ export function parseStudioLayoutTemplate(raw, category){
     return {start:color(g.start),end:color(g.end),angle,scale,opacity};
   };
   const shape=e=>({name:cleanText(e.name,120),type:e.type||'rectangle',x:Number(e.x),y:Number(e.y),width:Number(e.w??e.width),height:Number(e.h??e.height),color:color(e.color),gradient:gradient(e.gradient),z:Number(e.z??10),
+    ...(e.radius!=null?{radius:e.radius}:{}),...(e.opacity!=null?{opacity:e.opacity}:{}),...(e.blend_mode!=null?{blend_mode:e.blend_mode}:{}),
     ...(e.fit_text?{fit_text:{layer:cleanText(e.fit_text.layer,120),padding:Number(e.fit_text.padding??16),
       ...(e.fit_text.axis==='height'?{axis:'height',min_height:Number(e.fit_text.min_height??1)}:{min_width:Number(e.fit_text.min_width??1)})}}:{})});
   const artboards=normalized.artboards.map(b=>{
@@ -278,9 +284,10 @@ export function parseStudioLayoutTemplate(raw, category){
 export function instantiateStudioTemplate(board, model, modelId){
   const provided=asArray(board?.text_layers);
   const texts=new Map(provided.map(t=>[t.name,t.content]));
-  if(provided.length!==model.text_layers.length||texts.size!==provided.length||model.text_layers.some(t=>!texts.has(t.name)||!cleanText(texts.get(t.name),5000)))throw Error('Preencha todos os textos do modelo usando exatamente os nomes das camadas cadastradas.');
+  const names=new Set(model.text_layers.map(t=>t.name));
+  if(texts.size!==provided.length||provided.some(t=>!names.has(t.name))||model.text_layers.some(t=>!t.fixed&&!cleanText(texts.get(t.name),5000)))throw Error('Preencha os textos variáveis do modelo usando exatamente os nomes das camadas cadastradas.');
   return {...model,composition_model_id:modelId,text_layers:model.text_layers.map(t=>{
-    const content=cleanText(texts.get(t.name),5000);
+    const content=t.fixed?t.content:cleanText(texts.get(t.name),5000);
     return {...t,content,highlights:t.highlights.filter(h=>content.includes(h.text))};
   })};
 }

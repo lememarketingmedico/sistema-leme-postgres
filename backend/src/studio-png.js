@@ -25,12 +25,13 @@ export function normalizeStudioImageLayers(layers){
     if(e.clip!=null&&e.clip!=='ellipse')throw Error('Máscara do PNG inválida.');
     if(e.tint!=null&&(typeof e.tint!=='string'||!/^#[0-9A-Fa-f]{6}$/.test(e.tint)))throw Error('Cor do PNG inválida.');
     if(e.smart_object!=null&&typeof e.smart_object!=='boolean')throw Error('smart_object deve ser verdadeiro ou falso.');
+    if(e.hidden!=null&&typeof e.hidden!=='boolean')throw Error('hidden deve ser verdadeiro ou falso.');
     if(e.color_overlay!=null&&(typeof e.color_overlay!=='string'||!/^#[0-9A-Fa-f]{6}$/.test(e.color_overlay)))throw Error('Cor da sobreposição do PNG inválida.');
     if(e.color_overlay&&e.tint)throw Error('Use color_overlay ou tint, não ambos.');
     if(e.smart_object&&(crop||e.clip||e.tint||fit==='cover'))throw Error('O Objeto Inteligente deve usar o PNG inteiro, sem recorte, máscara ou tint.');
     return {asset_key:e.asset_key,name:String(e.name||e.asset_key).trim().slice(0,120),x,y,width,height,z,fit,
       ...(crop?{crop}:{}),...(e.clip?{clip:e.clip}:{}),...(e.tint?{tint:e.tint}:{}),
-      ...(e.smart_object?{smart_object:true}:{}),...(e.color_overlay?{color_overlay:e.color_overlay}:{})};
+      ...(e.smart_object?{smart_object:true}:{}),...(e.hidden?{hidden:true}:{}),...(e.color_overlay?{color_overlay:e.color_overlay}:{})};
   });
 }
 export async function ensureStudioPngAssets(query){

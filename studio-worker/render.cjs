@@ -27,7 +27,7 @@ for(const dir of [process.env.STUDIO_FONTS_DIR||'/fonts',process.env.STUDIO_JOB_
   if(GlobalFonts.registerFromPath(path.join(dir,file),alias)) fonts.set(postscript,alias);
  }
 }
-function rect(name,x,y,w,h,color,gradient,shape='rectangle'){
+function rect(name,x,y,w,h,color,gradient,shape='rectangle',radius=0){
  const c=createCanvas(w,h),ctx=c.getContext('2d');
  const corners=[[x,y],[x+w,y],[x+w,y+h],[x,y+h]];
  let points=corners.map(([a,b])=>({linked:false,points:[a,b,a,b,a,b]}));
@@ -39,11 +39,24 @@ function rect(name,x,y,w,h,color,gradient,shape='rectangle'){
    [a+k*rx,y+h,a,y+h,a-k*rx,y+h],[x,b+k*ry,x,b,x,b-k*ry]
   ].map(points=>({linked:true,points}));
   ctx.ellipse(rx,ry,rx,ry,0,0,Math.PI*2);
+ }else if(radius>0){
+  const r=Math.min(radius,w/2,h/2),k=r*.5522847498,R=x+w,B=y+h;
+  points=[
+   [x+r-k,y,x+r,y,x+r,y],[R-r,y,R-r,y,R-r+k,y],
+   [R,y+r-k,R,y+r,R,y+r],[R,B-r,R,B-r,R,B-r+k],
+   [R-r+k,B,R-r,B,R-r,B],[x+r,B,x+r,B,x+r-k,B],
+   [x,B-r+k,x,B-r,x,B-r],[x,y+r,x,y+r,x,y+r-k],
+  ].map(points=>({linked:false,points}));
+  ctx.roundRect(0,0,w,h,r);
  }else ctx.rect(0,0,w,h);
  const layer={name,left:x,top:y,canvas:c,vectorFill:{type:'color',color:rgb(color)},
   vectorMask:{fillStartsWithAllPixels:false,paths:[{open:false,operation:'combine',fillRule:'non-zero',knots:points}]},
   vectorStroke:{strokeEnabled:false,fillEnabled:true}};
- if(shape!=='ellipse')layer.vectorOrigination={keyDescriptorList:[{keyShapeInvalidated:false,keyOriginType:1,keyOriginResolution:72,keyOriginShapeBoundingBox:{top:px(y),left:px(x),bottom:px(y+h),right:px(x+w)},keyOriginBoxCorners:corners.map(([x,y])=>({x,y})),transform:[1,0,0,1,0,0]}]};
+ if(shape!=='ellipse'){
+  const r=px(Math.min(radius,w/2,h/2));
+  layer.vectorOrigination={keyDescriptorList:[{keyShapeInvalidated:false,keyOriginType:radius?2:1,keyOriginResolution:72,keyOriginShapeBoundingBox:{top:px(y),left:px(x),bottom:px(y+h),right:px(x+w)},
+   ...(radius?{keyOriginRRectRadii:{topLeft:r,topRight:r,bottomLeft:r,bottomRight:r}}:{}),keyOriginBoxCorners:corners.map(([x,y])=>({x,y})),transform:[1,0,0,1,0,0]}]};
+ }
  ctx.fillStyle=color;ctx.fill();
  if(gradient){
   const angle=Number(gradient.angle??0),scale=Number(gradient.scale??1),opacity=Number(gradient.opacity??1);
@@ -100,7 +113,9 @@ function textLayers(t,x,W,H){
  assert(requested>=8&&requested<=400&&left>=0&&top>=0&&maxWidth>0&&height>0,'STUDIO_LAYOUT texto: caixa inválida');
  const ctx=createCanvas(1,1).getContext('2d');
  const content=t.content.replace(/\u00ad/g,'').replace(/\r\n?/g,'\n');
- const authoredSpaceAfter=t.adaptive_title?undefined:t.space_after;
+ const authoredSpaceAfter=t.space_after;
+ const tracking=t.tracking??0;
+ assert(Number.isInteger(tracking)&&tracking>=0&&tracking<=1000,'STUDIO_LAYOUT tracking inválido');
  assert(authoredSpaceAfter==null||(Number.isFinite(authoredSpaceAfter)&&authoredSpaceAfter>=0&&authoredSpaceAfter<=120),'STUDIO_LAYOUT espaçamento após parágrafo inválido');
  const paragraphs=content.split('\n').map(p=>p.trim().replace(/[^\S\n]+/g,' ')).filter(p=>authoredSpaceAfter==null||p);
  const configuredLeading=Number(t.line_height)||0;
@@ -113,6 +128,7 @@ function textLayers(t,x,W,H){
  };
  function measure(size){
   ctx.font=`${size}px "${family}"`;
+  if(tracking)ctx.letterSpacing=`${size*tracking/1000}px`;
   const lines=t.adaptive_title?balancedTitle(content.trim().split(/\s+/),maxWidth,maxLines,metrics):[];
   const paragraphEnds=new Set();
   if(!lines)return null;
@@ -130,12 +146,16 @@ function textLayers(t,x,W,H){
   if(lines.length>maxLines)return null;
   const sizes=lines.map(metrics), baseline=Math.max(...sizes.map(m=>m.ascent));
   const trackHeight=baseline+Math.max(...sizes.map(m=>m.descent));
-  const leading=Math.max(trackHeight,Math.ceil(size*Math.max(.8,Math.min(ratio,4))));
+  const requestedLeading=Math.ceil(size*Math.max(.8,Math.min(ratio,4)));
+  // An intentionally tight headline uses its authored baseline spacing. Ink
+  // on an earlier line must not be counted as descent on the last line.
+  const tightTitle=t.adaptive_title&&configuredLeading>0&&ratio<1;
+  const leading=tightTitle?requestedLeading:Math.max(trackHeight,requestedLeading);
   // Keep the authored Photoshop point value even when fitting the font size.
   const spaceAfter=authoredSpaceAfter??0;
   let y=0;
   const offsets=lines.map((_,i)=>{const start=y;y+=leading+(paragraphEnds.has(i)?spaceAfter:0);return start;});
-  const totalHeight=offsets.at(-1)+trackHeight;
+  const totalHeight=tightTitle?Math.max(...offsets.map((offset,i)=>offset+baseline+sizes[i].descent)):offsets.at(-1)+trackHeight;
   if(!Number.isFinite(totalHeight)||totalHeight>height)return null;
   return {size,lines,sizes,baseline,leading,spaceAfter,offsets,totalHeight};
  }
@@ -150,6 +170,7 @@ function textLayers(t,x,W,H){
  const {size,lines,sizes,baseline,leading,spaceAfter,offsets,totalHeight}=fit;
  const originY=Math.round(top+(t.vertically==='bottom'?height-totalHeight:t.vertically==='middle'?(height-totalHeight)/2:0));
  ctx.font=`${size}px "${family}"`;
+ if(tracking)ctx.letterSpacing=`${size*tracking/1000}px`;
  const align=['left','center','right'].includes(t.alignment)?t.alignment:'left';
  const body=t.adaptive_title?lines.join('\n'):paragraphs.join('\n');
  const marks=(t.highlights||[]).flatMap(h=>{
@@ -180,6 +201,7 @@ function textLayers(t,x,W,H){
  }).filter(Boolean);
  const start=Math.min(...layouts.map(l=>l.offset)),end=Math.max(...layouts.map(l=>l.offset+l.width));
  const canvas=createCanvas(end-start,Math.ceil(totalHeight)),out=canvas.getContext('2d');out.font=ctx.font;
+ if(tracking)out.letterSpacing=ctx.letterSpacing;
  for(const l of layouts){
   const drawX=l.offset-start+l.inset;
   out.fillStyle=color;out.fillText(l.line,drawX,l.y);
@@ -193,12 +215,12 @@ function textLayers(t,x,W,H){
  const anchor=x+left+(align==='center'?maxWidth/2:align==='right'?maxWidth:0);
  // Photoshop paragraph boxes may overflow on recompose despite the cached preview.
  // Headlines use point text and only the measured line breaks; body copy still reflows.
- const geometry=t.adaptive_title
+ const geometry=t.adaptive_title||t.point_text
   ?{shapeType:'point',pointBase:[0,0],transform:[1,0,0,1,anchor,originY+baseline]}
   :{shapeType:'box',boxBounds:[0,0,maxWidth,boxHeight],transform:[1,0,0,1,x+left,originY]};
  return [{name:t.name,left:x+left+start,top:originY,canvas,
   text:{text:body,...geometry,
-   style:{font:{name:postscript},fontSize:size,fillColor:rgb(color),autoLeading:false,leading},
+   style:{font:{name:postscript},fontSize:size,fillColor:rgb(color),autoLeading:false,leading,...(tracking?{tracking}:{})},
    ...(runs.length?{styleRuns:runs}:{}),paragraphStyle:{justification:align,autoHyphenate:false,spaceAfter}}}];
 }
 async function loadPngs(contract,dir=process.env.STUDIO_JOB_FONTS_DIR){
@@ -237,7 +259,7 @@ function pngLayer(el,offset,W,H,images,embedded){
   ctx.drawImage(image,sx,sy,sw,sh,dx,dy,dw,dh);
  }
  if(el.tint){assert(validColor(el.tint),'STUDIO_PNG');ctx.globalCompositeOperation='source-in';ctx.fillStyle=el.tint;ctx.fillRect(0,0,width,height);}
- const layer={name:el.name,left:x+offset,top:y,canvas,png:true};
+ const layer={name:el.name,left:x+offset,top:y,canvas,png:true,...(el.hidden?{hidden:true}:{})};
  if(el.smart_object){
   if(!embedded.has(key))embedded.set(key,{id:randomUUID(),name:key+'.png',type:'PNGf',data:stored});
   const left=layer.left+(width-dw)/2,top=y+(height-dh)/2;
@@ -267,14 +289,17 @@ function render(contract,images=new Map()){
    const a=Math.min(W-1,Math.round(ex)),y=Math.min(H-1,Math.round(ey));
    const w=Math.max(1,Math.min(W,Math.round(ex+ew))-a),h=Math.max(1,Math.min(H,Math.round(ey+eh))-y);
    const type=el.type||'rectangle';assert(['rectangle','ellipse','line'].includes(type),'Forma não suportada');
-   return rect(el.name|| (placeholder?'Espaço para foto':'Forma'),x+a,y,w,h,palette(el.color,placeholder?'#D3E4EF':'#000000'),el.gradient,type);
+   const shape=rect(el.name|| (placeholder?'Espaço para foto':'Forma'),x+a,y,w,h,palette(el.color,placeholder?'#D3E4EF':'#000000'),el.gradient,type,el.radius);
+   if(el.opacity!=null)shape.opacity=el.opacity;
+   if(el.blend_mode!=null)shape.blendMode=el.blend_mode;
+   return shape;
   };
   const fontsInBoard=b.text_layers||[];
   const rendered=fontsInBoard.map((t,layerIndex)=>{
    try{
     const title=t.adaptive_title===true||/^(t[ií]tulo|headline|manchete)(?:\s|$)/i.test(t.name);
     const accent=!title&&t.height>0&&t.max_lines===1&&/destaque/i.test(t.name);
-    const headlineNeighbors=title?[...fontsInBoard.filter(n=>n!==t),...(b.image_layers||[])]:null;
+    const headlineNeighbors=title?[...fontsInBoard.filter(n=>n!==t),...(b.image_layers||[]).filter(n=>!n.hidden)]:null;
     return textLayers(title?titleGeometry({...t,adaptive_title:true,max_lines:3},headlineNeighbors,W,H):accent?{...t,vertically:'middle'}:t,x,W,H);
    }
    catch(e){
@@ -311,7 +336,14 @@ function render(contract,images=new Map()){
   totalLayers+=children.length;totalPixels+=children.reduce((n,l)=>n+l.canvas.width*l.canvas.height,0);
   assert(totalLayers<=180&&totalPixels<=28000000,'Composição excede orçamento');
   for(const l of children){
-   if(!l.previewColor){ctx.drawImage(l.canvas,l.left,l.top);continue;}
+   if(l.hidden)continue;
+   if(!l.previewColor){
+    if(l.opacity!=null||l.blendMode){
+     ctx.save();ctx.globalAlpha=l.opacity??1;ctx.globalCompositeOperation=l.blendMode==='multiply'?'multiply':'source-over';
+     ctx.drawImage(l.canvas,l.left,l.top);ctx.restore();
+    }else ctx.drawImage(l.canvas,l.left,l.top);
+    continue;
+   }
    const overlay=createCanvas(l.canvas.width,l.canvas.height),fx=overlay.getContext('2d');
    fx.drawImage(l.canvas,0,0);fx.globalCompositeOperation='source-in';
    fx.fillStyle=l.previewColor;fx.fillRect(0,0,overlay.width,overlay.height);
@@ -331,6 +363,7 @@ function render(contract,images=new Map()){
   assert.deepEqual(b.children.map(l=>l.name),boards[i].children.map(l=>l.name));
   for(const [k,l] of b.children.entries()){
    const expected=boards[i].children[k];
+   assert.equal(Boolean(l.hidden),Boolean(expected.hidden));
    if(expected.text){assert.equal(l.text.text,expected.text.text);assert.equal(l.text.style.font.name,expected.text.style.font.name);assert.equal(l.text.shapeType,expected.text.shapeType);assert.equal(l.text.paragraphStyle.autoHyphenate,false);}
    else if(expected.png)assert(l.right-l.left===expected.canvas.width&&l.bottom-l.top===expected.canvas.height);
    else assert(l.vectorMask&&l.vectorFill);
