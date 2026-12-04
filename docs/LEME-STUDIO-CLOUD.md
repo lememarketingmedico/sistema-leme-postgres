@@ -76,6 +76,13 @@ outra chave no R2; um PUT só pode criar objetos ausentes.
 
 ## Contrato e endpoints
 
+Em `image_layers`, `smart_object: true` incorpora o PNG original como Objeto
+Inteligente. Use `fit: "contain"` ou `"stretch"`, sem recorte, máscara ou
+`tint`. `color_overlay: "#FFFFFF"` adiciona uma Sobreposição de Cor nativa
+no Photoshop (modo Normal, 100%). Desativar o estilo revela a cor original;
+a prévia do PSD já mostra o efeito. O comportamento de `tint` não muda e
+ele não pode ser combinado com `color_overlay`.
+
 O MCP mantém `enqueue_psd_jobs`, `search_calendar_publications` (use
 `eligible_only=true`), `get_psd_job_status` e `retry_psd_jobs`. Adiciona
 `get_editorial_identity` e `record_editorial_learning` (requer `approved:true`).

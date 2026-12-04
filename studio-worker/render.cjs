@@ -3,6 +3,7 @@
 const fs=require('node:fs');
 const path=require('node:path');
 const assert=require('node:assert/strict');
+const {randomUUID}=require('node:crypto');
 const {createCanvas,GlobalFonts,loadImage}=require('@napi-rs/canvas');
 const {initializeCanvas,writePsdBuffer,readPsd}=require('ag-psd');
 initializeCanvas(createCanvas);
@@ -210,15 +211,15 @@ async function loadPngs(contract,dir=process.env.STUDIO_JOB_FONTS_DIR){
    assert(stored.readUInt32BE(16)<=2048&&stored.readUInt32BE(20)<=2048);
    const image=await loadImage(stored);
    assert(image.width>0&&image.height>0&&image.width<=2048&&image.height<=2048);
-   images.set(key,image);
+   images.set(key,{image,stored});
   }catch{throw Error('STUDIO_PNG');}
  }
  return images;
 }
-function pngLayer(el,offset,W,H,images){
+function pngLayer(el,offset,W,H,images,embedded){
  const {x,y,width,height,asset_key:key}=el;
  assert(images.has(key)&&[x,y,width,height].every(Number.isInteger)&&x>=0&&y>=0&&width>0&&height>0&&x+width<=W&&y+height<=H,'STUDIO_PNG');
- const image=images.get(key),[sx,sy,sw,sh]=el.crop||[0,0,image.width,image.height];
+ const {image,stored}=images.get(key),[sx,sy,sw,sh]=el.crop||[0,0,image.width,image.height];
  assert([sx,sy,sw,sh].every(Number.isInteger)&&sx>=0&&sy>=0&&sw>0&&sh>0&&sx+sw<=image.width&&sy+sh<=image.height,'STUDIO_PNG recorte fora da imagem');
  const canvas=createCanvas(width,height),ctx=canvas.getContext('2d');
  if(el.clip==='ellipse'){ctx.beginPath();ctx.ellipse(width/2,height/2,width/2,height/2,0,0,2*Math.PI);ctx.clip();}
@@ -226,7 +227,20 @@ function pngLayer(el,offset,W,H,images){
  const dw=el.fit==='stretch'?width:sw*scale,dh=el.fit==='stretch'?height:sh*scale;
  ctx.drawImage(image,sx,sy,sw,sh,(width-dw)/2,(height-dh)/2,dw,dh);
  if(el.tint){assert(validColor(el.tint),'STUDIO_PNG');ctx.globalCompositeOperation='source-in';ctx.fillStyle=el.tint;ctx.fillRect(0,0,width,height);}
- return {name:el.name,left:x+offset,top:y,canvas,png:true};
+ const layer={name:el.name,left:x+offset,top:y,canvas,png:true};
+ if(el.smart_object){
+  assert(!el.crop&&!el.clip&&!el.tint&&el.fit!=='cover','STUDIO_PNG objeto inteligente requer o PNG inteiro');
+  if(!embedded.has(key))embedded.set(key,{id:randomUUID(),name:key+'.png',type:'PNGf',data:stored});
+  const left=layer.left+(width-dw)/2,top=y+(height-dh)/2;
+  layer.placedLayer={id:embedded.get(key).id,placed:randomUUID(),type:'raster',width:image.width,height:image.height,
+   transform:[left,top,left+dw,top,left+dw,top+dh,left,top+dh]};
+ }
+ if(el.color_overlay){
+  assert(validColor(el.color_overlay)&&!el.tint,'STUDIO_PNG sobreposição inválida');
+  layer.effects={scale:1,solidFill:[{present:true,enabled:true,showInDialog:true,blendMode:'normal',opacity:1,color:rgb(el.color_overlay)}]};
+  layer.previewColor=el.color_overlay;
+ }
+ return layer;
 }
 function render(contract,images=new Map()){
  assert(contract.contract_version==='1.0','Versão inválida');
@@ -234,7 +248,7 @@ function render(contract,images=new Map()){
  assert(layers.length>=1&&layers.length<=12,'Limite de pranchetas');
  const width=layers.reduce((n,b)=>n+b.width+64,-64),height=Math.max(...layers.map(b=>b.height));
  assert(width<=30000&&height<=3000&&width*height<=18000000,'Limite de canvas');
- const preview=createCanvas(width,height),ctx=preview.getContext('2d');
+ const preview=createCanvas(width,height),ctx=preview.getContext('2d'),embedded=new Map();
  const boards=layers.map((b,boardIndex)=>{
   const W=b.width,H=b.height;
   const children=[rect('Fundo',x,0,W,H,palette(b.background?.color,'#FFFFFF'),b.background?.gradient)];
@@ -282,16 +296,23 @@ function render(contract,images=new Map()){
    return {...el,x:left,w:desired,width:desired};
   }
   const top=[...(b.photo_placeholders||[]).map(el=>({layer:make(el,true),z:el.z??0})),...(b.graphic_elements||[]).map(el=>({layer:make(fitted(el)),z:el.z??10})),
-   ...(b.image_layers||[]).map(el=>({layer:pngLayer(el,x,W,H,images),z:el.z??15})),
+   ...(b.image_layers||[]).map(el=>({layer:pngLayer(el,x,W,H,images,embedded),z:el.z??15})),
    ...rendered.flatMap((list,i)=>list.map(layer=>({layer,z:fontsInBoard[i].z??20})))].sort((a,b)=>a.z-b.z);
   children.push(...top.map(o=>o.layer));
   totalLayers+=children.length;totalPixels+=children.reduce((n,l)=>n+l.canvas.width*l.canvas.height,0);
   assert(totalLayers<=180&&totalPixels<=28000000,'Composição excede orçamento');
-  for(const l of children)ctx.drawImage(l.canvas,l.left,l.top);
+  for(const l of children){
+   if(!l.previewColor){ctx.drawImage(l.canvas,l.left,l.top);continue;}
+   const overlay=createCanvas(l.canvas.width,l.canvas.height),fx=overlay.getContext('2d');
+   fx.drawImage(l.canvas,0,0);fx.globalCompositeOperation='source-in';
+   fx.fillStyle=l.previewColor;fx.fillRect(0,0,overlay.width,overlay.height);
+   ctx.drawImage(overlay,l.left,l.top);
+  }
   const board={name:b.name,opened:true,artboard:{rect:{left:x,top:0,right:x+W,bottom:H},color:rgb('#FFFFFF'),backgroundType:1},children};
   x+=W+64;return board;
  });
- const buffer=writePsdBuffer({width,height,canvas:preview,artboards:{count:boards.length,autoExpandEnabled:true,autoNestEnabled:true,autoPositionEnabled:true},children:boards},{invalidateTextLayers:true});
+ const buffer=writePsdBuffer({width,height,canvas:preview,artboards:{count:boards.length,autoExpandEnabled:true,autoNestEnabled:true,autoPositionEnabled:true},children:boards,
+  ...(embedded.size?{linkedFiles:[...embedded.values()]}:{})},{invalidateTextLayers:true});
  assert(buffer.length<=64*1024*1024,'PSD muito grande');
  const parsed=readPsd(buffer,{skipLayerImageData:true,skipCompositeImageData:true,skipThumbnail:true});
  assert.equal(parsed.children.length,boards.length);
@@ -304,7 +325,12 @@ function render(contract,images=new Map()){
    if(expected.text){assert.equal(l.text.text,expected.text.text);assert.equal(l.text.style.font.name,expected.text.style.font.name);assert.equal(l.text.shapeType,expected.text.shapeType);assert.equal(l.text.paragraphStyle.autoHyphenate,false);}
    else if(expected.png)assert(l.right-l.left===expected.canvas.width&&l.bottom-l.top===expected.canvas.height);
    else assert(l.vectorMask&&l.vectorFill);
-   if(expected.effects)assert(l.effects?.gradientOverlay?.[0]?.enabled);
+   if(expected.placedLayer)assert.equal(l.placedLayer?.id,expected.placedLayer.id);
+   if(expected.effects?.gradientOverlay)assert(l.effects?.gradientOverlay?.[0]?.enabled);
+   if(expected.previewColor){
+    assert(l.effects?.solidFill?.[0]?.enabled);
+    assert.deepEqual(l.effects.solidFill[0].color,rgb(expected.previewColor));
+   }
   }
  }
  return buffer;

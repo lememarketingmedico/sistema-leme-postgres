@@ -45,6 +45,19 @@ test('modelo JSON guarda composição e somente substitui texto',()=>{
  assert.deepEqual(output.graphic_elements,model.graphic_elements);
  assert.throws(()=>instantiateStudioTemplate({text_layers:[{name:'Outro',content:'X'}]},model,'ref-1'),/nomes/);
 });
+test('modelo mantém Objeto Inteligente e Sobreposição de Cor até o contrato final',()=>{
+ const logo={name:'Logo',asset_key:'gabriel-logo-azul',x:38,y:38,width:112,height:112,smart_object:true,color_overlay:'#FFFFFF'};
+ const input={contract_version:'1.0',artboards:[{name:'Post',width:1080,height:1350,background:{color:'#000000'},
+  text_layers:[{name:'Título',content:'Exemplo',font_postscript:'Fiona-Regular',size:100,color:'#FFFFFF',x:80,y:900}],
+  image_layers:[logo]}]};
+ const model=parseStudioLayoutTemplate(input,'Post único').artboards[0];
+ const output=instantiateStudioTemplate({text_layers:[{name:'Título',content:'Novo assunto'}]},model,'ref-1');
+ assert.deepEqual(output.image_layers,[{...logo,z:15,fit:'contain'}]);
+ for(const invalid of [{fit:'cover'},{crop:[0,0,1,1]},{clip:'ellipse'},{tint:'#FFFFFF'},{color_overlay:'white'},{smart_object:'true'}]){
+  input.artboards[0].image_layers=[{...logo,...invalid}];
+  assert.throws(()=>parseStudioLayoutTemplate(input,'Post único'));
+ }
+});
 test('modelo rejeita categoria e código arbitrário',()=>{
  const input={contract_version:'1.0',artboards:[{width:1080,height:1350,script:'x',text_layers:[]}]};
  assert.throws(()=>parseStudioLayoutTemplate(input,'Carrossel'),/Quantidade/);

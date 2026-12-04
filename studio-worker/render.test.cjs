@@ -29,6 +29,35 @@ test('preserva transparência, recorte, cor e posição do PNG em camada separad
   fs.unlinkSync(path.join(dir,'tag.png'));fs.rmdirSync(dir);
  }
 });
+test('incorpora PNG azul sem alterações, com sobreposição branca nativa só onde declarada',async()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'studio-logo-test-'));
+ const filename=path.join(dir,'logo.png');
+ try{
+  const source=createCanvas(12,8),ctx=source.getContext('2d');
+  ctx.fillStyle='#1B2A4B';ctx.fillRect(2,1,8,6);
+  const original=source.toBuffer('image/png');fs.writeFileSync(filename,original);
+  const logo={asset_key:'logo',name:'Logo',x:38,y:38,width:24,height:24,fit:'contain',smart_object:true,color_overlay:'#FFFFFF'};
+  for(const count of [1,4]){
+   const artboards=Array.from({length:count},(_,i)=>({...board(i),background:{color:'#101010'}}));
+   artboards[0].text_layers[0].y=90;
+   artboards[0].image_layers=[logo];
+   const contract={contract_version:'1.0',artboards};
+   const psd=readPsd(render(contract,await loadPngs(contract,dir)),{useImageData:true});
+   const layer=psd.children[0].children.find(l=>l.name==='Logo');
+   const pixel=(bitmap,x,y)=>Array.from(bitmap.data.subarray((y*bitmap.width+x)*4,(y*bitmap.width+x)*4+4));
+   assert.deepEqual(layer.placedLayer.transform,[38,42,62,42,62,58,38,58]);
+   assert.deepEqual(Buffer.from(psd.linkedFiles.find(f=>f.id===layer.placedLayer.id).data),original);
+   assert.deepEqual(layer.effects.solidFill[0].color,{r:255,g:255,b:255});
+   assert.equal(layer.effects.solidFill[0].opacity,1);
+   assert.deepEqual(pixel(layer.imageData,12,12),[27,42,75,255]);
+   assert.deepEqual(pixel(psd.imageData,50,50),[255,255,255,255]);
+   assert.deepEqual(pixel(psd.imageData,38,38),[16,16,16,255]);
+   assert(psd.children.slice(1).every(b=>b.children.every(l=>!l.placedLayer)));
+  }
+ }finally{
+  fs.unlinkSync(filename);fs.rmdirSync(dir);
+ }
+});
 for(const quantity of [1,3,4])test(`Renderiza ${quantity} prancheta(s) com forma, degradê e texto editáveis`,()=>{
  const buffer=render({contract_version:'1.0',artboards:Array.from({length:quantity},(_,i)=>board(i))});
  const {children}=readPsd(buffer,{skipLayerImageData:true,skipCompositeImageData:true});
