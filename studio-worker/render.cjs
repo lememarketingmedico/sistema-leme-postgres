@@ -129,7 +129,8 @@ function textLayers(t,x,W,H){
   const sizes=lines.map(metrics), baseline=Math.max(...sizes.map(m=>m.ascent));
   const trackHeight=baseline+Math.max(...sizes.map(m=>m.descent));
   const leading=Math.max(trackHeight,Math.ceil(size*Math.max(.8,Math.min(ratio,4))));
-  const spaceAfter=Math.round((authoredSpaceAfter??0)*size/requested);
+  // Keep the authored Photoshop point value even when fitting the font size.
+  const spaceAfter=authoredSpaceAfter??0;
   let y=0;
   const offsets=lines.map((_,i)=>{const start=y;y+=leading+(paragraphEnds.has(i)?spaceAfter:0);return start;});
   const totalHeight=offsets.at(-1)+trackHeight;
@@ -176,7 +177,7 @@ function textLayers(t,x,W,H){
   return {line,start,width,inset,offset,y:offsets[i]+baseline};
  }).filter(Boolean);
  const start=Math.min(...layouts.map(l=>l.offset)),end=Math.max(...layouts.map(l=>l.offset+l.width));
- const canvas=createCanvas(end-start,totalHeight),out=canvas.getContext('2d');out.font=ctx.font;
+ const canvas=createCanvas(end-start,Math.ceil(totalHeight)),out=canvas.getContext('2d');out.font=ctx.font;
  for(const l of layouts){
   const drawX=l.offset-start+l.inset;
   out.fillStyle=color;out.fillText(l.line,drawX,l.y);

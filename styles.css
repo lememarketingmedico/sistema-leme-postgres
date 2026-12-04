@@ -16,6 +16,11 @@
 .studio-psd-editor-actions,.studio-archive-actions {display:flex;gap:8px;align-items:center;}
 .studio-psd-delete {white-space:nowrap;color:#ff9898;}
 .studio-archive-actions {flex-wrap:wrap;justify-content:flex-end;}
+.studio-psd-menu {display:inline-block;position:relative;flex:none;}
+.studio-psd-menu summary {cursor:pointer;list-style:none;min-width:32px;text-align:center;}
+.studio-psd-menu summary::-webkit-details-marker {display:none;}
+.studio-psd-menu-panel {position:absolute;z-index:8;right:0;top:calc(100% + 4px);padding:5px;border:1px solid var(--line);border-radius:8px;background:#182737;box-shadow:0 6px 16px #0005;white-space:nowrap;}
+.studio-psd-history-version .studio-psd-menu-panel {right:auto;left:0;}
 .studio-archive-head,.studio-archive-tabs {display:flex;align-items:center;gap:10px;}
 .studio-archive-head {justify-content:space-between;align-items:flex-start;margin-bottom:16px;}
 .studio-archive-head h2 {margin:0 0 4px;}

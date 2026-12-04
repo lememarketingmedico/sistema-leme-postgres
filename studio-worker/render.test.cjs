@@ -84,14 +84,15 @@ test('grava um bloco nativo com reflow entre palavras e parágrafos, sem hifeniz
 test('usa espaçamento nativo e um bloco com a lista inteira; o painel cresce com mais tópicos',()=>{
  const run=count=>{
   const b=board(0),texts=Array.from({length:count},(_,i)=>'• Tópico '+(i+1));
-  Object.assign(b.text_layers[0],{name:'Tópicos',content:texts.join('\n\n'),x:40,y:230,width:300,height:250,size:26,space_after:17});
+  Object.assign(b.text_layers[0],{name:'Tópicos',content:texts.join('\n\n'),x:40,y:230,width:300,height:210,size:26,space_after:26.5});
   Object.assign(b.graphic_elements[0],{name:'Painel',x:20,y:210,width:340,height:300,fit_text:{layer:'Tópicos',axis:'height',padding:20,min_height:130}});
   const children=readPsd(render({contract_version:'1.0',artboards:[b]}),{skipLayerImageData:true,skipCompositeImageData:true}).children[0].children;
   const [layer]=children.filter(l=>l.text);
   const panel=children.find(l=>l.name==='Painel');
   assert.equal(children.filter(l=>l.text).length,1);
   assert.equal(layer.text.text,texts.join('\n'));
-  assert.equal(layer.text.paragraphStyle.spaceAfter,17);
+  assert.equal(layer.text.paragraphStyle.spaceAfter,26.5);
+  if(count===5)assert.ok(layer.text.style.fontSize<26);
   assert.equal(layer.text.paragraphStyle.autoHyphenate,false);
   assert.equal(layer.text.shapeType,'box');
   assert.ok(layer.bottom+20<=panel.bottom);

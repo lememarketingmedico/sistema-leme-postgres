@@ -12501,7 +12501,7 @@ function renderLemeStudioPage() {
   if (studio.loading && !studio.loaded) return `<section class="card"><div class="empty">Carregando LEME Studio...</div></section>`;
   const filters = studio.filters || {};
   const cloud=studio.cloud||{};
-  return `<section class="topbar studio-topbar"><div><p class="eyebrow">Automação criativa</p><h1>LEME Studio <small class="studio-release">v112.69.0</small></h1><p>Modelos JSON por cliente, fila de geração e arquivos mensais de PSD.</p></div><button class="btn secondary" onclick="loadLemeStudio()">Atualizar</button></section>
+  return `<section class="topbar studio-topbar"><div><p class="eyebrow">Automação criativa</p><h1>LEME Studio <small class="studio-release">v112.70.0</small></h1><p>Modelos JSON por cliente, fila de geração e arquivos mensais de PSD.</p></div><button class="btn secondary" onclick="loadLemeStudio()">Atualizar</button></section>
     <section class="grid cols-3 studio-metrics">${metric('Na fila',Number(cloud.queued||0)+Number(cloud.running||0),'Aguardando ou processando')}${metric('PSDs prontos',cloud.available||0,`${cloud.expiring||0} expiram em até três dias`)}${metric('Gerador',cloud.worker_online?'Online':'Sem comunicação',cloud.r2_configured?'Armazenamento configurado':'Armazenamento pendente')}</section>
     <div class="tabs studio-tabs">${[['identities','Modelos JSON'],['queue','Fila de geração'],['history','Baixar PSDs por mês']].map(([k,label])=>`<button class="${studio.tab===k?'active':''}" onclick="setStudioTab('${k}')">${label}</button>`).join('')}</div>
     ${studio.tab==='history'?'':studio.tab==='identities'?'<p class="studio-reference-guide">Escolha o cliente e importe o JSON criado no ChatGPT. Fontes, cores e posições vêm do arquivo; não é necessário redigitar a identidade visual.</p>':`<section class="card studio-filter-card"><div class="studio-filters">
@@ -12634,7 +12634,7 @@ function renderStudioIdentityModal() {
     </div>${renderStudioPngAssets()}</div></div>`;
   const refs = identity.references || [];
   return `<div class="modal-backdrop" onclick="handleModalBackdropClick(event)"><div class="modal studio-identity-modal"><div class="modal-header">
-      <div><p class="eyebrow">Modelos de layout · v112.69.0</p><h2>${escapeHtml(studioClientName(clientId))}</h2></div><button class="close" onclick="closeModal()">×</button>
+      <div><p class="eyebrow">Modelos de layout · v112.70.0</p><h2>${escapeHtml(studioClientName(clientId))}</h2></div><button class="close" onclick="closeModal()">×</button>
     </div>
     <div class="studio-client-actions"><button class="btn secondary" onclick="openStudioPngEditor('${escapeAttr(clientId)}')">Elementos PNG</button></div>
     ${renderStudioTemplateImport(identity)}

@@ -58,7 +58,7 @@ test('o editor ativo tem o slot PSD ao lado do Drive e o card não solicita PSD'
  const index=readFileSync(new URL('../../index.html',import.meta.url),'utf8');
  assert.match(editor,/studio-post-files[\s\S]*?id="p_drive_folder_url"[\s\S]*?renderStudioPsdSlot\(editing\)/);
  assert.doesNotMatch(app,/renderStudioPsdSlot\(post,\s*true\)/);
- assert.match(index,/\/leme-build-11269\/carousel-calendar\.js/);
+ assert.match(index,/\/leme-build-11270\/carousel-calendar\.js/);
 });
 
 test('confirma a exclusão no editor e envia somente o id da versão selecionada',async()=>{
@@ -73,4 +73,14 @@ test('confirma a exclusão no editor e envia somente o id da versão selecionada
  await ctx.deleteStudioPsd(button,'post-1','psd-v2',2);
  assert.deepEqual(calls,[{url:'/api/studio/publications/post-1/psds/psd-v2',method:'DELETE'}]);
  assert.equal(button.disabled,false);
+});
+
+test('exclusão só aparece dentro do menu fechado; botão direito abre sem excluir',()=>{
+ const other={open:true},menu={open:false,querySelector:()=>({focus(){}})};
+ let suppressed=false;
+ const ctx={setInterval(){},escapeAttr:String,document:{querySelectorAll:()=>[other]}};
+ runInNewContext(readFileSync(new URL('../../studio-cloud-ui.js',import.meta.url),'utf8'),ctx);
+ assert.match(ctx.studioPsdOptions({id:'v2',publication_id:'post',version:2}),/^<details class="studio-psd-menu"><summary[\s\S]*Excluir PSD/);
+ ctx.openStudioPsdOptions({preventDefault(){suppressed=true;},stopPropagation(){}},menu);
+ assert.ok(suppressed&&menu.open&&!other.open);
 });

@@ -106,10 +106,10 @@ async function refreshStudioPsdSlots(){
       if(file.can_delete&&!deleted){
         const actions=document.createElement('span');
         actions.className='studio-psd-editor-actions';
-        const remove=document.createElement('button');
-        remove.type='button';remove.className='btn small secondary studio-psd-delete';remove.textContent='Excluir PSD';
-        remove.addEventListener('click',e=>{e.stopPropagation();deleteStudioPsd(remove,id,file.id,file.version);});
-        actions.append(button,remove);node.replaceChildren(actions);
+        actions.innerHTML=studioPsdOptions(file);
+        actions.prepend(button);
+        actions.addEventListener('contextmenu',e=>openStudioPsdOptions(e,actions.querySelector('.studio-psd-menu')));
+        node.replaceChildren(actions);
       }else node.replaceChildren(button);
       node.dataset.studioRenderedJob=renderedKey;
       node.hidden=false;
@@ -161,6 +161,24 @@ function studioArchivePsdAction(job,regenerate=false){
    data-publication="${escapeAttr(job.publication_id)}" data-job="${escapeAttr(job.id)}" data-version="${Number(job.version)}"
    onclick="${regenerate?'regenerateDeletedStudioPsd':'deleteStudioPsd'}(this,this.dataset.publication,this.dataset.job,this.dataset.version)">${regenerate?'Gerar novo PSD':'Excluir PSD'}</button>`;
 }
+function studioPsdOptions(job){
+ return `<details class="studio-psd-menu"><summary class="btn small secondary" aria-label="Opções do PSD" title="Opções do PSD">⋯</summary>
+ <span class="studio-psd-menu-panel">${studioArchivePsdAction(job)}</span></details>`;
+}
+function openStudioPsdOptions(event,menu){
+ if(!menu)return;
+ event.preventDefault();event.stopPropagation();
+ for(const other of document.querySelectorAll('.studio-psd-menu[open]'))if(other!==menu)other.open=false;
+ menu.open=true;menu.querySelector('summary')?.focus({preventScroll:true});
+}
+document.addEventListener?.('click',event=>{
+ for(const menu of document.querySelectorAll('.studio-psd-menu[open]'))if(!menu.contains(event.target))menu.open=false;
+});
+document.addEventListener?.('keydown',event=>{
+ if(event.key!=='Escape')return;
+ const menu=event.target.closest?.('.studio-psd-menu[open]');
+ if(menu){event.preventDefault();event.stopPropagation();menu.open=false;menu.querySelector('summary')?.focus();}
+},true);
 async function toggleStudioReferenceApproval(id,approved){
   if(approved&&!window.confirm('Confirma que esta referência pode ser consultada pelo ChatGPT e não contém dados identificáveis de pacientes?'))return;
   try{
@@ -221,17 +239,17 @@ function renderStudioArchive(){
   ${shown.length?`<div class="studio-archive-list" role="list">${shown.map(({latest,ready,versions})=>{
    const j=ready||latest;
    const history=versions.length&&(versions.length>1||!ready)?`<details class="studio-archive-history"><summary>Histórico (${versions.length})</summary>
-    ${versions.map(v=>`<div>v${Number(v.version)} · ${escapeHtml(v.status)} ${escapeHtml(v.error||'')}
+    ${versions.map(v=>`<div class="studio-psd-history-version" ${v.can_delete&&v.id!==j.id?'oncontextmenu="openStudioPsdOptions(event,this.querySelector(\'.studio-psd-menu\'))"':''}>v${Number(v.version)} · ${escapeHtml(v.status)} ${escapeHtml(v.error||'')}
      ${['Erro na geração','Erro de upload','Arquivo expirado'].includes(v.status)?`<button class="btn small secondary" onclick="retryStudioJob('${escapeAttr(v.id)}')">Reprocessar</button>`:''}
-     ${v.can_delete&&v.id!==j.id?studioArchivePsdAction(v):''}
+     ${v.can_delete&&v.id!==j.id?studioPsdOptions(v):''}
      ${v.status==='PSD excluído'&&v.id===latest.id&&v.id!==j.id?studioArchivePsdAction(v,true):''}</div>`).join('')}</details>`:'';
-   return `<article class="studio-archive-row" role="listitem">
+   return `<article class="studio-archive-row" role="listitem" ${j.can_delete?'oncontextmenu="openStudioPsdOptions(event,this.querySelector(\'.studio-archive-actions > .studio-psd-menu\'))"':''}>
      <time datetime="${escapeAttr(j.publication_date)}">${escapeHtml(brDate(j.publication_date).slice(0,5))}</time>
      <div class="studio-archive-title"><strong>${escapeHtml(j.title)}</strong><small>${escapeHtml(j.format||'')} · ${escapeHtml(j.responsible_name||'Sem responsável')}</small>${history}</div>
      <div class="studio-archive-status"><span class="studio-status ${ready?'is-success':studioStatusClass(j.status)}">${ready?'Pronto':escapeHtml(j.status)}</span>${j.version?`<small>v${Number(j.version)}</small>`:''}</div>
      <div class="studio-archive-actions">
      ${ready?`<button class="btn small secondary studio-archive-download" onclick="downloadStudioPsd('${escapeAttr(j.publication_id)}','${escapeAttr(j.id)}')">${studioDownloadIcon} Baixar PSD</button>`:''}
-     ${j.can_delete?studioArchivePsdAction(j):''}
+     ${j.can_delete?studioPsdOptions(j):''}
      ${j.status==='PSD excluído'?studioArchivePsdAction(j,true):''}</div>
     </article>`;
   }).join('')}</div>`:`<div class="empty">${view==='pending'?'Nenhuma publicação pendente.':'Nenhum PSD disponível para este cliente no mês.'}</div>`}`;
