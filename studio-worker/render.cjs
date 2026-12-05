@@ -5,6 +5,7 @@ const path=require('node:path');
 const assert=require('node:assert/strict');
 const {randomUUID}=require('node:crypto');
 const {minifyPng}=require('./png-minify.cjs');
+const {embedSrgb}=require('./psd-color-profile.cjs');
 const {createCanvas,GlobalFonts,loadImage}=require('@napi-rs/canvas');
 const {initializeCanvas,writePsdBuffer,readPsd}=require('ag-psd');
 initializeCanvas(createCanvas);
@@ -352,8 +353,8 @@ function render(contract,images=new Map()){
   const board={name:b.name,opened:true,artboard:{rect:{left:x,top:0,right:x+W,bottom:H},color:rgb('#FFFFFF'),backgroundType:1},children};
   x+=W+64;return board;
  });
- const buffer=writePsdBuffer({width,height,canvas:preview,artboards:{count:boards.length,autoExpandEnabled:true,autoNestEnabled:true,autoPositionEnabled:true},children:boards,
-  ...(embedded.size?{linkedFiles:[...embedded.values()]}:{})},{invalidateTextLayers:true});
+ const buffer=embedSrgb(writePsdBuffer({width,height,canvas:preview,artboards:{count:boards.length,autoExpandEnabled:true,autoNestEnabled:true,autoPositionEnabled:true},children:boards,
+  ...(embedded.size?{linkedFiles:[...embedded.values()]}:{})},{invalidateTextLayers:true}));
  assert(buffer.length<=64*1024*1024,'PSD muito grande');
  const parsed=readPsd(buffer,{skipLayerImageData:true,skipCompositeImageData:true,skipThumbnail:true});
  assert.equal(parsed.children.length,boards.length);

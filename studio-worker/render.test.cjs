@@ -7,6 +7,33 @@ const {createCanvas}=require('@napi-rs/canvas');
 const board=i=>({name:'Slide '+i,role:i===0?'capa':'desenvolvimento',width:500,height:600,
  background:{color:'#FFFFFF'},text_layers:[{name:'Título',content:'Título editável',font_postscript:'DejaVuSans',x:20,y:30,size:34,color:'#000000',width:450}],
  graphic_elements:[{name:'Forma',type:i%2?'ellipse':'rectangle',x:20,y:210,width:120,height:110,color:'#000000',gradient:{start:'#183957',end:'#456789',angle:30,scale:.8,opacity:.8}}]});
+test('exporta PSD com ICC sRGB e mantém valores RGB e camadas editáveis',()=>{
+ const model=board(0);
+ model.background.color='#54718D';
+ const bytes=render({contract_version:'1.0',artboards:[model]});
+ const section=30+bytes.readUInt32BE(26), end=section+4+bytes.readUInt32BE(section);
+ const profiles=[];
+ for(let i=section+4;i<end;){
+  assert.equal(bytes.toString('ascii',i,i+4),'8BIM');
+  const id=bytes.readUInt16BE(i+4);
+  const name=1+bytes[i+6];
+  i+=6+name+(name%2);
+  const size=bytes.readUInt32BE(i);
+  if(id===1039)profiles.push(bytes.subarray(i+4,i+4+size));
+  if(id===1041)assert.equal(bytes[i+4],0,'PSD marcado como sem perfil');
+  i+=4+size+(size%2);
+  assert(i<=end);
+ }
+ assert.equal(profiles.length,1);
+ const [profile]=profiles;
+ assert.equal(profile.readUInt32BE(0),profile.length);
+ assert.equal(profile.toString('ascii',16,20),'RGB ');
+ assert.equal(profile.toString('ascii',36,40),'acsp');
+ assert(profile.includes(Buffer.from('sRGB built-in','utf16le').swap16()));
+ const psd=readPsd(bytes,{useImageData:true});
+ assert.deepEqual(Array.from(psd.imageData.data.subarray(0,4)),[84,113,141,255]);
+ assert.equal(psd.children[0].children.find(layer=>layer.name==='Título').text.text,'Título editável');
+});
 test('preserva transparência, recorte, cor e posição do PNG em camada separada',async()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'studio-png-test-'));
  try{
