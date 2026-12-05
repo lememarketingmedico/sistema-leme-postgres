@@ -7,6 +7,28 @@ const {createCanvas}=require('@napi-rs/canvas');
 const board=i=>({name:'Slide '+i,role:i===0?'capa':'desenvolvimento',width:500,height:600,
  background:{color:'#FFFFFF'},text_layers:[{name:'Título',content:'Título editável',font_postscript:'DejaVuSans',x:20,y:30,size:34,color:'#000000',width:450}],
  graphic_elements:[{name:'Forma',type:i%2?'ellipse':'rectangle',x:20,y:210,width:120,height:110,color:'#000000',gradient:{start:'#183957',end:'#456789',angle:30,scale:.8,opacity:.8}}]});
+test('une chamada e ênfase da capa Fabrício em uma camada de ponto com dois pesos',()=>{
+ const b=board(0);
+ const text=(name,content,font_postscript,y)=>({name,content,font_postscript,y,x:40,size:25,max_width:420,max_lines:1,alignment:'center',point_text:true});
+ b.text_layers=[
+  text('Chamada da capa','Vai à praia','DejaVuSans',230),
+  text('Ênfase da chamada','depois da','DejaVuSans-Bold',269),
+  text('Título principal','bariátrica?','DejaVuSans',328)
+ ];
+ b.image_layers=[{name:'Seta',asset_key:'fabricio-arraste-para-o-lado',x:210,y:488,width:80,height:20}];
+ const img=createCanvas(80,20), images=new Map([['fabricio-arraste-para-o-lado',{image:img,stored:img.toBuffer('image/png')}]]);
+ const other={...b,role:'desenvolvimento'};
+ const psd=readPsd(render({contract_version:'1.0',artboards:[b,other]},images),{useImageData:true});
+ const [cover,body]=psd.children.map(a=>a.children.filter(l=>l.text));
+ assert.equal(cover.length,2);
+ assert.equal(cover[0].text.text,'Vai à praia depois da');
+ assert.equal(cover[0].text.shapeType,'point');
+ assert.deepEqual(cover[0].text.styleRuns.map(r=>r.style.font.name),['DejaVuSans','DejaVuSans-Bold']);
+ assert.equal(cover[0].text.transform[4],250);
+ assert(cover[0].bottom<cover[1].top);
+ assert.equal(cover[1].text.text,'bariátrica?');
+ assert.equal(body.length,3);
+});
 test('exporta PSD com ICC sRGB e mantém valores RGB e camadas editáveis',()=>{
  const model=board(0);
  model.background.color='#54718D';

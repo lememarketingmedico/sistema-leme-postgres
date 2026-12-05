@@ -224,6 +224,32 @@ function textLayers(t,x,W,H){
    style:{font:{name:postscript},fontSize:size,fillColor:rgb(color),autoLeading:false,leading,...(tracking?{tracking}:{})},
    ...(runs.length?{styleRuns:runs}:{}),paragraphStyle:{justification:align,autoHyphenate:false,spaceAfter}}}];
 }
+function joinCoverCallout(board,definitions,rendered,offset,width){
+ // The Fabrício carousel template supplies the lead and emphasis separately.
+ // Keep that input contract, but emit a single editable point-text line.
+ if(board.role!=='capa'||!(board.image_layers||[]).some(l=>l.asset_key==='fabricio-arraste-para-o-lado'))return;
+ const index=name=>definitions.findIndex(t=>t.name===name);
+ const lead=index('Chamada da capa'), emphasis=index('Ênfase da chamada'), heading=index('Título principal');
+ if([lead,emphasis,heading].some(i=>i<0))return;
+ const [a]=rendered[lead], [b]=rendered[emphasis], [title]=rendered[heading];
+ if(!a||!b||!title||a.text.shapeType!=='point'||b.text.shapeType!=='point')return;
+ assert(!/[\r\n]/.test(a.text.text+b.text.text),'STUDIO_LAYOUT chamada da capa deve caber em uma linha');
+ const gap=Math.round(a.text.style.fontSize*.27);
+ const lineWidth=a.canvas.width+gap+b.canvas.width;
+ const ascent=Math.max(...[a,b].map(l=>l.text.transform[5]-l.top));
+ const descent=Math.max(...[a,b].map(l=>l.top+l.canvas.height-l.text.transform[5]));
+ const baseline=title.top-Math.max(descent+3,Math.round(a.text.style.fontSize/3));
+ const top=baseline-ascent;
+ assert(lineWidth<=width&&top>=0,'STUDIO_LAYOUT chamada da capa fora da prancheta');
+ const canvas=createCanvas(lineWidth,ascent+descent), ctx=canvas.getContext('2d');
+ ctx.drawImage(a.canvas,0,ascent-(a.text.transform[5]-a.top));
+ ctx.drawImage(b.canvas,a.canvas.width+gap,ascent-(b.text.transform[5]-b.top));
+ rendered[lead]=[{...a,canvas,top,left:offset+Math.round((width-lineWidth)/2),text:{
+  ...a.text,text:a.text.text+' '+b.text.text,transform:[1,0,0,1,offset+width/2,baseline],
+  styleRuns:[{length:a.text.text.length+1,style:a.text.style},{length:b.text.text.length,style:b.text.style}]
+ }}];
+ rendered[emphasis]=[];
+}
 async function loadPngs(contract,dir=process.env.STUDIO_JOB_FONTS_DIR){
  const images=new Map(),keys=new Set(contract.artboards.flatMap(b=>(b.image_layers||[]).map(e=>e.asset_key)));
  assert(keys.size<=12,'STUDIO_PNG');
@@ -312,6 +338,7 @@ function render(contract,images=new Map()){
     throw e;
    }
   });
+  joinCoverCallout(b,fontsInBoard,rendered,x,W);
   function fitted(el){
    if(!el.fit_text)return el;
    const related=rendered[fontsInBoard.findIndex(t=>t.name===el.fit_text.layer)];
@@ -365,7 +392,16 @@ function render(contract,images=new Map()){
   for(const [k,l] of b.children.entries()){
    const expected=boards[i].children[k];
    assert.equal(Boolean(l.hidden),Boolean(expected.hidden));
-   if(expected.text){assert.equal(l.text.text,expected.text.text);assert.equal(l.text.style.font.name,expected.text.style.font.name);assert.equal(l.text.shapeType,expected.text.shapeType);assert.equal(l.text.paragraphStyle.autoHyphenate,false);}
+   if(expected.text){
+    assert.equal(l.text.text,expected.text.text);
+    const mixedFonts=expected.text.styleRuns?.some(r=>r.style.font?.name&&r.style.font.name!==expected.text.style.font.name);
+    if(mixedFonts){
+     const fontNames=t=>t.styleRuns.map(r=>r.style.font?.name??t.style.font?.name);
+     assert.deepEqual(fontNames(l.text),fontNames(expected.text));
+    }else assert.equal(l.text.style.font.name,expected.text.style.font.name);
+    assert.equal(l.text.shapeType,expected.text.shapeType);
+    assert.equal(l.text.paragraphStyle.autoHyphenate,false);
+   }
    else if(expected.png)assert(l.right-l.left===expected.canvas.width&&l.bottom-l.top===expected.canvas.height);
    else assert(l.vectorMask&&l.vectorFill);
    if(expected.placedLayer)assert.equal(l.placedLayer?.id,expected.placedLayer.id);
