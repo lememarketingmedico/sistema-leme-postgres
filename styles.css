@@ -4829,6 +4829,26 @@ body.dark-theme .dashboard-access-card {
   flex: 0 0 auto;
 }
 
+.client-approval-custom {
+  margin-top: 14px;
+}
+
+.client-approval-custom > summary {
+  cursor: pointer;
+}
+
+.client-approval-custom form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+}
+
+.client-approval-custom form label {
+  display: grid;
+  gap: 5px;
+}
+
 /* Etiquetas de formato */
 .format-chip {
   display: inline-flex;

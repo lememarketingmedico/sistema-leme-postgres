@@ -6730,6 +6730,16 @@ function renderClientApproval(client, posts) {
         </div>
       ` : ''}
     </section>
+    <details class="card client-approval-panel client-approval-custom">
+      <summary><strong>Enviar por período personalizado</strong></summary>
+      <p>Escolha a data inicial e a final. O envio inclui as duas datas e não inclui publicações já publicadas.</p>
+      <form data-client-id="${escapeAttr(client.id)}" data-collaborator-id="${escapeAttr(client.responsavel_id || '')}"
+        onsubmit="event.preventDefault(); sendCustomApproval(this)">
+        <label>Data inicial<input class="input" name="approvalStart" type="date" required ${collaborator ? '' : 'disabled'}></label>
+        <label>Data final<input class="input" name="approvalEnd" type="date" required ${collaborator ? '' : 'disabled'}></label>
+        <button class="btn" type="submit" ${collaborator ? '' : 'disabled'}>Enviar período selecionado</button>
+      </form>
+    </details>
   `;
 }
 
@@ -11093,7 +11103,37 @@ function renderCollaboratorApprovals(col) {
   `;
 }
 
-async function triggerApprovalWebhook(collaboratorId, clientId) {
+function isApprovalDate(value) {
+  if (typeof value !== 'string' || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(value) || value.startsWith('0000-')) return false;
+  const date = new Date(value + 'T00:00:00Z');
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+const customApprovalsInFlight = new Set();
+
+async function sendCustomApproval(form) {
+  const { clientId, collaboratorId } = form.dataset;
+  const start = form.elements.approvalStart.value;
+  const end = form.elements.approvalEnd.value;
+  if (!isApprovalDate(start) || !isApprovalDate(end) || start > end) {
+    return toast('Informe datas válidas. A data inicial não pode ser posterior à final.');
+  }
+  if (customApprovalsInFlight.has(clientId)) return;
+  const client = getClients().find(item => item.id === clientId);
+  if (!client || !collaboratorId) return toast('Cliente ou responsável não encontrado.');
+  if (!window.confirm(`Enviar para aprovação as demandas de ${client.nome_cliente} de ${brDate(start)} até ${brDate(end)}?`)) return;
+  const button = form.querySelector('button[type="submit"]');
+  customApprovalsInFlight.add(clientId);
+  button.disabled = true;
+  try {
+    await triggerApprovalWebhook(collaboratorId, clientId, { start, end });
+  } finally {
+    customApprovalsInFlight.delete(clientId);
+    button.disabled = false;
+  }
+}
+
+async function triggerApprovalWebhook(collaboratorId, clientId, period) {
   const collaborator = getCollaborators().find(c => c.id === collaboratorId);
   const client = getClients().find(c => c.id === clientId);
 
@@ -11102,7 +11142,8 @@ async function triggerApprovalWebhook(collaboratorId, clientId) {
   const approvalDestination = getApprovalWhatsAppDestination(client);
 
   const payload = {
-    action: 'trigger_weekly_approval',
+    action: period ? 'trigger_custom_approval' : 'trigger_weekly_approval',
+    ...(period ? { approval_period: { start: period.start, end: period.end } } : {}),
     source: 'sistema_leme',
     triggered_at: new Date().toISOString(),
     collaborator: {
@@ -11131,12 +11172,17 @@ async function triggerApprovalWebhook(collaboratorId, clientId) {
       is_grupo_aprovacao: isWhatsAppGroupJid(approvalDestination),
       secretaria: client.secretaria || ''
     },
-    instruction: 'O n8n deve buscar as publicações deste cliente na Data Table, filtrar as publicações da próxima semana e enviar para aprovação pelo WhatsApp.'
+    instruction: period
+      ? 'Buscar as publicações deste cliente, respeitar as datas inicial e final de approval_period e enviar pelo WhatsApp.'
+      : 'O n8n deve buscar as publicações deste cliente na Data Table, filtrar as publicações da próxima semana e enviar para aprovação pelo WhatsApp.'
   };
 
-  await maybeWebhook('sendApproval', payload);
-
-  toast(`Webhook de aprovação acionado para ${client.nome_cliente}.`);
+  const response = await maybeWebhook('sendApproval', payload);
+  if (response?.skipped) return toast(response.error || 'Envio não iniciado: webhook de aprovação desativado.');
+  if (!response?.ok) return;
+  toast(period
+    ? `Envio solicitado para ${client.nome_cliente}: ${brDate(period.start)} a ${brDate(period.end)}.`
+    : `Webhook de aprovação acionado para ${client.nome_cliente}.`);
 }
 
 async function sendAllApprovalsForCollaborator(collaboratorId) {
