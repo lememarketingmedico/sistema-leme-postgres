@@ -983,7 +983,7 @@
       return '<section class="lr-config-panel"><div class="lr-section-head"><div><span class="lr-eyebrow">Insights GBP</span><h3>Configuração necessária no EasyPanel</h3><p>Adicione as credenciais OAuth do Google Business para ativar esta área.</p></div><span class="lr-status pending">Pendente</span></div><div class="lr-setup-note"><code>GOOGLE_BUSINESS_OAUTH_CLIENT_ID</code><code>GOOGLE_BUSINESS_OAUTH_CLIENT_SECRET</code><code>PUBLIC_APP_URL</code></div></section>';
     }
     if(!status.connected){
-      return '<section class="lr-config-panel"><div class="lr-connect-card"><span class="lr-eyebrow">Google Business Profile</span><h2>Conecte a conta que administra os clientes</h2><p>A conexão é protegida por OAuth e permite atualizar automaticamente impressões, chamadas, rotas, visitas ao site e termos de busca nos relatórios mensais.</p><button class="btn" onclick="localRadarConnectGoogle()">Conectar conta Google</button></div></section>';
+      return '<section class="lr-config-panel"><div class="lr-connect-card"><span class="lr-eyebrow">Google Business Profile</span><h2>'+(status.expired?'A conexão com o Google venceu. Conecte de novo':'Conecte a conta que administra os clientes')+'</h2><p>A conexão é protegida por OAuth e permite atualizar automaticamente impressões, chamadas, rotas, visitas ao site e termos de busca nos relatórios mensais.</p><button class="btn" onclick="localRadarConnectGoogle()">Conectar conta Google</button></div></section>';
     }
     const range=previousMonthRange();
     const selectedId=String(cache.selectedClientId||cache.clients[0]?.id||'');
@@ -1914,7 +1914,11 @@
     if(params.get('google_business')==='connected'){
       cache.activeTab='insights';
       cache.googleStatus=null;
-      state.view='local-radar';
+      // Quem saiu de "Relatórios do mês" para conectar volta para lá.
+      const back=sessionStorage.getItem('leme_google_return')==='relatorios-mes';
+      sessionStorage.removeItem('leme_google_return');
+      state.view=back?'relatorios-mes':'local-radar';
+      if(back) setTimeout(()=>{notify('Google conectado. Buscando os números que faltavam.');watchMonthlyReports();},400);
       window.history.replaceState({},document.title,window.location.pathname);
       setTimeout(()=>render({skipAutoSync:true}),30);
     }else if(params.get('google_business')==='error'){

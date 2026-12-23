@@ -54,12 +54,19 @@ export function sectionState({ selected, available, connected, status }) {
   return status === 'failed' ? 'failed' : 'waiting';
 }
 
+// O N8N às vezes devolve o erro embrulhado, como 409 - "{\"ok\":false,\"error\":\"...\"}". Mostra só o texto.
+export function readableError(message = '') {
+  const text = String(message || '');
+  const inner = text.replace(/\\+"/g, '"').match(/"error"\s*:\s*"([^"]+)"/);
+  return inner ? inner[1] : text;
+}
+
 export function registerMonthlyReports(app, deps) {
   const {
     query, ok, fail, asJson, nowIso, dateOnly, booleanValue, saoPauloParts, broadcastRealtime, fetchWithTimeout,
     getClientRow, getClientIntegration, analyticsBundleForReport,
     ensureLocalRadarTables, localRadarExactMonthRange, localRadarResolveCompetence, localRadarClosedCompetenceKey, localRadarShiftMonthKey,
-    googleBusinessPerformanceForClient, googleBusinessProfileSnapshotForClient, googleBusinessReviewsSnapshotForClient,
+    googleBusinessPerformanceForClient, googleBusinessProfileSnapshotForClient, googleBusinessReviewsSnapshotForClient, googleBusinessConnectionState,
     radarRunScan, localRadarCanonicalizeScan, localRadarBuildMonthlySnapshot, fetchLocalRadarStaticMap, localRadarStaticMapPoint
   } = deps;
 
@@ -96,7 +103,7 @@ export function registerMonthlyReports(app, deps) {
       start_date: dateOnly(row.start_date), end_date: dateOnly(row.end_date), trigger_type: String(row.trigger_type || ''),
       status: String(row.status || ''), requested_by: String(row.requested_by || ''),
       n8n_execution_id: String(row.n8n_execution_id || ''), error_code: String(row.error_code || ''),
-      error_message: String(row.error_message || ''), file_reference: String(row.file_reference || ''),
+      error_message: readableError(row.error_message), file_reference: String(row.file_reference || ''),
       drive_file_id: String(row.drive_file_id || ''), attempts: Number(row.attempts || 0),
       missing: Array.isArray(row.missing) ? row.missing : [],
       sent_at: row.sent_at || null, created_at: row.created_at || null, updated_at: row.updated_at || null
@@ -339,6 +346,19 @@ export function registerMonthlyReports(app, deps) {
     } finally { collecting = false; }
   }
 
+  // Google sem vínculo também entra: o sistema tenta ligar o perfil sozinho pelo cadastro do Local Radar.
+  const canLinkGoogle = source => source.sections.google_business.state === 'not_connected' && Boolean(source.radarConfig.place_id);
+
+  async function collectGoogle(competence = localRadarClosedCompetenceKey()) {
+    const pending = [];
+    for (const row of await activeClients()) {
+      const source = await availability(row.registro_id, competence, await reportConfig(row.registro_id));
+      if (['waiting', 'failed'].includes(source.sections.google_business.state) || canLinkGoogle(source)) pending.push(row.registro_id);
+    }
+    for (const clientId of pending) await collectSource(clientId, competence, 'google_business');
+    return pending.length;
+  }
+
   // ---------------------------------------------------------------- montagem do conteúdo
   async function mapPayload(scan = {}) {
     if (!Array.isArray(scan.points) || !scan.points.length) return null;
@@ -551,7 +571,13 @@ export function registerMonthlyReports(app, deps) {
         can_send: source.ready.length > 0, ready: source.ready.length > 0 && !source.missing.length, delivery: deliveries.get(row.registro_id) || null
       });
     }
-    res.json(ok({ competence: range.competence, clients }));
+    const { day } = saoPauloParts(), current = range.competence === localRadarClosedCompetenceKey();
+    for (const client of clients) {
+      const window = reportWindow(client.config.report_day);
+      client.auto_send = !current || day > window.end ? 'past' : day < window.start ? 'scheduled' : 'open';
+    }
+    const google = await googleBusinessConnectionState();
+    res.json(ok({ competence: range.competence, clients, google: { state: google.state, account_email: google.account_email || '' } }));
   });
 
   app.post('/api/integrated-reports/collect-missing', async (req, res) => {
@@ -559,8 +585,9 @@ export function registerMonthlyReports(app, deps) {
     if (range.competence > localRadarClosedCompetenceKey()) fail('Este mês ainda não terminou.', 409);
     const jobs = [];
     for (const row of await activeClients()) {
-      const { missing } = await availability(row.registro_id, range.competence, await reportConfig(row.registro_id));
-      for (const item of missing) jobs.push([row.registro_id, item.key]);
+      const source = await availability(row.registro_id, range.competence, await reportConfig(row.registro_id));
+      for (const item of source.missing) jobs.push([row.registro_id, item.key]);
+      if (canLinkGoogle(source)) jobs.push([row.registro_id, 'google_business']);
     }
     (async () => { for (const [clientId, source] of jobs) await collectSource(clientId, range.competence, source); })().catch(console.error);
     res.status(202).json(ok({ started: jobs.length }));
@@ -634,5 +661,5 @@ export function registerMonthlyReports(app, deps) {
 
   setTimeout(() => collectDue().catch(console.error), 60 * 1000).unref();
   setInterval(() => collectDue().catch(console.error), 30 * 60 * 1000).unref();
-  return { collectDue, dueReports, availability };
+  return { collectDue, dueReports, availability, collectGoogle };
 }

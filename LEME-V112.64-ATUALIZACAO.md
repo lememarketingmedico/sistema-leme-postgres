@@ -32,3 +32,8 @@ O histórico de versões do N8N permite voltar à anterior. Os arquivos `.json` 
 ## Deploy
 
 As tabelas são criadas ao iniciar. Nenhuma variável nova é obrigatória. `N8N_API_KEY` e `N8N_LEME_SECRET` continuam as mesmas.
+
+## V112.65
+
+- Conexão vencida do Google deixa de aparecer como "Bad Request": **Relatórios do mês** avisa e mostra o botão **Conectar Google**. Ao reconectar, o sistema busca os números que faltaram e tenta ligar os perfis pelo cadastro do Local Radar.
+- Chat da IA: a página não desce mais além do campo de pergunta.

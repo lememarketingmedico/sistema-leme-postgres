@@ -1448,7 +1448,7 @@ app.get('/api/system-health', async (_req, res) => {
   `);
   const sessions = await query(`SELECT COUNT(*)::int AS ativas FROM user_sessions WHERE revoked_at IS NULL AND expires_at > now()`);
   res.json(ok({
-    version: '112.64.0',
+    version: '112.65.0',
     banco: dbSize.rows[0],
     tabelas: tables.rows,
     sessoes_ativas: sessions.rows[0]?.ativas || 0,
@@ -2977,6 +2977,7 @@ async function googleBusinessJson(url,options={}){
     const error=new Error(String(message));
     error.status=response.status===401?401:502;
     error.googleStatus=response.status;
+    error.googleCode=typeof body?.error==='string'?body.error:String(body?.error?.status||'');
     throw error;
   }
   return body;
@@ -2988,14 +2989,29 @@ async function googleBusinessConnection(){
   return found.rows[0]||null;
 }
 
+// Quando a autorização vence, o Google responde só "Bad Request". Aqui vira um aviso que a equipe entende.
+function googleBusinessReconnectError(message='A conexão com a conta Google venceu. Conecte de novo em Relatórios do mês.'){
+  return Object.assign(new Error(message),{status:409,code:'google_reconnect'});
+}
+let googleBusinessExpiredUntil=0;
+
+async function googleBusinessConnectionState(){
+  if(!googleBusinessConfigured()) return {state:'not_configured'};
+  const connection=await googleBusinessConnection();
+  if(!connection?.refresh_token_encrypted) return {state:'disconnected'};
+  const account_email=connection.account_email||'';
+  try{ await googleBusinessAccessToken(); return {state:'connected',account_email}; }
+  catch(error){ return error.code==='google_reconnect'?{state:'expired',account_email}:{state:'connected',account_email,warning:error.message}; }
+}
+
 async function googleBusinessAccessToken(){
   const connection=await googleBusinessConnection();
-  if(!connection) fail('Conecte a conta Google Business na aba Insights GBP.',409);
+  if(!connection) throw googleBusinessReconnectError('A conta Google Business não está conectada. Conecte em Relatórios do mês.');
   let accessToken=decryptIntegrationSecret(connection.access_token_encrypted||'');
   const expiresAt=connection.token_expires_at?new Date(connection.token_expires_at).getTime():0;
   if(accessToken && expiresAt>Date.now()+60_000) return accessToken;
   const refreshToken=decryptIntegrationSecret(connection.refresh_token_encrypted||'');
-  if(!refreshToken) fail('A conexão Google expirou. Conecte a conta novamente.',409);
+  if(!refreshToken||googleBusinessExpiredUntil>Date.now()) throw googleBusinessReconnectError();
   const params=new URLSearchParams({
     client_id:GBP_OAUTH_CLIENT_ID,
     client_secret:GBP_OAUTH_CLIENT_SECRET,
@@ -3006,6 +3022,10 @@ async function googleBusinessAccessToken(){
     method:'POST',
     headers:{'Content-Type':'application/x-www-form-urlencoded'},
     body:params
+  }).catch(error=>{
+    if(error.googleCode!=='invalid_grant') throw error;
+    googleBusinessExpiredUntil=Date.now()+5*60*1000;
+    throw googleBusinessReconnectError();
   });
   accessToken=String(refreshed.access_token||'');
   if(!accessToken) fail('O Google não devolveu um token de acesso válido.',502);
@@ -3552,6 +3572,9 @@ async function googleBusinessOAuthCallbackHandler(req,res){
     await query("INSERT INTO local_radar_google_connections (id,account_email,access_token_encrypted,refresh_token_encrypted,token_expires_at,scope,connected_by,created_at,updated_at) VALUES ('leme-google-business',$1,$2,$3,$4,$5,$6,now(),now()) ON CONFLICT (id) DO UPDATE SET account_email=$1,access_token_encrypted=$2,refresh_token_encrypted=$3,token_expires_at=$4,scope=$5,connected_by=$6,updated_at=now()",[
       email,encryptIntegrationSecret(tokenData.access_token||''),encryptIntegrationSecret(refreshToken),new Date(Date.now()+Number(tokenData.expires_in||3600)*1000).toISOString(),String(tokenData.scope||GBP_OAUTH_SCOPE),String(found.rows[0].created_by||'')
     ]);
+    googleBusinessExpiredUntil=0;
+    // Busca na hora o que ficou faltando enquanto a conta estava desconectada.
+    monthlyReports.collectGoogle().catch(console.error);
     res.redirect(302,String(found.rows[0].return_url||'/')+(String(found.rows[0].return_url||'/').includes('?')?'&':'?')+'google_business=connected');
   }catch(error){
     console.error('Google Business OAuth:',error);
@@ -3997,10 +4020,11 @@ app.get('/api/local-radar/map-config', async (_req,res)=>{
   res.json(ok({configured:Boolean(frontendKey),frontend_key:frontendKey}));
 });
 app.get('/api/local-radar/google/status',async(_req,res)=>{
-  const connection=await googleBusinessConnection();
+  const connection=await googleBusinessConnection(),{state}=await googleBusinessConnectionState();
   res.json(ok({
     configured:googleBusinessConfigured(),
-    connected:Boolean(connection?.refresh_token_encrypted),
+    connected:state==='connected',
+    expired:state==='expired',
     account_email:connection?.account_email||'',
     updated_at:connection?.updated_at||null
   }));
@@ -5056,11 +5080,11 @@ setTimeout(()=>runLocalRadarMonthlyAutomation().catch(console.error),20000);
 setInterval(()=>runLocalRadarMonthlyAutomation().catch(console.error),30*60*1000);
 
 // Relatório mensal completo (coleta, novas tentativas e envio único): monthly-reports.js
-registerMonthlyReports(app, {
+const monthlyReports = registerMonthlyReports(app, {
   query, ok, fail, asJson, nowIso, dateOnly, booleanValue, saoPauloParts, broadcastRealtime, fetchWithTimeout,
   getClientRow, getClientIntegration, analyticsBundleForReport,
   ensureLocalRadarTables, localRadarExactMonthRange, localRadarResolveCompetence, localRadarClosedCompetenceKey, localRadarShiftMonthKey,
-  googleBusinessPerformanceForClient, googleBusinessProfileSnapshotForClient, googleBusinessReviewsSnapshotForClient,
+  googleBusinessPerformanceForClient, googleBusinessProfileSnapshotForClient, googleBusinessReviewsSnapshotForClient, googleBusinessConnectionState,
   radarRunScan, localRadarCanonicalizeScan, localRadarBuildMonthlySnapshot, fetchLocalRadarStaticMap, localRadarStaticMapPoint
 });
 
@@ -5244,4 +5268,4 @@ await repairCrudWrapperRows();
 await repairPlaintextPasswords();
 await repairPlaintextClientSecrets();
 await seedIfEmpty();
-app.listen(PORT, () => console.log(`Sistema LEME v112.64.0 rodando na porta ${PORT} com LEME Studio`));
+app.listen(PORT, () => console.log(`Sistema LEME v112.65.0 rodando na porta ${PORT} com LEME Studio`));

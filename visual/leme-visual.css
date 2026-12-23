@@ -382,5 +382,10 @@ pre{ background:var(--surface-2) !important; border:1px solid var(--line) !impor
 .integrated-readiness.waiting{ color:var(--text) !important; background:var(--surface-3) !important; }
 .monthly-report-status.ready strong{ color:var(--ok-texto) !important; }
 .monthly-report-status.waiting strong{ color:var(--text) !important; }
+.monthly-report-alert{ display:flex; align-items:center; justify-content:space-between; gap:20px; padding:16px 18px; border:1px solid var(--perigo-linha); border-radius:14px; background:var(--perigo-fundo); color:var(--text); }
+.monthly-report-alert strong{ color:var(--perigo-texto); font-size:15px; }
+.monthly-report-alert p{ margin:4px 0 0; font-size:14px; line-height:1.5; }
+.monthly-report-alert .btn{ flex:0 0 auto; min-height:44px; }
+@media (max-width:700px){ .monthly-report-alert{ flex-direction:column; align-items:stretch; } }
 .monthly-report-status.failed strong{ color:var(--perigo-texto) !important; }
 }

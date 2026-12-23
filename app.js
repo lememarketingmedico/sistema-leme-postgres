@@ -7437,6 +7437,7 @@ async function loadMonthlyReports(options = {}) {
   try {
     const response = await fetchApiJson(`/api/integrated-reports/overview?competence=${encodeURIComponent(requested)}`);
     box.clients = response.clients || [];
+    box.google = response.google || null;
   } catch (error) { box.error = error.message || String(error); }
   box.loading = false; box.loaded = true;
   if (box.competence !== requested) return loadMonthlyReports({ renderLoading: true });
@@ -7469,6 +7470,28 @@ async function collectMissingMonthlyReports(button) {
   watchMonthlyReports();
 }
 
+async function reconnectMonthlyReportsGoogle(button) {
+  if (button) { button.disabled = true; button.textContent = 'Abrindo o Google...'; }
+  try {
+    const response = await fetchApiJson('/api/local-radar/google/auth-url');
+    sessionStorage.setItem('leme_google_return', 'relatorios-mes');
+    window.location.assign(response.auth_url);
+  } catch (error) {
+    toast(error.message || 'Não foi possível abrir o Google.');
+    if (button) { button.disabled = false; button.textContent = 'Conectar Google'; }
+  }
+}
+
+function renderMonthlyReportsGoogleAlert(google) {
+  if (!['expired', 'disconnected'].includes(google?.state)) return '';
+  const expired = google.state === 'expired';
+  return `<div class="monthly-report-alert" role="alert">
+    <div><strong>${expired ? 'A conexão com o Google venceu' : 'A conta Google não está conectada'}</strong>
+    <p>Sem ela, os números do Google não entram no relatório de nenhum cliente. ${expired && google.account_email ? `Entre com ${escapeHtml(google.account_email)}. ` : ''}Depois de conectar, o sistema busca sozinho o que faltou.</p></div>
+    <button class="btn" onclick="reconnectMonthlyReportsGoogle(this)">Conectar Google</button>
+  </div>`;
+}
+
 function openMonthlyReportClient(clientId) {
   const bucket = getIntegratedReportBucket(clientId);
   bucket.competence = state.monthlyReports.competence;
@@ -7484,7 +7507,7 @@ function monthlyReportSummary(client) {
   if (['pending', 'processing'].includes(delivery?.status)) return { css: 'waiting', text: 'Gerando o PDF', detail: '' };
   if (delivery?.status === 'failed') return { css: 'failed', text: 'O envio falhou', detail: delivery.error_message };
   if (!client.config?.enabled) return { css: 'disabled', text: 'Envio automático desligado', detail: '' };
-  if (client.ready) return { css: 'ready', text: 'Pronto para enviar', detail: `Sai no dia ${client.config.report_day}` };
+  if (client.ready) return { css: 'ready', text: 'Pronto para enviar', detail: client.auto_send === 'past' ? 'O prazo automático já passou. Abra para enviar.' : client.auto_send === 'open' ? 'Sai em até 15 minutos' : `Sai no dia ${client.config.report_day}` };
   if ((client.missing || []).length) return { css: 'waiting', text: 'Esperando dados', detail: `Falta ${client.missing.map(item => item.label).join(', ')}` };
   return { css: 'disabled', text: 'Nada conectado', detail: 'Sem acesso a nenhuma fonte' };
 }
@@ -7504,6 +7527,7 @@ function renderMonthlyReportsPage() {
       </div>
       ${box.loading && !box.clients.length ? '<div class="analytics-loading-card"><div class="analytics-spinner"></div><strong>Conferindo todos os clientes...</strong></div>' : ''}
       ${box.error ? `<div class="analytics-error-card"><strong>Não foi possível carregar</strong><p>${escapeHtml(box.error)}</p></div>` : ''}
+      ${renderMonthlyReportsGoogleAlert(box.google)}
       ${box.clients.length ? `<p class="integrated-note">${total('ready')} pronto(s) ou enviado(s), ${total('waiting')} em andamento, ${total('failed')} com falha. "Sem acesso" fica de fora do PDF e não trava o envio.</p>` : ''}
       <div class="monthly-report-list">${box.clients.map(client => {
         const summary = monthlyReportSummary(client);

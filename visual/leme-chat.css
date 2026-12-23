@@ -8,7 +8,8 @@
 .lchat-head p { margin: 4px 0 0; color: var(--muted); font-size: 14px; line-height: 1.45; }
 .lchat-head .btn { flex: 0 0 auto; white-space: nowrap; }
 
-.lchat-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scroll-behavior: auto; scrollbar-gutter: stable both-edges; }
+/* position: relative segura aqui dentro os textos .lchat-sr; sem isso eles esticam a página inteira. */
+.lchat-scroll { position: relative; flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scroll-behavior: auto; scrollbar-gutter: stable both-edges; }
 .lchat-column { width: 100%; max-width: 780px; min-height: 100%; box-sizing: border-box; margin: 0 auto; padding: 24px 8px 28px; display: flex; flex-direction: column; gap: 22px; }
 
 .lchat-msg { display: flex; gap: 14px; min-width: 0; }
