@@ -5808,6 +5808,7 @@ function renderIntegratedReportPage(client) {
   if (!bucket.loaded && !bucket.loading) setTimeout(() => loadIntegratedReport(clientId, { renderLoading: true }), 0);
   const config = bucket.config || { enabled: true, report_day: 6, report_time: '10:00', include_instagram: true, include_google_business: true, include_local_radar: true, include_site_analytics: true };
   return `
+    <div class="integrated-page">
     <section class="card integrated-hero">
       <div><p class="eyebrow">Relatório mensal integrado</p><h2>Um único PDF para ${escapeHtml(client.nome_cliente)}</h2><p>Instagram, Google Business, Local Radar e Analytics do Site reunidos no mesmo layout. É o único que sai sozinho todo mês.</p></div>
       <div class="integrated-hero-badge"><strong>PDF completo</strong><span>WhatsApp + Google Drive</span></div>
@@ -5833,7 +5834,7 @@ function renderIntegratedReportPage(client) {
         <label><input type="checkbox" id="integrated_site" ${config.include_site_analytics ? 'checked' : ''}> Analytics do Site</label>
       </div>
       <div class="form-grid integrated-schedule">
-        <label><span>Automação mensal</span><select class="select" id="integrated_enabled"><option value="false" ${!config.enabled ? 'selected' : ''}>Desativada</option><option value="true" ${config.enabled ? 'selected' : ''}>Ativada</option></select></label>
+        <label><span>Automação mensal</span><select class="select integrated-automation ${config.enabled ? 'on' : 'off'}" id="integrated_enabled" onchange="this.classList.toggle('on',this.value==='true');this.classList.toggle('off',this.value!=='true')"><option value="false" ${!config.enabled ? 'selected' : ''}>Desativada</option><option value="true" ${config.enabled ? 'selected' : ''}>Ativada</option></select></label>
         <label><span>Dia do mês</span><input class="input" id="integrated_day" type="number" min="1" max="28" value="${Number(config.report_day || 6)}"></label>
         <label><span>Horário</span><input class="input" id="integrated_time" type="time" value="${escapeAttr(config.report_time || '10:00')}"></label>
       </div>
@@ -5842,6 +5843,7 @@ function renderIntegratedReportPage(client) {
     </section>
     ${renderSpecificReport(clientId, bucket)}
     <section class="card"><div class="section-title"><div><h2>Histórico de relatórios</h2><small>Inclui os específicos enviados por aqui.</small></div></div>${renderIntegratedReportHistory(bucket.reports || [])}</section>
+    </div>
   `;
 }
 
@@ -7315,11 +7317,18 @@ function openCalendarPostContextMenu(event, postId) {
 
   state.postContextMenu = {
     x: Math.min(event.clientX, window.innerWidth - 260),
-    y: Math.min(event.clientY, window.innerHeight - 180),
+    y: event.clientY,
     postId: id
   };
 
   render({ skipAutoSync: true });
+
+  // Perto do rodapé, sobe o menu o quanto for preciso para caber inteiro.
+  const menu = document.querySelector('.calendar-context-menu');
+  if (menu && state.postContextMenu) {
+    state.postContextMenu.y = Math.max(8, Math.min(event.clientY, window.innerHeight - menu.offsetHeight - 8));
+    menu.style.top = state.postContextMenu.y + 'px';
+  }
 }
 
 function renderCalendarPostContextMenu() {
@@ -7329,6 +7338,7 @@ function renderCalendarPostContextMenu() {
   const ids = getSelectedCalendarPostIds();
   const count = ids.length || 1;
   const title = count === 1 ? '1 demanda selecionada' : `${count} demandas selecionadas`;
+  const hasDrive = Boolean(calendarContextPost()?.drive_folder_url);
 
   return `
     <div
@@ -7337,6 +7347,7 @@ function renderCalendarPostContextMenu() {
       onclick="event.stopPropagation()">
       <div class="calendar-context-title">${escapeHtml(title)}</div>
       <button onclick="openFirstSelectedCalendarPost()">Abrir demanda</button>
+      <button ${hasDrive ? '' : 'disabled title="Esta demanda ainda não tem pasta no Drive"'} onclick="openDriveForContextPost(event)">${hasDrive ? 'Abrir Drive' : 'Sem pasta no Drive'}</button>
       <button onclick="copyTitleForFirstSelectedPost()">Copiar título</button>
       <button onclick="copyPromptForFirstSelectedPostAndOpenChatGPT()">Copiar prompt + abrir ChatGPT</button>
       <button class="danger" onclick="deleteSelectedCalendarPosts()">Excluir ${count === 1 ? 'demanda' : 'demandas'}</button>
@@ -7348,6 +7359,19 @@ function renderCalendarPostContextMenu() {
 function closeCalendarPostContextMenu() {
   if (!state.postContextMenu) return;
   state.postContextMenu = null;
+  render({ skipAutoSync: true });
+}
+
+// A demanda em que a pessoa clicou com o botão direito, mesmo com várias selecionadas.
+function calendarContextPost() {
+  const id = String(state.postContextMenu?.postId || getSelectedCalendarPostIds()[0] || '');
+  return id ? getPosts().find(post => [post.registro_id, post.id].map(String).includes(id)) : null;
+}
+
+function openDriveForContextPost(event) {
+  const url = calendarContextPost()?.drive_folder_url;
+  state.postContextMenu = null;
+  openDriveLink(url, event);
   render({ skipAutoSync: true });
 }
 

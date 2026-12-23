@@ -68,3 +68,9 @@ As tabelas são criadas ao iniciar. Nenhuma variável nova é obrigatória. `N8N
 - As tabelas `finance_boxes`, `finance_movements` e `gravacoes` são **apagadas na primeira inicialização desta versão**, sem cópia.
 - `N8N_REPORT_WEBHOOK_URL` não é mais usada e pode sair do ambiente.
 - No N8N: ligado o aviso diário das 9h (só quando há problema); desligados "LEME Analytics V107.3.4" e "Relatórios - Envios de Relatórios".
+
+## V112.69.1
+
+- Gráficos do Instagram: a data do melhor dia e as datas embaixo do gráfico voltam a aparecer. A data e o número agora ficam separados na etiqueta.
+- **Relatório completo**: espaço entre os blocos, e **Automação mensal** em verde (ativada) ou vermelho (desativada).
+- Calendário: etiquetas de formato e situação em cor cheia. No botão direito, **Abrir Drive** abre a pasta da demanda.

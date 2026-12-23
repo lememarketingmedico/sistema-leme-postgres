@@ -63,10 +63,17 @@ function trend(current, previous, { lowerIsBetter = false, points = false } = {}
 const kpi = (label, value, help, extra = '', main = false) =>
   `<div class="kpi${main ? ' main' : ''}"><small>${esc(label)}</small><strong>${value}</strong>${extra}<p>${esc(help)}</p></div>`;
 
+// Melhor dia do gráfico: a data na cor do canal e o número em um retângulo branco ao lado.
+function peakTag(center, bottom, date, value, color, min, max) {
+  const dateWidth = date ? date.length * 6.2 + 15 : 3, valueWidth = value.length * 6.6 + 14, width = dateWidth + valueWidth + 3;
+  const left = Math.min(max - width, Math.max(min, center - width / 2)), top = bottom - 22, at = number => number.toFixed(1);
+  return `<g class="peak"><rect x="${at(left)}" y="${at(top)}" width="${at(width)}" height="22" rx="8" fill="${color}"/>${date ? `<text x="${at(left + dateWidth / 2 + 1)}" y="${at(top + 14.8)}" text-anchor="middle">${esc(date)}</text>` : ''}<rect x="${at(left + dateWidth)}" y="${at(top + 3)}" width="${at(valueWidth)}" height="16" rx="5.5" fill="#fff"/><text x="${at(left + dateWidth + valueWidth / 2)}" y="${at(top + 15)}" text-anchor="middle" style="fill:${color};font-size:11px">${esc(value)}</text></g>`;
+}
+
 function lineChart(points, color, { title, unit, height = 190 }) {
   const data = points.filter(point => has(point.value));
   if (data.length < 2) return '';
-  const width = 706, left = 46, right = 14, top = 30, bottom = 26;
+  const width = 706, left = 46, right = 14, top = 34, bottom = 26;
   const values = data.map(point => Number(point.value)), peak = Math.max(...values), peakIndex = values.indexOf(peak);
   const magnitude = 10 ** Math.max(0, String(Math.ceil(peak)).length - 2);
   const max = Math.max(4, Math.ceil(peak / magnitude / 4) * 4 * magnitude);
@@ -79,13 +86,13 @@ function lineChart(points, color, { title, unit, height = 190 }) {
   }).join('');
   const ticks = [...new Set([0, .25, .5, .75, 1].map(ratio => Math.round((data.length - 1) * ratio)))]
     .map(index => `<text x="${x(index).toFixed(1)}" y="${height - 7}" text-anchor="${index === 0 ? 'start' : index === data.length - 1 ? 'end' : 'middle'}">${esc(shortDate(data[index].date))}</text>`).join('');
-  const px = x(peakIndex), py = y(peak), labelX = Math.min(width - right - 52, Math.max(left + 52, px)), id = 'g' + color.slice(1) + height;
+  const px = x(peakIndex), py = y(peak), id = 'g' + color.slice(1) + height;
   return `<div class="panel"><h3>${esc(title)}</h3><svg class="chart" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">
     <defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${color}" stop-opacity=".28"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient></defs>
     <g class="grid">${grid}</g><polygon points="${left},${y(0).toFixed(1)} ${line} ${(width - right).toFixed(1)},${y(0).toFixed(1)}" fill="url(#${id})"/>
     <polyline points="${line}" fill="none" stroke="${color}" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
     <circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="5" fill="#fff" stroke="${color}" stroke-width="3"/>
-    <g class="peak"><rect x="${(labelX - 50).toFixed(1)}" y="${(py - 27).toFixed(1)}" width="100" height="18" rx="9" fill="${color}"/><text x="${labelX.toFixed(1)}" y="${(py - 14.5).toFixed(1)}" text-anchor="middle">${esc(shortDate(data[peakIndex].date))}: ${num(peak)}</text></g>
+    ${peakTag(px, py - 9, shortDate(data[peakIndex].date), num(peak), color, left, width - right)}
     ${ticks}</svg><p class="note">${esc(unit)}</p></div>`;
 }
 
@@ -104,7 +111,9 @@ const peakOf = points => points.reduce((best, point) => has(point.value) && (!be
 
 // ---------------------------------------------------------------- páginas de cada canal
 function instagramPages(data, previous = {}) {
-  const daily = rows(data.views_diarias_custom ?? data.views_daily), reach = rows(data.alcance_diario_custom ?? data.reach_daily);
+  // O Instagram chega do N8N com o dia em `label` (dd/mm), e não em `date`.
+  const days = list => rows(list).map(day => ({ date: day.date || day.label, value: day.value }));
+  const daily = days(data.views_diarias_custom ?? data.views_daily), reach = days(data.alcance_diario_custom ?? data.reach_daily);
   const best = peakOf(daily), balance = data.saldo_liquido;
   return [{
     channel: 'instagram', spread: daily.length > 1, title: 'Instagram', subtitle: 'Visibilidade e relacionamento com a audiência',

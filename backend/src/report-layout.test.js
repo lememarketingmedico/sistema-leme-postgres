@@ -42,3 +42,11 @@ test('completo: capa, canais presentes e visão geral; o ranking mostra Top 3 e 
 test('sem nenhuma parte: recusa em vez de gerar PDF vazio', () => {
   assert.throws(() => buildReportHtml({ client, competence: '2026-11', sources: {} }));
 });
+
+test('Instagram: usa o dia no formato que o N8N entrega', () => {
+  const views_diarias_custom = [{ label: '01/11', value: 5 }, { label: '02/11', value: 3191 }, { label: '03/11', value: 7 }];
+  const html = buildReportHtml({ client, competence: '2026-11', sources: { instagram: { ...instagram, views_diarias_custom, alcance_diario_custom: views_diarias_custom.map(day => ({ ...day, end_time: '2026-11-01T07:00:00+0000' })) } } });
+  assert.equal(html.match(/>02\/11<\/text><rect[^>]+fill="#fff"\/><text[^>]+>3\.191</g).length, 2);
+  assert.match(html, /O melhor dia foi 02\/11, com 3\.191 visualizações/);
+  assert.match(html, />01\/11<\/text>/);
+});
