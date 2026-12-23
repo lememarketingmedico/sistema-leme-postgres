@@ -588,7 +588,7 @@
           <label>Longitude do centro <input class="input" id="lr_info_lng" value="${a(cfg.grid_center_lng ?? cfg.profile_lng ?? '')}" placeholder="-48.000000"></label>
           <input type="hidden" id="lr_info_profile_lat" value="${a(cfg.profile_lat ?? '')}">
           <input type="hidden" id="lr_info_profile_lng" value="${a(cfg.profile_lng ?? '')}">
-          <label class="lr-check-card"><input type="checkbox" id="lr_info_monthly" ${cfg.monthly_enabled?'checked':''}><span><strong>Rodar automaticamente todo mês</strong><small>Gera o mapa do mês e envia o PDF no WhatsApp.</small></span></label>
+          <label class="lr-check-card"><input type="checkbox" id="lr_info_monthly" ${cfg.monthly_enabled?'checked':''}><span><strong>Rodar automaticamente todo mês</strong><small>Gera o mapa do mês, que entra no relatório completo do cliente.</small></span></label>
           <label>Dia da rodada mensal <input class="input" id="lr_info_monthly_day" type="number" min="1" max="28" value="${a(cfg.monthly_day || 5)}"></label>
         </div>
         <div id="lr_info_places_${a(id)}"></div>
@@ -817,7 +817,7 @@
         </div>
         <div class="lr-auto-row">
           <label class="lr-switch"><input type="checkbox" id="lr_monthly" ${cfg.monthly_enabled?'checked':''}><span></span></label>
-          <div><strong>Rodada mensal automática</strong><small>Quando ativa, roda o mapa todo mês e envia o PDF no WhatsApp.</small></div>
+          <div><strong>Rodada mensal automática</strong><small>Quando ativa, roda o mapa todo mês e guarda para o relatório completo.</small></div>
           <label class="lr-day">Dia <input class="input" id="lr_monthly_day" type="number" min="1" max="28" value="${a(cfg.monthly_day||5)}"></label>
           <button class="btn secondary small lr-whatsapp-run" type="button" onclick="localRadarRunAndSendWhatsApp()" ${cache.busy?'disabled':''}>${cache.busy?'Processando...':'Rodar e enviar no WhatsApp'}</button>
         </div>

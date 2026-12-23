@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { reportDecision, reportFileName, reportWindow, sectionState, sendAllState, splitSections } from './monthly-reports.js';
+import { chosenSections, reportCaption, reportDecision, reportFileName, reportWindow, sectionState, sendAllState, splitSections } from './monthly-reports.js';
 
 const config = { enabled: true, report_day: 6, report_time: '10:00' };
 const s = (...states) => Object.fromEntries(['instagram', 'google_business', 'local_radar', 'site_analytics'].map((key, i) => [key, { state: states[i], reason: 'motivo' }]));
@@ -47,4 +47,18 @@ test('enviar todos não repete quem já recebeu nem quem ficou em dúvida', () =
 test('nome do PDF baixado não leva acento nem símbolo', () => {
   assert.equal(reportFileName('Dra. Anna Vitória / "Teste"', '2026-11'), 'Relatorio Completo - Dra Anna Vitoria Teste - 2026-11.pdf');
   assert.equal(reportFileName('', '2026-11'), 'Relatorio Completo - Cliente - 2026-11.pdf');
+});
+
+test('relatório específico: só partes conhecidas, sempre na mesma ordem', () => {
+  assert.deepEqual(chosenSections('local_radar,instagram,outra'), ['instagram', 'local_radar']);
+  assert.deepEqual(chosenSections(['site_analytics']), ['site_analytics']);
+  assert.deepEqual(chosenSections(undefined), []);
+  assert.equal(reportFileName('João', '2026-11', 'Instagram e Site'), 'Relatorio Instagram e Site - Joao - 2026-11.pdf');
+});
+
+test('legenda do WhatsApp muda entre completo e específico', () => {
+  const base = { clientName: 'Dr. X', competence: '2026-11', included: [{ label: 'Instagram' }, { label: 'Local Radar' }] };
+  assert.match(reportCaption(base), /Relatório mensal completo — novembro de 2026/);
+  assert.match(reportCaption({ ...base, specific: true }), /^📄 \*Relatório de Instagram e Local Radar — novembro de 2026\*/);
+  assert.match(reportCaption({ ...base, missing: [{ label: 'Site' }] }), /ficou de fora Site/);
 });

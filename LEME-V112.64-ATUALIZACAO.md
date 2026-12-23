@@ -57,3 +57,14 @@ As tabelas são criadas ao iniciar. Nenhuma variável nova é obrigatória. `N8N
 - **Finanças** e **Gravações** saíram das telas, da API, da sincronização e do chat. As tabelas `finance_boxes`, `finance_movements` e `gravacoes` continuam no banco, sem uso. Gravação segue como tipo de evento da agenda.
 - O botão **Atualizar dados** saiu do menu. O sistema continua sincronizando sozinho, e **Sincronizar dados** está em Configurações.
 - O mapa da **Análise rápida** ficou mais alto.
+
+## V112.69
+
+- O layout dos relatórios agora é montado pelo sistema (`backend/src/report-layout.js`); o fluxo do N8N só converte em PDF, guarda no Drive e envia. O layout antigo continua no fluxo como reserva para versões anteriores.
+- **Só o relatório completo sai sozinho.** Local Radar, Instagram e site continuam sendo coletados todo mês, sem enviar PDF próprio.
+- **Relatório específico**: bloco recolhido na página **Relatório completo** do cliente. Escolha as partes e use **Baixar PDF** ou **Baixar e enviar no WhatsApp**. Não muda a composição nem conta como o envio do mês.
+- **GBP LEME** continua baixando e enviando o Local Radar, a análise rápida e os insights, com o layout novo. Se o N8N não responder, o download usa o PDF simples de antes.
+- Ranking: "Entre os 3 primeiros" passa a ser calculado, e a avaliação é buscada no Google. Em análises antigas, sem esse detalhe guardado, aparece "Entre os 10 primeiros".
+- As tabelas `finance_boxes`, `finance_movements` e `gravacoes` são **apagadas na primeira inicialização desta versão**, sem cópia.
+- `N8N_REPORT_WEBHOOK_URL` não é mais usada e pode sair do ambiente.
+- No N8N: ligado o aviso diário das 9h (só quando há problema); desligados "LEME Analytics V107.3.4" e "Relatórios - Envios de Relatórios".

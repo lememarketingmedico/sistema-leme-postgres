@@ -19,7 +19,6 @@ Para automações externas, o backend encaminha para o n8n usando variáveis de 
 - `N8N_DRIVE_WEBHOOK_URL`
 - `N8N_APPROVAL_WEBHOOK_URL`
 - `N8N_BLOG_WEBHOOK_URL`
-- `N8N_REPORT_WEBHOOK_URL`
 - `N8N_CRM_UPLOAD_WEBHOOK_URL`
 
 Assim, criar/editar/listar dados não depende mais das Data Tables do n8n.
@@ -58,7 +57,6 @@ Assim, criar/editar/listar dados não depende mais das Data Tables do n8n.
 - `POST /webhook/webhook-drive`
 - `POST /webhook/enviar-aprovacao`
 - `POST /webhook/enviar-blog`
-- `POST /webhook/enviar-relatorio`
 - `POST /webhook/crm-upload-anexo`
 
 ## Deploy no EasyPanel via GitHub
@@ -88,7 +86,6 @@ N8N_API_KEY=crie_uma_chave_forte
 N8N_DRIVE_WEBHOOK_URL=https://n8n.adati.app.br/webhook/webhook-drive
 N8N_APPROVAL_WEBHOOK_URL=https://n8n.adati.app.br/webhook/enviar-aprovacao
 N8N_BLOG_WEBHOOK_URL=https://n8n.adati.app.br/webhook/enviar-blog
-N8N_REPORT_WEBHOOK_URL=https://n8n.adati.app.br/webhook/enviar-relatorio
 N8N_CRM_UPLOAD_WEBHOOK_URL=https://n8n.adati.app.br/webhook/crm-upload-anexo
 TZ=America/Sao_Paulo
 ```

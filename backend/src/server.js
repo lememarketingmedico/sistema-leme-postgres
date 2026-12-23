@@ -42,7 +42,6 @@ for (const method of ['get', 'post', 'put', 'patch', 'delete']) {
 const PORT = Number(process.env.PORT || 3000);
 const realtimeClients = new Set();
 const DEFAULT_N8N_CHAT_WEBHOOK_URL = 'https://n8n.adati.app.br/webhook/chat-ia-leme-teste';
-const DEFAULT_N8N_ANALYTICS_REPORT_WEBHOOK = 'https://n8n.adati.app.br/webhook/leme-analytics-report';
 const DEFAULT_N8N_CALENDAR_GENERATION_WEBHOOK = 'https://n8n.adati.app.br/webhook/leme-criar-calendario-mensal';
 // Antes o navegador chamava estes dois direto. Agora passam pelo servidor, que exige login.
 const DEFAULT_N8N_LEME_CALENDAR_WEBHOOK = 'https://n8n.adati.app.br/webhook/criar-calendario-leme';
@@ -395,13 +394,6 @@ function validateAnalyticsPeriod(startValue, endValue, maxDays = 370) {
   const days = Math.floor((end - start) / 86400000) + 1;
   if (days > maxDays) fail(`O período máximo é de ${maxDays} dias.`);
   return { startDate, endDate, days };
-}
-
-function previousClosedMonth(reference = new Date()) {
-  const local = saoPauloParts(reference);
-  const start = new Date(Date.UTC(local.year, local.month - 2, 1));
-  const end = new Date(Date.UTC(local.year, local.month - 1, 0));
-  return { startDate: isoDateFromUtc(start), endDate: isoDateFromUtc(end), periodKey: isoDateFromUtc(start).slice(0, 7) };
 }
 
 function analyticsPeriodKey(startDate, endDate) {
@@ -1067,26 +1059,6 @@ function deliveryPublic(row) {
   };
 }
 
-async function createAnalyticsDelivery({
-  clientId, startDate, endDate, triggerType = 'manual', deliveryMode = 'whatsapp',
-  recipientType = 'leme_group', recipient = '', requestedBy = '', dedupeKey = null
-}) {
-  const result = await query(
-    `INSERT INTO analytics_report_deliveries
-      (client_id,start_date,end_date,trigger_type,delivery_mode,recipient_type,recipient,requested_by,status,dedupe_key)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9)
-     ON CONFLICT (dedupe_key) DO NOTHING
-     RETURNING *`,
-    [clientId, startDate, endDate, triggerType, deliveryMode, recipientType, recipient, requestedBy, dedupeKey]
-  );
-  if (result.rows[0]) return { created: true, delivery: result.rows[0] };
-  if (dedupeKey) {
-    const existing = await query('SELECT * FROM analytics_report_deliveries WHERE dedupe_key = $1 LIMIT 1', [dedupeKey]);
-    return { created: false, delivery: existing.rows[0] || null };
-  }
-  return { created: false, delivery: null };
-}
-
 async function updateAnalyticsDelivery(deliveryId, patch = {}) {
   const status = String(patch.status || '').trim();
   const allowedStatuses = ['pending', 'processing', 'sent', 'failed'];
@@ -1117,38 +1089,6 @@ async function updateAnalyticsDelivery(deliveryId, patch = {}) {
   );
   broadcastRealtime('analytics_report_deliveries', 'updated', String(delivery.id), { client_id: delivery.client_id, status: effectiveStatus });
   return delivery;
-}
-
-async function callAnalyticsN8n(delivery) {
-  const url = String(process.env.N8N_ANALYTICS_REPORT_WEBHOOK || DEFAULT_N8N_ANALYTICS_REPORT_WEBHOOK).trim();
-  const secret = String(process.env.N8N_LEME_SECRET || '').trim();
-  if (!secret) fail('Configure N8N_LEME_SECRET no backend.', 503);
-  let response;
-  try {
-    response = await fetchWithTimeout(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-LEME-N8N-KEY': secret },
-      body: JSON.stringify({
-        action: 'send_site_analytics_report',
-        trigger: delivery.trigger_type,
-        delivery_id: String(delivery.id),
-        client_id: delivery.client_id,
-        start_date: dateOnly(delivery.start_date),
-        end_date: dateOnly(delivery.end_date),
-        requested_by: delivery.requested_by
-      })
-    }, 10000);
-  } catch (error) {
-    await updateAnalyticsDelivery(delivery.id, { status: 'failed', error_code: 'n8n_unavailable', error_message: 'O n8n não respondeu ao pedido.' });
-    throw Object.assign(new Error('O n8n não respondeu ao pedido.'), { status: 502 });
-  }
-  const result = await response.json().catch(() => ({}));
-  if (!response.ok || result?.ok === false) {
-    const message = result?.error || result?.message || `O n8n respondeu ${response.status}.`;
-    await updateAnalyticsDelivery(delivery.id, { status: 'failed', error_code: 'n8n_rejected', error_message: message });
-    fail(message, 502);
-  }
-  return updateAnalyticsDelivery(delivery.id, { status: 'processing', n8n_execution_id: result.execution_id || '' });
 }
 
 app.get('/health', async (_req, res) => {
@@ -1225,7 +1165,7 @@ app.get('/api/system-health', async (_req, res) => {
   `);
   const sessions = await query(`SELECT COUNT(*)::int AS ativas FROM user_sessions WHERE revoked_at IS NULL AND expires_at > now()`);
   res.json(ok({
-    version: '112.68.0',
+    version: '112.69.0',
     banco: dbSize.rows[0],
     tabelas: tables.rows,
     sessoes_ativas: sessions.rows[0]?.ativas || 0,
@@ -1454,85 +1394,10 @@ app.get('/api/clients/:clientId/site-analytics/reports', async (req, res) => {
   res.json(ok({ reports: result.rows.map(deliveryPublic) }));
 });
 
-app.post('/api/clients/:clientId/site-analytics/reports/request', async (req, res) => {
-  const clientId = String(req.params.clientId || '');
-  await getClientRow(clientId);
-  await getClientIntegration(clientId, true);
-  const { startDate, endDate } = validateAnalyticsPeriod(req.body.start_date, req.body.end_date);
-  const requestedBy = String(req.auth?.usuario || req.auth?.colaborador_id || 'sistema');
-  const created = await createAnalyticsDelivery({
-    clientId,
-    startDate,
-    endDate,
-    triggerType: 'manual',
-    deliveryMode: 'whatsapp',
-    recipientType: 'leme_group',
-    recipient: '',
-    requestedBy
-  });
-  const delivery = await callAnalyticsN8n(created.delivery);
-  res.status(202).json(ok({ message: 'Relatório sendo processado.', delivery: deliveryPublic(delivery) }));
-});
-
-app.post('/api/clients/:clientId/site-analytics/reports/:deliveryId/resend', async (req, res) => {
-  const clientId = String(req.params.clientId || '');
-  await getClientRow(clientId);
-  await getClientIntegration(clientId, true);
-  const source = await query('SELECT * FROM analytics_report_deliveries WHERE id=$1 AND client_id=$2 LIMIT 1', [req.params.deliveryId, clientId]);
-  if (!source.rows[0]) fail('Relatório anterior não encontrado.', 404);
-  const previous = source.rows[0];
-  const created = await createAnalyticsDelivery({
-    clientId,
-    startDate: dateOnly(previous.start_date),
-    endDate: dateOnly(previous.end_date),
-    triggerType: 'manual',
-    deliveryMode: 'whatsapp',
-    recipientType: 'leme_group',
-    recipient: '',
-    requestedBy: String(req.auth?.usuario || req.auth?.colaborador_id || 'sistema')
-  });
-  const delivery = await callAnalyticsN8n(created.delivery);
-  res.status(202).json(ok({ message: 'Novo envio sendo processado.', delivery: deliveryPublic(delivery) }));
-});
-
-app.get('/api/automations/site-analytics/due-reports', async (_req, res) => {
+// O relatório só do site não sai mais sozinho: o site entra no relatório completo do mês.
+app.get('/api/automations/site-analytics/due-reports', (_req, res) => {
   const local = saoPauloParts();
-  const period = previousClosedMonth();
-  const eligible = await query(
-    `SELECT i.*
-     FROM client_integrations i
-     JOIN clientes c ON c.registro_id=i.client_id
-     WHERE i.report_automation_enabled=true
-       AND i.report_day=$1
-       AND i.report_time <= $2::time
-       AND c.status='Ativo'
-     ORDER BY c.nome_cliente`,
-    [local.day, local.time]
-  );
-  const reports = [];
-  for (const row of eligible.rows) {
-    const dedupeKey = `scheduled:${row.client_id}:${period.periodKey}`;
-    const created = await createAnalyticsDelivery({
-      clientId: row.client_id,
-      startDate: period.startDate,
-      endDate: period.endDate,
-      triggerType: 'scheduled',
-      deliveryMode: 'whatsapp',
-      recipientType: 'leme_group',
-      recipient: '',
-      requestedBy: 'n8n_schedule',
-      dedupeKey
-    });
-    if (!created.created) continue;
-    reports.push({
-      delivery_id: String(created.delivery.id),
-      client_id: row.client_id,
-      start_date: period.startDate,
-      end_date: period.endDate,
-      trigger: 'scheduled'
-    });
-  }
-  res.json(ok({ date: local.date, time: local.time, reports }));
+  res.json(ok({ date: local.date, time: local.time, reports: [] }));
 });
 
 app.get('/api/automations/site-analytics/report-context', async (req, res) => {
@@ -1968,7 +1833,6 @@ app.post('/webhook/webhook-drive', async (req, res) => {
 });
 app.post('/webhook/enviar-aprovacao', async (req, res) => res.json(await forwardToN8n('aprovacao', req.body, 'N8N_APPROVAL_WEBHOOK_URL')));
 app.post('/webhook/enviar-blog', async (req, res) => res.json(await forwardToN8n('blog', req.body, 'N8N_BLOG_WEBHOOK_URL')));
-app.post('/webhook/enviar-relatorio', async (req, res) => res.json(await forwardToN8n('relatorio', req.body, 'N8N_REPORT_WEBHOOK_URL')));
 registerLemeChat(app, {
   query, rateLimit, parseMoney: parseMoneyServer,
   fallback: async (req, res) => res.json(await forwardToN8n('ia-leme-chat', req.body, 'N8N_CHAT_WEBHOOK_URL'))
@@ -2795,6 +2659,7 @@ function radarCompetitors(map,totalPoints) {
       appearances:data.positions.length,
       totalPoints,
       appearancesPercent:Number((data.positions.length/Math.max(totalPoints,1)*100).toFixed(1)),
+      top3Percent:Number((data.positions.filter(n=>n<=3).length/Math.max(totalPoints,1)*100).toFixed(1)),
       top10Percent:Number((top10/Math.max(totalPoints,1)*100).toFixed(1)),
       isTarget:Boolean(data.isTarget)
     };
@@ -2868,6 +2733,30 @@ async function radarPlaceDetails(placeId){
     exact:true,
     score:999
   };
+}
+
+// Nota e número de avaliações de quem aparece no relatório. Busca uma vez por análise e guarda,
+// porque pedir isso ponto a ponto na busca do mapa sairia muito mais caro no Google.
+async function radarAddRatings(competitors=[],scanId=''){
+  if(!LOCAL_RADAR_GOOGLE_KEY) return competitors;
+  const wanted=competitors.filter((item,index)=>(index<18||item.isTarget)&&item.rating===undefined&&/^ChI/i.test(radarPlaceId(item.placeId)));
+  if(!wanted.length) return competitors;
+  const found=new Map();
+  await radarMapLimit(wanted,6,async item=>{
+    try{
+      const response=await fetchWithTimeout('https://places.googleapis.com/v1/places/'+encodeURIComponent(radarPlaceId(item.placeId)),{headers:{'X-Goog-Api-Key':LOCAL_RADAR_GOOGLE_KEY,'X-Goog-FieldMask':'rating,userRatingCount'}},8000);
+      if(!response.ok) return;
+      const json=await response.json();
+      found.set(item.placeId,{rating:json.rating??null,rating_count:json.userRatingCount??0});
+    }catch{}
+  });
+  if(!found.size) return competitors;
+  const rated=competitors.map(item=>found.has(item.placeId)?{...item,...found.get(item.placeId)}:item);
+  if(scanId){
+    await query('UPDATE local_radar_scans SET competitors=$2::jsonb WHERE id=$1',[scanId,JSON.stringify(rated)]);
+    await query('UPDATE local_radar_monthly_snapshots SET competitors=$2::jsonb WHERE scan_id=$1',[scanId,JSON.stringify(rated)]);
+  }
+  return rated;
 }
 
 async function radarFindPlaces(text, lat=null, lng=null, options={}) {
@@ -3512,7 +3401,7 @@ function localRadarChooseMapZoom(scan,width=640,height=430){
 
 async function fetchLocalRadarStaticMap(scan){
   if(!LOCAL_RADAR_GOOGLE_KEY) return null;
-  const width=640,height=430;
+  const width=640,height=500;
   const view=localRadarChooseMapZoom(scan,width,height);
   const url=new URL('https://maps.googleapis.com/maps/api/staticmap');
   url.searchParams.set('center',view.center.lat+','+view.center.lng);
@@ -3566,6 +3455,16 @@ function localRadarPdfSafeText(value){
     .replace(/\u00A0/g,' ')
     .replace(/\s+/g,' ')
     .trim();
+}
+
+// Mesmo layout do relatório mensal. Se o N8N estiver fora do ar, sai o PDF simples montado aqui,
+// para o botão de baixar e o envio do GBP LEME nunca pararem.
+async function localRadarPdf(scan,client,mapImageBuffer,performance=null,monthlySnapshot=null){
+  try{return await monthlyReports.radarPdf({scan,client,performance,snapshot:monthlySnapshot});}
+  catch(error){
+    console.warn('Local Radar: PDF simples no lugar do layout novo:',error.message);
+    return buildLocalRadarPdf(scan,client,mapImageBuffer,performance,monthlySnapshot);
+  }
 }
 
 async function buildLocalRadarPdf(scan,client,mapImageBuffer,performance=null,monthlySnapshot=null){
@@ -3921,7 +3820,7 @@ app.post('/api/local-radar/scans/:scanId/report.pdf',async(req,res)=>{
   const mapImageBuffer=localRadarDataUrlToBuffer(asJson(req.body).map_image);
   const performance=scan.client_id?await googleBusinessPerformanceForClient(scan.client_id,'',scan.created_at||scan.createdAt):null;
   const monthlySnapshot=scan.client_id?(await query('SELECT * FROM local_radar_monthly_snapshots WHERE scan_id=$1 ORDER BY generated_at DESC LIMIT 1',[scan.id])).rows[0]||null:null;
-  const pdf=await buildLocalRadarPdf(scan,client,mapImageBuffer,performance,monthlySnapshot);
+  const pdf=await localRadarPdf(scan,client,mapImageBuffer,performance,monthlySnapshot);
   const monthLabel=localRadarMonthYearLabel('',scan.created_at||scan.createdAt);
   const fileName=localRadarPdfFileName('Relatorio Local Radar - '+String(client.nome_cliente||scan.target_name||'Cliente')+(monthLabel?' - '+monthLabel:''))+'.pdf';
   res.setHeader('Content-Type','application/pdf');
@@ -3954,7 +3853,7 @@ async function sendLocalRadarMonthlyReportToN8n(report,scan,options={}){
   const monthLabel=localRadarMonthYearLabel(competence,canonicalScan.created_at||canonicalScan.createdAt);
   const monthlySnapshot=await localRadarBuildMonthlySnapshot(report.client_id||canonicalScan.client_id,canonicalScan,competence,{refresh:automatic});
   const performance=monthlySnapshot.gbp||{};
-  const pdf=await buildLocalRadarPdf(canonicalScan,client,null,performance,monthlySnapshot);
+  const pdf=await localRadarPdf(canonicalScan,client,null,performance,monthlySnapshot);
   const googleMapsUrl=(
     canonicalScan.place_id
       ? 'https://www.google.com/maps/search/?api=1&query_place_id='+encodeURIComponent(canonicalScan.place_id)
@@ -4055,29 +3954,28 @@ async function runLocalRadarMonthlyAutomation(){
   try{
     await ensureLocalRadarTables();
     const local=saoPauloParts(),monthKey=localRadarClosedCompetenceKey();
-    const deliver=async(clientId,report,scan)=>{
+    const store=async(clientId,report,scan)=>{
       try{
-        await sendLocalRadarMonthlyReportToN8n(report,scan,{executionMode:'monthly_automatic'});
-        await query("UPDATE local_radar_reports SET delivery_status='sent',delivery_attempts=delivery_attempts+1 WHERE id=$1",[report.id]);
-        console.log('Local Radar mensal enviado ao WhatsApp:',clientId,monthKey);
-      }catch(deliveryError){
-        // Sem resposta do N8N não dá para saber se o PDF saiu: nesse caso não repete sozinho.
-        const unsure=/fetch failed|timeout|aborted/i.test(deliveryError.message)&&!['ECONNREFUSED','ENOTFOUND'].includes(deliveryError.cause?.code);
-        await query("UPDATE local_radar_reports SET delivery_status=$2,delivery_attempts=delivery_attempts+1 WHERE id=$1",[report.id,unsure?'uncertain':'failed']);
-        console.error('Local Radar mensal WhatsApp:',clientId,deliveryError.message);
+        // O PDF não sai mais sozinho: estes números entram no relatório completo do mês.
+        await localRadarBuildMonthlySnapshot(clientId,await localRadarCanonicalizeScan(scan),monthKey,{refresh:true});
+        await query("UPDATE local_radar_reports SET delivery_status='stored',delivery_attempts=delivery_attempts+1 WHERE id=$1",[report.id]);
+        console.log('Local Radar mensal guardado para o relatório completo:',clientId,monthKey);
+      }catch(storeError){
+        await query("UPDATE local_radar_reports SET delivery_status='failed',delivery_attempts=delivery_attempts+1 WHERE id=$1",[report.id]);
+        console.error('Local Radar mensal:',clientId,storeError.message);
       }
     };
-    // Envio que o N8N recusou volta a ser tentado, com a mesma análise já paga.
+    // O que não conseguiu ser guardado volta a ser tentado, com a mesma análise já paga.
     const retry=await query("SELECT r.*,to_jsonb(s.*) AS scan_row FROM local_radar_reports r JOIN local_radar_scans s ON s.id=r.scan_id JOIN local_radar_configs c ON c.client_id=r.client_id WHERE c.monthly_enabled=true AND r.month_key=$1 AND r.delivery_status='failed' AND r.delivery_attempts<3",[monthKey]);
     for(const {scan_row:row,...report} of retry.rows){
-      await deliver(report.client_id,report,{...row,center:{lat:Number(row.center_lat),lng:Number(row.center_lng)}});
+      await store(report.client_id,report,{...row,center:{lat:Number(row.center_lat),lng:Number(row.center_lng)}});
     }
     const due=await query("SELECT c.client_id FROM local_radar_configs c WHERE c.monthly_enabled=true AND c.monthly_day <= $1 AND c.place_id <> '' AND c.keyword <> '' AND NOT EXISTS (SELECT 1 FROM local_radar_reports r WHERE r.client_id=c.client_id AND r.month_key=$2)",[local.day,monthKey]);
     for(const row of due.rows){
       try{
         const scan=await radarRunScan({client_id:row.client_id});
         const report=await radarCreateReport(row.client_id,scan,monthKey);
-        await deliver(row.client_id,report,scan);
+        await store(row.client_id,report,scan);
       }catch(error){
         console.error('Local Radar mensal:',row.client_id,error.message);
       }
@@ -4093,7 +3991,7 @@ const monthlyReports = registerMonthlyReports(app, {
   getClientRow, getClientIntegration, analyticsBundleForReport,
   ensureLocalRadarTables, localRadarExactMonthRange, localRadarResolveCompetence, localRadarClosedCompetenceKey, localRadarShiftMonthKey,
   googleBusinessPerformanceForClient, googleBusinessProfileSnapshotForClient, googleBusinessReviewsSnapshotForClient, googleBusinessConnectionState,
-  radarRunScan, localRadarCanonicalizeScan, localRadarBuildMonthlySnapshot, fetchLocalRadarStaticMap, localRadarStaticMapPoint
+  radarRunScan, localRadarCanonicalizeScan, localRadarBuildMonthlySnapshot, fetchLocalRadarStaticMap, localRadarStaticMapPoint, radarAddRatings
 });
 
 registerCalendarMcp(app, {
@@ -4271,4 +4169,4 @@ await repairCrudWrapperRows();
 await repairPlaintextPasswords();
 await repairPlaintextClientSecrets();
 await seedIfEmpty();
-app.listen(PORT, () => console.log(`Sistema LEME v112.68.0 rodando na porta ${PORT} com LEME Studio`));
+app.listen(PORT, () => console.log(`Sistema LEME v112.69.0 rodando na porta ${PORT} com LEME Studio`));

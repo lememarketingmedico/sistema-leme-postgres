@@ -28,7 +28,6 @@ O navegador chama o backend:
 /webhook/webhook-drive
 /webhook/enviar-aprovacao
 /webhook/enviar-blog
-/webhook/enviar-relatorio
 /webhook/crm-upload-anexo
 ```
 
@@ -38,7 +37,6 @@ O backend encaminha para o n8n usando as variáveis de ambiente:
 N8N_DRIVE_WEBHOOK_URL=https://n8n.adati.app.br/webhook/webhook-drive
 N8N_APPROVAL_WEBHOOK_URL=https://n8n.adati.app.br/webhook/enviar-aprovacao
 N8N_BLOG_WEBHOOK_URL=https://n8n.adati.app.br/webhook/enviar-blog
-N8N_REPORT_WEBHOOK_URL=https://n8n.adati.app.br/webhook/enviar-relatorio
 N8N_CRM_UPLOAD_WEBHOOK_URL=https://n8n.adati.app.br/webhook/crm-upload-anexo
 ```
 
@@ -91,7 +89,6 @@ N8N_API_KEY=uma_chave_forte
 N8N_DRIVE_WEBHOOK_URL=https://n8n.adati.app.br/webhook/webhook-drive
 N8N_APPROVAL_WEBHOOK_URL=https://n8n.adati.app.br/webhook/enviar-aprovacao
 N8N_BLOG_WEBHOOK_URL=https://n8n.adati.app.br/webhook/enviar-blog
-N8N_REPORT_WEBHOOK_URL=https://n8n.adati.app.br/webhook/enviar-relatorio
 N8N_CRM_UPLOAD_WEBHOOK_URL=https://n8n.adati.app.br/webhook/crm-upload-anexo
 ```
 

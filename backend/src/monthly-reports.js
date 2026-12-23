@@ -2,6 +2,7 @@
 // e entrega um único PDF com tudo o que o cliente tem conectado.
 import crypto from 'crypto';
 import { healthText, reportHealth } from './report-health.js';
+import { buildReportHtml, periodLabel } from './report-layout.js';
 
 export const REPORT_SOURCES = {
   instagram: 'Instagram',
@@ -64,9 +65,24 @@ export function sendAllState({ canSend, alreadySent, delivery }) {
 }
 
 // Nome do arquivo baixado, sem acento nem símbolo que o Windows recuse.
-export function reportFileName(name = '', competence = '') {
-  const clean = String(name).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9 -]+/g, ' ').replace(/\s+/g, ' ').trim();
-  return `Relatorio Completo - ${clean || 'Cliente'} - ${competence}.pdf`;
+export function reportFileName(name = '', competence = '', kind = 'Completo') {
+  const plain = text => String(text).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9 -]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return `Relatorio ${plain(kind)} - ${plain(name) || 'Cliente'} - ${competence}.pdf`;
+}
+
+const joinNames = names => names.length > 1 ? names.slice(0, -1).join(', ') + ' e ' + names.at(-1) : names[0] || '';
+
+// Partes escolhidas no relatório específico, sempre na mesma ordem. Vazio = relatório completo.
+export function chosenSections(value) {
+  const asked = Array.isArray(value) ? value.map(String) : String(value || '').split(',');
+  return SOURCE_KEYS.filter(key => asked.includes(key));
+}
+
+// Texto que acompanha o PDF no grupo.
+export function reportCaption({ clientName, competence, included, missing = [], specific = false }) {
+  const names = joinNames(included.map(item => item.label)), month = periodLabel(competence);
+  return (specific ? `📄 *Relatório de ${names} — ${month}*\n\nSegue o relatório de *${clientName}*.` : `📊 *Relatório mensal completo — ${month}*\n\nSegue o relatório de *${clientName}*, com ${names} em um único PDF.`)
+    + (missing.length ? `\n\n⚠️ Aviso interno: ficou de fora ${joinNames(missing.map(item => item.label))}, porque os dados não chegaram a tempo.` : '') + '\n\nLEME Marketing Médico';
 }
 
 // O N8N às vezes devolve o erro embrulhado, como 409 - "{\"ok\":false,\"error\":\"...\"}". Mostra só o texto.
@@ -82,7 +98,7 @@ export function registerMonthlyReports(app, deps) {
     getClientRow, getClientIntegration, analyticsBundleForReport,
     ensureLocalRadarTables, localRadarExactMonthRange, localRadarResolveCompetence, localRadarClosedCompetenceKey, localRadarShiftMonthKey,
     googleBusinessPerformanceForClient, googleBusinessProfileSnapshotForClient, googleBusinessReviewsSnapshotForClient, googleBusinessConnectionState,
-    radarRunScan, localRadarCanonicalizeScan, localRadarBuildMonthlySnapshot, fetchLocalRadarStaticMap, localRadarStaticMapPoint
+    radarRunScan, localRadarCanonicalizeScan, localRadarBuildMonthlySnapshot, fetchLocalRadarStaticMap, localRadarStaticMapPoint, radarAddRatings
   } = deps;
 
   function reportRange(competence = '') {
@@ -121,6 +137,7 @@ export function registerMonthlyReports(app, deps) {
       error_message: readableError(row.error_message), file_reference: String(row.file_reference || ''),
       drive_file_id: String(row.drive_file_id || ''), attempts: Number(row.attempts || 0),
       missing: Array.isArray(row.missing) ? row.missing : [],
+      sections: chosenSections(row.sections).map(key => REPORT_SOURCES[key]),
       sent_at: row.sent_at || null, created_at: row.created_at || null, updated_at: row.updated_at || null
     };
   }
@@ -200,7 +217,7 @@ export function registerMonthlyReports(app, deps) {
         : state === 'failed' ? (row?.detail || fact.wait)
           : state === 'waiting' ? fact.wait : '';
       sections[key] = {
-        label: REPORT_SOURCES[key], selected, available: state === 'ready', connected: fact.connected, state, running, reason,
+        label: REPORT_SOURCES[key], selected, has_data: fact.available, available: state === 'ready', connected: fact.connected, state, running, reason,
         warning: state === 'ready' && ['warning', 'failed'].includes(row?.status) ? row.detail : '',
         last_attempt_at: row?.last_attempt_at || null
       };
@@ -399,8 +416,36 @@ export function registerMonthlyReports(app, deps) {
     };
   }
 
+  // Perfil, concorrentes com avaliação e mudança de lugar, e mapa: usado no mensal e nos PDFs do Local Radar.
+  async function radarSource({ scan = {}, competitors = [], comparison = {} }) {
+    const before = new Map((comparison.competitors || []).map(item => [String(item.placeId || ''), item.previous_rank]));
+    const rated = await radarAddRatings(competitors, scan.id).catch(error => { console.warn('Local Radar, avaliações:', error.message); return competitors; });
+    return {
+      radar: scan, comparison: comparison.radar || {}, map: await mapPayload(scan),
+      competitors: rated.map((item, index) => ({ ...item, current_rank: index + 1, previous_rank: before.get(String(item.placeId || '')) ?? null }))
+    };
+  }
+
+  // Números do mês anterior, para mostrar o que subiu e o que caiu.
+  async function previousSources(clientId, competence) {
+    const range = reportRange(localRadarShiftMonthKey(competence, -1));
+    const [instagram, google, radar, site] = await Promise.all([
+      query('SELECT data FROM integrated_instagram_snapshots WHERE client_id=$1 AND competence=$2 LIMIT 1', [clientId, range.competence]),
+      query('SELECT data FROM integrated_google_snapshots WHERE client_id=$1 AND competence=$2 LIMIT 1', [clientId, range.competence]),
+      radarSnapshot(clientId, range.competence),
+      query('SELECT data FROM analytics_snapshots WHERE client_id=$1 AND start_date=$2 AND end_date=$3 AND is_closed=true LIMIT 1', [clientId, range.startDate, range.endDate])
+    ]);
+    return {
+      instagram: instagram.rows[0]?.data || {}, site_analytics: site.rows[0]?.data || {},
+      google_business: google.rows[0]?.data || (radar?.gbp?.available === true ? { performance: radar.gbp } : {})
+    };
+  }
+
+  // No relatório específico vale o que foi escolhido na hora, sem mexer na composição do automático.
+  const withSections = (config, sections) => sections.length ? { ...config, ...Object.fromEntries(SOURCE_KEYS.map(key => [CONFIG_FIELD[key], sections.includes(key)])) } : config;
+
   async function reportContext(delivery) {
-    const config = await reportConfig(delivery.client_id);
+    const sections = chosenSections(delivery.sections), config = withSections(await reportConfig(delivery.client_id), sections);
     let source = await availability(delivery.client_id, delivery.competence, config);
     // O site é rápido: vale uma última tentativa na hora de montar.
     if (source.sections.site_analytics.connected && ['waiting', 'failed'].includes(source.sections.site_analytics.state)) {
@@ -412,8 +457,21 @@ export function registerMonthlyReports(app, deps) {
       error.status = 409; error.code = 'no_sources'; throw error;
     }
     const has = key => source.sections[key].state === 'ready';
-    const { client, radar, data } = source;
+    const { client, radar, data } = source, competence = source.range.competence;
+    const sources = {
+      instagram: has('instagram') ? data.instagram : null,
+      google_business: has('google_business') ? data.google : null,
+      local_radar: has('local_radar') ? await radarSource({ scan: radar.radar, competitors: radar.competitors || [], comparison: radar.comparison || {} }) : null,
+      site_analytics: has('site_analytics') ? data.site : null
+    };
+    const html = buildReportHtml({ client, competence, sources, previous: await previousSources(delivery.client_id, competence) });
+    // O mapa já está dentro do HTML; não precisa viajar duas vezes.
+    if (sources.local_radar?.map) delete sources.local_radar.map.data_base64;
     return {
+      html, file_name: reportFileName(client.nome_cliente, competence, sections.length ? joinNames(source.ready.map(item => item.label)) : 'Completo'),
+      caption: reportCaption({ clientName: client.nome_cliente || 'cliente', competence, included: source.ready, missing: source.missing, specific: sections.length > 0 }),
+      // Só o relatório completo vai para a pasta do mês no Drive.
+      save_to_drive: !sections.length && delivery.trigger_type !== 'download',
       delivery: deliveryPublic(delivery), config,
       period: { competence: source.range.competence, start_date: source.range.startDate, end_date: source.range.endDate },
       client: {
@@ -421,13 +479,7 @@ export function registerMonthlyReports(app, deps) {
         instagram: client.instagram || client.conta_instagram || '', site_url: source.integration?.site_url || client.site_url || '',
         drive_folder_id: client.drive_folder_id || client.banco_google || '', logo_url: client.logo_url || '', telefone: client.telefone_doutor || client.telefone || ''
       },
-      sources: {
-        instagram: has('instagram') ? data.instagram : null,
-        google_business: has('google_business') ? { ...data.google, comparison: radar?.comparison?.gbp || {} } : null,
-        local_radar: has('local_radar') ? { radar: radar.radar || {}, competitors: radar.competitors || [], comparison: radar.comparison?.radar || {}, map: await mapPayload(radar.radar) } : null,
-        site_analytics: has('site_analytics') ? data.site : null
-      },
-      included: source.ready, missing: source.missing, availability: source.sections, generated_at: nowIso()
+      sources, included: source.ready, missing: source.missing, availability: source.sections, generated_at: nowIso()
     };
   }
 
@@ -475,7 +527,7 @@ export function registerMonthlyReports(app, deps) {
     // Pedido manual que o N8N não recebeu na hora sai aqui, na checagem de 15 em 15 minutos.
     const manual = await query(
       `UPDATE integrated_report_deliveries SET attempts=attempts+1,updated_at=now()
-       WHERE trigger_type='manual' AND status='pending' AND attempts < 3 AND created_at > now()-interval '1 day'
+       WHERE trigger_type IN ('manual','specific') AND status='pending' AND attempts < 3 AND created_at > now()-interval '1 day'
          AND updated_at < now()-interval '2 minutes' RETURNING *`
     );
     for (const row of manual.rows) reports.push({ delivery_id: String(row.id), client_id: row.client_id, competence: row.competence });
@@ -484,7 +536,7 @@ export function registerMonthlyReports(app, deps) {
       try {
         const config = await reportConfig(clientId), window = reportWindow(config.report_day);
         if (!config.enabled || local.day < window.start || local.day > window.end) continue;
-        const done = await query("SELECT 1 FROM integrated_report_deliveries WHERE client_id=$1 AND competence=$2 AND status='sent' AND (trigger_type='scheduled' OR missing='[]'::jsonb) LIMIT 1", [clientId, range.competence]);
+        const done = await query("SELECT 1 FROM integrated_report_deliveries WHERE client_id=$1 AND competence=$2 AND status='sent' AND (trigger_type='scheduled' OR (trigger_type='manual' AND missing='[]'::jsonb)) LIMIT 1", [clientId, range.competence]);
         if (done.rows[0]) continue;
         const { sections } = await availability(clientId, range.competence, config);
         if (reportDecision({ day: local.day, time: local.time, config, sections }) !== 'send') continue;
@@ -495,17 +547,24 @@ export function registerMonthlyReports(app, deps) {
     return { date: local.date, time: local.time, reports };
   }
 
-  async function requestDelivery(clientId, competence, { allowPartial = false, requestedBy = 'sistema' } = {}) {
-    const range = reportRange(competence), config = await reportConfig(clientId);
-    const source = await availability(clientId, range.competence, config);
+  // Confere se dá para montar. No específico, tudo o que foi escolhido precisa ter dados.
+  async function readySource(clientId, competence, sections) {
+    const source = await availability(clientId, competence, withSections(await reportConfig(clientId), sections));
+    const absent = sections.filter(key => source.sections[key].state !== 'ready').map(key => REPORT_SOURCES[key]);
+    if (absent.length) fail('Ainda não há dados deste mês de ' + joinNames(absent) + '.', 409);
     if (!source.ready.length) fail('Ainda não há dados deste mês para montar o relatório.', 409);
+    return source;
+  }
+
+  async function requestDelivery(clientId, competence, { allowPartial = false, requestedBy = 'sistema', sections = [] } = {}) {
+    const range = reportRange(competence), source = await readySource(clientId, range.competence, sections), type = sections.length ? 'specific' : 'manual';
     if (source.missing.length && !allowPartial) fail('Ainda falta: ' + source.missing.map(item => item.label).join(', ') + '.', 409);
-    const busy = await query("SELECT 1 FROM integrated_report_deliveries WHERE client_id=$1 AND competence=$2 AND status IN ('pending','processing') AND updated_at > now()-interval '10 minutes' LIMIT 1", [clientId, range.competence]);
+    const busy = await query("SELECT 1 FROM integrated_report_deliveries WHERE client_id=$1 AND competence=$2 AND status IN ('pending','processing') AND updated_at > now()-interval '10 minutes' AND sections=$3::jsonb LIMIT 1", [clientId, range.competence, JSON.stringify(sections)]);
     if (busy.rows[0]) fail('Este relatório já está sendo gerado. Aguarde alguns minutos.', 409);
     const created = await query(
-      `INSERT INTO integrated_report_deliveries (id,client_id,competence,start_date,end_date,trigger_type,requested_by,status)
-       VALUES ($1,$2,$3,$4,$5,'manual',$6,'pending') RETURNING *`,
-      [crypto.randomUUID(), clientId, range.competence, range.startDate, range.endDate, requestedBy]
+      `INSERT INTO integrated_report_deliveries (id,client_id,competence,start_date,end_date,trigger_type,requested_by,status,sections)
+       VALUES ($1,$2,$3,$4,$5,$7,$6,'pending',$8::jsonb) RETURNING *`,
+      [crypto.randomUUID(), clientId, range.competence, range.startDate, range.endDate, requestedBy, type, JSON.stringify(sections)]
     );
     const delivery = created.rows[0];
     const url = String(process.env.N8N_INTEGRATED_REPORT_WEBHOOK || DEFAULT_REPORT_WEBHOOK).trim();
@@ -527,22 +586,26 @@ export function registerMonthlyReports(app, deps) {
   // ---------------------------------------------------------------- baixar sem enviar
   // O N8N monta o mesmo PDF do WhatsApp e devolve aqui. Nada é enviado, salvo no Drive ou marcado como entregue.
   const downloads = new Map();
-  async function downloadReport(clientId, competence) {
-    const range = reportRange(competence), source = await availability(clientId, range.competence, await reportConfig(clientId));
-    if (!source.ready.length) fail('Ainda não há dados deste mês para montar o relatório.', 409);
-    if ([...downloads.values()].some(item => item.client_id === clientId && item.competence === range.competence)) fail('Este PDF já está sendo preparado. Aguarde um instante.', 409);
-    const id = 'download-' + crypto.randomUUID();
-    const refused = new Promise((_resolve, reject) => {
-      downloads.set(id, { id, client_id: clientId, competence: range.competence, start_date: range.startDate, end_date: range.endDate, trigger_type: 'download', status: 'processing', reject });
-    });
+  async function downloadReport(clientId, competence, sections = []) {
+    const range = reportRange(competence);
+    const source = await readySource(clientId, range.competence, sections), key = [clientId, range.competence, ...sections].join('|');
+    if ([...downloads.values()].some(item => item.key === key)) fail('Este PDF já está sendo preparado. Aguarde um instante.', 409);
+    const file = await renderPdf({ key, client_id: clientId, competence: range.competence, start_date: range.startDate, end_date: range.endDate, sections });
+    return { file, name: reportFileName(source.client.nome_cliente, range.competence, sections.length ? joinNames(source.ready.map(item => item.label)) : 'Completo') };
+  }
+
+  // request.html já vem pronto nos PDFs do Local Radar; no mensal, o conteúdo é montado quando o N8N pergunta.
+  async function renderPdf(request, timeout = 120000) {
+    const { client_id: clientId, competence } = request, id = 'download-' + crypto.randomUUID();
+    const refused = new Promise((_resolve, reject) => { downloads.set(id, { ...request, id, trigger_type: 'download', status: 'processing', reject }); });
     refused.catch(() => {});
     const url = String(process.env.N8N_INTEGRATED_REPORT_WEBHOOK || DEFAULT_REPORT_WEBHOOK).trim().replace(/\/+$/, '') + '-pdf';
     const generate = async () => {
       let response;
       try {
         response = await fetchWithTimeout(url, { method: 'POST', headers: n8nHeaders(), body: JSON.stringify({
-          action: 'download_integrated_report', delivery_id: id, client_id: clientId, competence: range.competence, trigger: 'download'
-        }) }, 120000);
+          action: 'download_integrated_report', delivery_id: id, client_id: clientId, competence, trigger: 'download'
+        }) }, timeout);
       } catch { fail('O N8N não respondeu a tempo. Tente baixar de novo em um minuto.', 502); }
       const file = Buffer.from(await response.arrayBuffer());
       if (response.ok && file.subarray(0, 5).toString('latin1') === '%PDF-') return file;
@@ -551,10 +614,20 @@ export function registerMonthlyReports(app, deps) {
       await new Promise(resolve => setTimeout(resolve, 1500));
       fail('O N8N não devolveu o PDF. Tente de novo em um minuto.', 502);
     };
-    try {
-      const file = await Promise.race([generate(), refused]);
-      return { file, name: reportFileName(source.client.nome_cliente, range.competence) };
-    } finally { downloads.delete(id); }
+    try { return await Promise.race([generate(), refused]); } finally { downloads.delete(id); }
+  }
+
+  // PDF de uma análise do Local Radar (GBP LEME), com o mesmo layout dos demais.
+  async function radarPdf({ scan, client, performance, snapshot }) {
+    const comparison = snapshot?.comparison || {}, gbp = comparison.gbp || {};
+    const earlier = key => gbp[key]?.available ? gbp[key].previous : null;
+    const day = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeZone: 'America/Sao_Paulo' }).format(new Date(scan.created_at || scan.createdAt || Date.now()));
+    const html = buildReportHtml({
+      client, note: snapshot?.competence ? periodLabel(snapshot.competence) : 'Análise de ' + day,
+      sources: { google_business: performance?.available ? { performance } : null, local_radar: await radarSource({ scan, competitors: scan.competitors || [], comparison }) },
+      previous: { google_business: { performance: { impressions: { total: earlier('impressions') }, actions: { total: earlier('interactions'), calls: earlier('calls'), directions: earlier('directions') } } } }
+    });
+    return renderPdf({ html, key: 'radar|' + scan.id, client_id: String(scan.client_id || 'analise-rapida'), competence: snapshot?.competence || localRadarClosedCompetenceKey() }, 60000);
   }
 
   // ---------------------------------------------------------------- enviar todos
@@ -572,7 +645,7 @@ export function registerMonthlyReports(app, deps) {
     (async () => {
       for (const clientId of [...waiting]) {
         try {
-          const now = await query("SELECT 1 FROM integrated_report_deliveries WHERE client_id=$1 AND competence=$2 AND status='sent' LIMIT 1", [clientId, range.competence]);
+          const now = await query("SELECT 1 FROM integrated_report_deliveries WHERE client_id=$1 AND competence=$2 AND status='sent' AND trigger_type<>'specific' LIMIT 1", [clientId, range.competence]);
           if (now.rows[0]) continue;
           const { delivery, queued } = await requestDelivery(clientId, range.competence, { allowPartial: true, requestedBy });
           waiting.delete(clientId);
@@ -620,18 +693,22 @@ export function registerMonthlyReports(app, deps) {
   app.post('/api/clients/:clientId/integrated-report/request', async (req, res) => {
     const clientId = String(req.params.clientId || ''), body = asJson(req.body); await getClientRow(clientId);
     if (sendingAll?.waiting.has(clientId)) fail('Este relatório já está na fila de envio.', 409);
+    const sections = chosenSections(body.sections);
+    if (body.sections !== undefined && !sections.length) fail('Escolha pelo menos uma parte do relatório.');
     const { delivery, queued } = await requestDelivery(clientId, String(body.competence || ''), {
-      allowPartial: booleanValue(body.allow_partial, false), requestedBy: String(req.auth?.usuario || req.auth?.colaborador_id || 'sistema')
+      sections, allowPartial: booleanValue(body.allow_partial, false), requestedBy: String(req.auth?.usuario || req.auth?.colaborador_id || 'sistema')
     });
     res.status(202).json(ok({
-      queued, message: queued ? 'O N8N não respondeu agora. O relatório ficou na fila e sai em até 15 minutos.' : 'Relatório completo sendo gerado e enviado.',
+      queued, message: queued ? 'O N8N não respondeu agora. O relatório ficou na fila e sai em até 15 minutos.' : sections.length ? 'Relatório sendo gerado e enviado.' : 'Relatório completo sendo gerado e enviado.',
       delivery: deliveryPublic(delivery)
     }));
   });
 
   app.get('/api/clients/:clientId/integrated-report/pdf', async (req, res) => {
     const clientId = String(req.params.clientId || ''); await getClientRow(clientId);
-    const { file, name } = await downloadReport(clientId, String(req.query.competence || ''));
+    const sections = chosenSections(req.query.sections);
+    if (req.query.sections !== undefined && !sections.length) fail('Escolha pelo menos uma parte do relatório.');
+    const { file, name } = await downloadReport(clientId, String(req.query.competence || ''), sections);
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
     res.setHeader('Cache-Control', 'no-store');
@@ -661,8 +738,8 @@ export function registerMonthlyReports(app, deps) {
 
   async function clientsOverview(range) {
     const clients = [];
-    const latest = await query('SELECT DISTINCT ON (client_id) * FROM integrated_report_deliveries WHERE competence=$1 ORDER BY client_id, created_at DESC', [range.competence]);
-    const sent = await query("SELECT DISTINCT client_id FROM integrated_report_deliveries WHERE competence=$1 AND status='sent'", [range.competence]);
+    const latest = await query('SELECT DISTINCT ON (client_id) * FROM integrated_report_deliveries WHERE competence=$1 AND trigger_type<>\'specific\' ORDER BY client_id, created_at DESC', [range.competence]);
+    const sent = await query("SELECT DISTINCT client_id FROM integrated_report_deliveries WHERE competence=$1 AND status='sent' AND trigger_type<>'specific'", [range.competence]);
     const already = new Set(sent.rows.map(row => row.client_id));
     const deliveries = new Map(latest.rows.map(row => [row.client_id, deliveryPublic(row)]));
     for (const row of await activeClients()) {
@@ -684,7 +761,7 @@ export function registerMonthlyReports(app, deps) {
     const before = reportRange(localRadarShiftMonthKey(range.competence, -1));
     const [clients, sent, instagram, googleBefore, site] = await Promise.all([
       known || clientsOverview(range),
-      query("SELECT DISTINCT client_id FROM integrated_report_deliveries WHERE competence=$1 AND status='sent'", [range.competence]),
+      query("SELECT DISTINCT client_id FROM integrated_report_deliveries WHERE competence=$1 AND status='sent' AND trigger_type<>'specific'", [range.competence]),
       query('SELECT client_id FROM integrated_instagram_snapshots WHERE competence=$1', [before.competence]),
       query('SELECT client_id FROM integrated_google_snapshots WHERE competence=$1', [before.competence]),
       query('SELECT DISTINCT client_id FROM analytics_snapshots WHERE start_date=$1 AND end_date=$2', [before.startDate, before.endDate])
@@ -779,6 +856,7 @@ export function registerMonthlyReports(app, deps) {
     if (deliveryId.startsWith('download-')) {
       const request = downloads.get(deliveryId);
       if (!request) fail('Este pedido de download já terminou.', 404);
+      if (request.html) return res.json(ok({ html: request.html, file_name: 'relatorio.pdf', caption: '', save_to_drive: false, period: { competence: request.competence }, client: { id: request.client_id }, delivery: { id: request.id } }));
       return res.json(ok(await reportContext(request)));
     }
     const found = /^[0-9a-f-]{36}$/i.test(deliveryId) ? await query('SELECT * FROM integrated_report_deliveries WHERE id=$1 LIMIT 1', [deliveryId]) : { rows: [] };
@@ -810,5 +888,5 @@ export function registerMonthlyReports(app, deps) {
 
   setTimeout(() => collectDue().catch(console.error), 60 * 1000).unref();
   setInterval(() => collectDue().catch(console.error), 30 * 60 * 1000).unref();
-  return { collectDue, dueReports, availability, collectGoogle };
+  return { collectDue, dueReports, availability, collectGoogle, radarPdf };
 }

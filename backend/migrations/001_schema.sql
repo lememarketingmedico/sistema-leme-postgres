@@ -134,52 +134,10 @@ CREATE TABLE IF NOT EXISTS prompt_templates (
 
 
 
-CREATE TABLE IF NOT EXISTS finance_boxes (
-  registro_id TEXT PRIMARY KEY,
-  nome TEXT NOT NULL DEFAULT '',
-  categoria TEXT DEFAULT 'interno',
-  tipo TEXT DEFAULT 'geral',
-  cliente_id TEXT DEFAULT '',
-  percentual NUMERIC DEFAULT 0,
-  meta_valor NUMERIC DEFAULT 0,
-  status TEXT DEFAULT 'Ativo',
-  ordem INTEGER DEFAULT 0,
-  data JSONB NOT NULL DEFAULT '{}'::jsonb,
-  created_at TIMESTAMPTZ DEFAULT now(),
-  updated_at TIMESTAMPTZ DEFAULT now()
-);
-
-CREATE TABLE IF NOT EXISTS finance_movements (
-  registro_id TEXT PRIMARY KEY,
-  box_id TEXT NOT NULL DEFAULT '',
-  cliente_id TEXT DEFAULT '',
-  tipo TEXT DEFAULT 'entrada',
-  valor NUMERIC DEFAULT 0,
-  descricao TEXT DEFAULT '',
-  mes_referencia TEXT DEFAULT '',
-  data_movimento DATE,
-  origem TEXT DEFAULT '',
-  status TEXT DEFAULT 'Confirmado',
-  data JSONB NOT NULL DEFAULT '{}'::jsonb,
-  created_at TIMESTAMPTZ DEFAULT now(),
-  updated_at TIMESTAMPTZ DEFAULT now()
-);
-
-CREATE TABLE IF NOT EXISTS gravacoes (
-  registro_id TEXT PRIMARY KEY,
-  cliente_id TEXT NOT NULL DEFAULT '',
-  responsavel_id TEXT DEFAULT '',
-  data_gravacao DATE,
-  hora TEXT DEFAULT '',
-  videos_gravados INTEGER DEFAULT 0,
-  status TEXT DEFAULT 'Prevista',
-  evento_id TEXT DEFAULT '',
-  avisos_enviados JSONB NOT NULL DEFAULT '[]'::jsonb,
-  observacoes TEXT DEFAULT '',
-  data JSONB NOT NULL DEFAULT '{}'::jsonb,
-  created_at TIMESTAMPTZ DEFAULT now(),
-  updated_at TIMESTAMPTZ DEFAULT now()
-);
+-- v112.69: Finanças e Gravações saíram do sistema; os dados foram apagados a pedido da LEME.
+DROP TABLE IF EXISTS finance_movements;
+DROP TABLE IF EXISTS finance_boxes;
+DROP TABLE IF EXISTS gravacoes;
 
 CREATE TABLE IF NOT EXISTS automacao_logs (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -434,12 +392,6 @@ CREATE INDEX IF NOT EXISTS idx_prompt_templates_status ON prompt_templates (stat
 CREATE INDEX IF NOT EXISTS idx_crm_prospects_status ON crm_prospects (status_funil);
 CREATE INDEX IF NOT EXISTS idx_crm_acoes_prospect ON crm_acoes (prospect_id);
 
-CREATE INDEX IF NOT EXISTS idx_finance_boxes_categoria ON finance_boxes (categoria, cliente_id);
-CREATE INDEX IF NOT EXISTS idx_finance_movements_box_mes ON finance_movements (box_id, mes_referencia);
-CREATE INDEX IF NOT EXISTS idx_finance_movements_cliente_mes ON finance_movements (cliente_id, mes_referencia);
-CREATE INDEX IF NOT EXISTS idx_gravacoes_cliente_data ON gravacoes (cliente_id, data_gravacao);
-CREATE INDEX IF NOT EXISTS idx_gravacoes_status_data ON gravacoes (status, data_gravacao);
-CREATE INDEX IF NOT EXISTS idx_gravacoes_responsavel ON gravacoes (responsavel_id);
 CREATE INDEX IF NOT EXISTS idx_client_integrations_automation ON client_integrations (report_automation_enabled, report_day, report_time);
 CREATE INDEX IF NOT EXISTS idx_analytics_snapshots_client_period ON analytics_snapshots (client_id, start_date, end_date);
 CREATE INDEX IF NOT EXISTS idx_analytics_deliveries_client_created ON analytics_report_deliveries (client_id, created_at DESC);
@@ -605,6 +557,8 @@ CREATE TABLE IF NOT EXISTS integrated_source_status (
   PRIMARY KEY (client_id, competence, source)
 );
 ALTER TABLE integrated_report_deliveries ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0;
+-- Partes escolhidas no relatório específico; vazio é o relatório completo.
+ALTER TABLE integrated_report_deliveries ADD COLUMN IF NOT EXISTS sections JSONB NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE integrated_report_deliveries ADD COLUMN IF NOT EXISTS missing JSONB NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE integrated_report_configs ALTER COLUMN enabled SET DEFAULT true;
 -- Uma única vez: liga o envio mensal com todas as seções. O que não estiver conectado fica de fora sozinho.
