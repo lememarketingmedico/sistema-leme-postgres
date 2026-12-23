@@ -387,6 +387,10 @@ pre{ background:var(--surface-2) !important; border:1px solid var(--line) !impor
 .monthly-report-alert p{ margin:4px 0 0; font-size:14px; line-height:1.5; }
 .monthly-report-alert .btn{ flex:0 0 auto; min-height:44px; }
 .monthly-report-alert ul{ margin:6px 0 0; padding-left:18px; font-size:14px; line-height:1.55; }
+.monthly-report-row{ grid-template-columns:minmax(150px,1fr) minmax(0,2.3fr) minmax(150px,1fr) minmax(150px,auto) !important; }
+.monthly-report-actions{ display:grid; gap:8px; }
+.monthly-report-actions .btn{ width:100%; min-height:44px; white-space:nowrap; }
+@media (max-width:1250px){ .monthly-report-row{ grid-template-columns:1fr !important; } .monthly-report-actions{ grid-template-columns:repeat(2,minmax(0,1fr)); } }
 .monthly-report-health{ display:flex; align-items:center; gap:10px; margin:0; font-size:14px; color:var(--text); }
 .monthly-report-health .integrated-source-dot{ flex:0 0 auto; background:#22c55e !important; box-shadow:none !important; }
 @media (max-width:700px){ .monthly-report-alert{ flex-direction:column; align-items:stretch; } }

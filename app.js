@@ -4,14 +4,11 @@ const STORAGE_KEYS = {
   settings: 'lemeflow_settings_v2',
   collaborators: 'lemeflow_collaborators_v2',
   events: 'lemeflow_events_v2',
-  recordings: 'lemeflow_recordings_v1',
   paidTraffic: 'lemeflow_paid_traffic_v1',
   blogDrafts: 'lemeflow_blog_drafts_v1',
   session: 'lemeflow_session_v1',
   workspaceTabs: 'lemeflow_workspace_tabs_v1',
   promptTemplates: 'lemeflow_prompt_templates_v1',
-  financeBoxes: 'lemeflow_finance_boxes_v1',
-  financeMovements: 'lemeflow_finance_movements_v1',
   chatMessages: 'lemeflow_chat_messages_v1',
   clientInfoDrafts: 'lemeflow_client_info_drafts_v1',
   lemeProfile: 'lemeflow_leme_profile_v1'
@@ -32,11 +29,6 @@ const DEFAULT_N8N_WEBHOOKS = {
   driveAutomationWebhook: '/webhook/webhook-drive',
   createEventWebhook: '/webhook/criar-evento',
   deleteEventWebhook: '/webhook/deletar-evento',
-  listRecordingsWebhook: '/webhook/listar-gravacoes',
-  saveRecordingWebhook: '/webhook/salvar-gravacao',
-  scheduleRecordingWebhook: '/webhook/agendar-gravacao',
-  completeRecordingWebhook: '/webhook/concluir-gravacao',
-  deleteRecordingWebhook: '/webhook/deletar-gravacao',
   weeklyApprovalWebhook: '/webhook/enviar-aprovacao',
   blogArticlesWebhook: '/webhook/enviar-blog',
   sendReportWebhook: '/webhook/enviar-relatorio',
@@ -50,14 +42,6 @@ const DEFAULT_N8N_WEBHOOKS = {
   updatePromptTemplateWebhook: '/webhook/atualizar-prompt',
   deletePromptTemplateWebhook: '/webhook/deletar-prompt',
   listPromptTemplatesWebhook: '/webhook/listar-prompts',
-  listFinanceBoxesWebhook: '/webhook/listar-caixinhas',
-  saveFinanceBoxWebhook: '/webhook/salvar-caixinha',
-  deleteFinanceBoxWebhook: '/webhook/deletar-caixinha',
-  listFinanceMovementsWebhook: '/webhook/listar-movimentacoes-financeiras',
-  saveFinanceMovementWebhook: '/webhook/salvar-movimentacao-financeira',
-  deleteFinanceMovementWebhook: '/webhook/deletar-movimentacao-financeira',
-  registerClientPaymentWebhook: '/webhook/registrar-pagamento-cliente',
-  undoClientPaymentWebhook: '/webhook/desfazer-pagamento-cliente',
   crmListProspectsWebhook: '/webhook/crm-listar-prospects',
   crmCreateProspectWebhook: '/webhook/crm-criar-prospect',
   crmUpdateProspectWebhook: '/webhook/crm-atualizar-prospect',
@@ -220,11 +204,6 @@ let state = {
   monthOffset: 0,
   collaboratorMonthOffset: 0,
   trafficMonthOffset: 0,
-  financeMonthOffset: 0,
-  financeTab: 'dashboard',
-  financeHistorySearch: '',
-  financeHistoryType: '',
-  financeHistoryBox: '',
   trafficExpanded: {},
   blogExpanded: {},
   blogMonthRef: null,
@@ -264,11 +243,6 @@ function workspaceDefaultSnapshot() {
     monthOffset: 0,
     collaboratorMonthOffset: 0,
     trafficMonthOffset: 0,
-    financeMonthOffset: 0,
-    financeTab: 'dashboard',
-    financeHistorySearch: '',
-    financeHistoryType: '',
-    financeHistoryBox: '',
     trafficExpanded: {},
     blogExpanded: {},
     blogMonthRef: null,
@@ -288,11 +262,6 @@ function getWorkspaceSnapshot() {
     monthOffset: Number(state.monthOffset || 0),
     collaboratorMonthOffset: Number(state.collaboratorMonthOffset || 0),
     trafficMonthOffset: Number(state.trafficMonthOffset || 0),
-    financeMonthOffset: Number(state.financeMonthOffset || 0),
-    financeTab: state.financeTab || 'dashboard',
-    financeHistorySearch: state.financeHistorySearch || '',
-    financeHistoryType: state.financeHistoryType || '',
-    financeHistoryBox: state.financeHistoryBox || '',
     trafficExpanded: { ...(state.trafficExpanded || {}) },
     blogExpanded: { ...(state.blogExpanded || {}) },
     blogMonthRef: state.blogMonthRef || null,
@@ -307,7 +276,8 @@ function applyWorkspaceSnapshot(snapshot = {}) {
   const base = workspaceDefaultSnapshot();
   const next = { ...base, ...snapshot };
 
-  state.view = next.view;
+  // Aba salva numa tela que não existe mais abre no Dashboard.
+  state.view = ['financeiro', 'gravacoes'].includes(next.view) ? 'dashboard' : next.view;
   state.selectedClientId = next.selectedClientId;
   state.selectedCollaboratorId = next.selectedCollaboratorId;
   state.clientTab = next.clientTab;
@@ -316,11 +286,6 @@ function applyWorkspaceSnapshot(snapshot = {}) {
   state.monthOffset = Number(next.monthOffset || 0);
   state.collaboratorMonthOffset = Number(next.collaboratorMonthOffset || 0);
   state.trafficMonthOffset = Number(next.trafficMonthOffset || 0);
-  state.financeMonthOffset = Number(next.financeMonthOffset || 0);
-  state.financeTab = next.financeTab || 'dashboard';
-  state.financeHistorySearch = next.financeHistorySearch || '';
-  state.financeHistoryType = next.financeHistoryType || '';
-  state.financeHistoryBox = next.financeHistoryBox || '';
   state.trafficExpanded = { ...(next.trafficExpanded || {}) };
   state.blogExpanded = { ...(next.blogExpanded || {}) };
   state.blogMonthRef = next.blogMonthRef || null;
@@ -946,20 +911,6 @@ function getEvents() {
 }
 function setEvents(data) { save(STORAGE_KEYS.events, data); }
 
-function getRecordings() {
-  const data = load(STORAGE_KEYS.recordings, []);
-  if (!Array.isArray(data)) return [];
-  return data.map(normalizeRemoteRecording);
-}
-
-function setRecordings(data) {
-  save(
-    STORAGE_KEYS.recordings,
-    (Array.isArray(data) ? data : []).map(normalizeRemoteRecording)
-  );
-}
-
-
 function getBlogDrafts() {
   return load(STORAGE_KEYS.blogDrafts, {});
 }
@@ -1261,7 +1212,6 @@ async function toggleTrafficActive(monthKey, clientId) {
   render({ skipAutoSync: true });
 
   const saved = await sendTrafficRecordToN8n(monthKey, clientId);
-  await syncPaidTrafficFinanceMovement(monthKey, clientId, !!records[key].active);
   if (saved) {
     setTimeout(() => syncFromN8n({ silent: true, render: true }), 180);
   }
@@ -1298,1020 +1248,6 @@ function parseMoneyValue(value) {
     .replace(',', '.');
   const number = Number.parseFloat(cleaned);
   return Number.isFinite(number) ? number : 0;
-}
-
-function formatMoney(value) {
-  const number = Number(value || 0);
-  return number.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
-}
-
-function getFinanceMonthRef(offset = state.financeMonthOffset || 0) {
-  const ref = getSaoPauloNow();
-  ref.setDate(1);
-  ref.setMonth(ref.getMonth() + offset);
-  return ref;
-}
-
-function getFinanceMonthKey(offset = state.financeMonthOffset || 0) {
-  const ref = getFinanceMonthRef(offset);
-  return `${ref.getFullYear()}-${String(ref.getMonth() + 1).padStart(2, '0')}`;
-}
-
-function changeFinanceMonth(delta) {
-  state.financeMonthOffset += delta;
-  render({ skipAutoSync: true });
-  syncAfterNavigation();
-}
-
-function getClientMonthlyValue(client = {}) {
-  return parseMoneyValue(client.valor_mensal || client.mensalidade || client.valor || client.valor_pagamento || 0);
-}
-
-function getClientTrafficValue(client = {}) {
-  return parseMoneyValue(client.valor_trafego || client.trafego_pago || client.verba_trafego || 0);
-}
-
-function getCollaboratorSalaryValue(collaborator = {}) {
-  return parseMoneyValue(collaborator.salario_mensal || collaborator.salario || collaborator.valor_salario || collaborator.pagamento_mensal || 0);
-}
-
-function getClientCollaboratorSplits(client = {}) {
-  const raw = client.finance_collaborator_splits || client.repasses_colaboradores || client.colaborador_repasses || client.divisao_colaboradores || {};
-  if (Array.isArray(raw)) {
-    return raw.reduce((acc, item) => {
-      const id = String(item.colaborador_id || item.collaborator_id || item.id || '').trim();
-      if (id) acc[id] = parseMoneyValue(item.valor || item.value || item.repasse || 0);
-      return acc;
-    }, {});
-  }
-  if (raw && typeof raw === 'object') {
-    return Object.entries(raw).reduce((acc, [id, value]) => {
-      const canonicalId = String(id || '').trim();
-      if (canonicalId) acc[canonicalId] = parseMoneyValue(value);
-      return acc;
-    }, {});
-  }
-  return {};
-}
-
-function getClientCollaboratorSplitValue(client = {}, collaboratorId = '') {
-  const splits = getClientCollaboratorSplits(client);
-  return parseMoneyValue(splits[String(collaboratorId || '')] || 0);
-}
-
-function getClientCollaboratorSplitTotal(client = {}) {
-  return Object.values(getClientCollaboratorSplits(client)).reduce((sum, value) => sum + parseMoneyValue(value), 0);
-}
-
-function collectClientCollaboratorSplits(prefix = 'c') {
-  const splits = {};
-  getCollaborators().filter(c => String(c.status || 'Ativo') === 'Ativo').forEach(collaborator => {
-    const id = String(collaborator.id || collaborator.registro_id || '');
-    if (!id) return;
-    const value = parseMoneyValue(val(`${prefix}_repasse_colaborador_${financeSafeDomId(id)}`));
-    if (value > 0) splits[id] = value;
-  });
-  return splits;
-}
-
-function renderClientCollaboratorSplitFields(client = {}, prefix = 'c') {
-  const collaborators = getCollaborators().filter(c => String(c.status || 'Ativo') === 'Ativo');
-  if (!collaborators.length) {
-    return `<section class="client-finance-splits full"><div class="empty">Cadastre colaboradores ativos para configurar repasses por cliente.</div></section>`;
-  }
-  const total = getClientCollaboratorSplitTotal(client);
-  return `
-    <section class="client-finance-splits full">
-      <div class="client-finance-splits-head">
-        <div>
-          <strong>Repasses por cliente</strong>
-          <small>Informe quanto deste cliente vai para cada colaborador quando o pagamento for registrado.</small>
-        </div>
-        <span>Total configurado: ${formatMoney(total)}</span>
-      </div>
-      <div class="client-finance-splits-grid">
-        ${collaborators.map(collaborator => {
-          const id = String(collaborator.id || collaborator.registro_id || '');
-          const value = getClientCollaboratorSplitValue(client, id);
-          return `
-            <label>
-              <span>${escapeHtml(collaborator.nome || 'Colaborador')}</span>
-              <input class="input" id="${escapeAttr(`${prefix}_repasse_colaborador_${financeSafeDomId(id)}`)}" value="${escapeAttr(value || '')}" placeholder="Ex: 500,00">
-            </label>`;
-        }).join('')}
-      </div>
-    </section>`;
-}
-
-function financeSafeDomId(value = '') {
-  return String(value || '').replace(/[^a-zA-Z0-9_-]/g, '_');
-}
-
-function normalizeFinanceBox(row = {}) {
-  const item = normalizeRemoteRecord(row);
-  return {
-    ...item,
-    nome: item.nome || item.titulo || 'Caixinha sem nome',
-    categoria: item.categoria || 'interno',
-    tipo: item.tipo || 'geral',
-    cliente_id: item.cliente_id || '',
-    percentual: Number(item.percentual || 0),
-    meta_valor: Number(item.meta_valor || 0),
-    status: item.status || 'Ativo',
-    ordem: Number(item.ordem || 0),
-    created_at: item.created_at || item.createdAt || new Date().toISOString(),
-    updated_at: item.updated_at || item.updatedAt || new Date().toISOString()
-  };
-}
-
-function normalizeFinanceMovement(row = {}) {
-  const item = normalizeRemoteRecord(row);
-  return {
-    ...item,
-    box_id: item.box_id || item.caixinha_id || '',
-    cliente_id: item.cliente_id || '',
-    tipo: item.tipo || 'entrada',
-    valor: Number(item.valor || 0),
-    descricao: item.descricao || item.observacao || '',
-    mes_referencia: item.mes_referencia || item.month || getFinanceMonthKey(),
-    data_movimento: String(item.data_movimento || item.data || getSaoPauloDateKey()).slice(0, 10),
-    origem: item.origem || '',
-    status: item.status || 'Confirmado',
-    created_at: item.created_at || item.createdAt || new Date().toISOString(),
-    updated_at: item.updated_at || item.updatedAt || new Date().toISOString()
-  };
-}
-
-function defaultFinanceBoxes() {
-  return [
-    {
-      id: 'finance_box_imposto',
-      registro_id: 'finance_box_imposto',
-      nome: 'Imposto',
-      categoria: 'interno',
-      tipo: 'imposto',
-      percentual: 6,
-      meta_valor: 0,
-      status: 'Ativo',
-      ordem: 1,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString()
-    },
-    {
-      id: 'finance_box_trafego_leme',
-      registro_id: 'finance_box_trafego_leme',
-      nome: 'Tráfego pago da LEME',
-      categoria: 'interno',
-      tipo: 'trafego_leme',
-      percentual: 5,
-      meta_valor: 0,
-      status: 'Ativo',
-      ordem: 2,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString()
-    },
-    {
-      id: 'finance_box_salarios',
-      registro_id: 'finance_box_salarios',
-      nome: 'Salários da equipe',
-      categoria: 'interno',
-      tipo: 'salarios',
-      percentual: 0,
-      meta_valor: 0,
-      status: 'Ativo',
-      ordem: 3,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString()
-    },
-    {
-      id: 'finance_box_saldo',
-      registro_id: 'finance_box_saldo',
-      nome: 'Saldo livre',
-      categoria: 'interno',
-      tipo: 'saldo',
-      percentual: 0,
-      meta_valor: 0,
-      status: 'Ativo',
-      ordem: 4,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString()
-    },
-    {
-      id: 'finance_box_mensalidades',
-      registro_id: 'finance_box_mensalidades',
-      nome: 'Mensalidades',
-      categoria: 'interno',
-      tipo: 'mensalidades',
-      percentual: 0,
-      meta_valor: 0,
-      status: 'Ativo',
-      ordem: 5,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString()
-    }
-  ];
-}
-
-
-const FINANCE_PROTECTED_BOX_IDS = new Set(['finance_box_imposto', 'finance_box_trafego_leme', 'finance_box_salarios', 'finance_box_saldo', 'finance_box_mensalidades']);
-
-function isProtectedFinanceBox(box = {}) {
-  const id = String(box.registro_id || box.id || '');
-  return FINANCE_PROTECTED_BOX_IDS.has(id) || ['imposto', 'trafego_leme', 'salarios', 'saldo', 'mensalidades'].includes(String(box.tipo || ''));
-}
-
-function getFinanceBoxes() {
-  let data = load(STORAGE_KEYS.financeBoxes, null);
-  if (!Array.isArray(data)) data = defaultFinanceBoxes();
-
-  const boxesById = new Map(data.map(box => [String(box.registro_id || box.id || ''), normalizeFinanceBox(box)]));
-
-  defaultFinanceBoxes().forEach(box => {
-    const id = String(box.registro_id || box.id);
-    if (!boxesById.has(id)) boxesById.set(id, normalizeFinanceBox(box));
-  });
-
-  getClients()
-    .filter(client => String(client.status || 'Ativo') !== 'Encerrado')
-    .forEach(client => {
-      const clientId = String(client.registro_id || client.id || '');
-      if (!clientId) return;
-      const id = `finance_box_trafego_cliente_${clientId}`;
-      const existing = boxesById.get(id) || {};
-      boxesById.set(id, normalizeFinanceBox({
-        id,
-        registro_id: id,
-        nome: existing.nome || `Tráfego - ${client.nome_cliente || 'Cliente'}`,
-        categoria: 'cliente',
-        tipo: 'trafego_cliente',
-        cliente_id: clientId,
-        percentual: 0,
-        meta_valor: getClientTrafficValue(client),
-        status: client.status === 'Encerrado' ? 'Inativo' : 'Ativo',
-        ordem: existing.ordem || 100,
-        created_at: existing.created_at || new Date().toISOString(),
-        updated_at: existing.updated_at || new Date().toISOString()
-      }));
-    });
-
-  getCollaborators()
-    .filter(collaborator => String(collaborator.status || 'Ativo') !== 'Inativo')
-    .forEach(collaborator => {
-      const collaboratorId = String(collaborator.registro_id || collaborator.id || '');
-      if (!collaboratorId) return;
-      const id = `finance_box_repasse_colaborador_${collaboratorId}`;
-      const existing = boxesById.get(id) || {};
-      boxesById.set(id, normalizeFinanceBox({
-        id,
-        registro_id: id,
-        nome: existing.nome || `Repasse - ${collaborator.nome || 'Colaborador'}`,
-        categoria: 'colaborador',
-        tipo: 'repasse_colaborador',
-        cliente_id: '',
-        colaborador_id: collaboratorId,
-        percentual: 0,
-        meta_valor: existing.meta_valor || 0,
-        status: collaborator.status === 'Inativo' ? 'Inativo' : 'Ativo',
-        ordem: existing.ordem || 60,
-        created_at: existing.created_at || new Date().toISOString(),
-        updated_at: existing.updated_at || new Date().toISOString()
-      }));
-    });
-
-  const list = Array.from(boxesById.values()).sort((a, b) => {
-    const cat = String(a.categoria || '').localeCompare(String(b.categoria || ''), 'pt-BR');
-    if (cat) return cat;
-    const order = Number(a.ordem || 0) - Number(b.ordem || 0);
-    if (order) return order;
-    return String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR');
-  });
-  save(STORAGE_KEYS.financeBoxes, list);
-  return list;
-}
-
-function setFinanceBoxes(data) {
-  save(STORAGE_KEYS.financeBoxes, Array.isArray(data) ? data.map(normalizeFinanceBox) : []);
-}
-
-function getFinanceMovements() {
-  const data = load(STORAGE_KEYS.financeMovements, []);
-  return Array.isArray(data) ? data.map(normalizeFinanceMovement) : [];
-}
-
-function setFinanceMovements(data) {
-  save(STORAGE_KEYS.financeMovements, Array.isArray(data) ? data.map(normalizeFinanceMovement) : []);
-}
-
-function financeSignedValue(movement = {}) {
-  const value = Number(movement.valor || 0);
-  if (movement.tipo === 'saida') return -Math.abs(value);
-  if (movement.tipo === 'ajuste') return value;
-  return Math.abs(value);
-}
-
-function financeBoxBalance(boxId, monthKey = '') {
-  return getFinanceMovements()
-    .filter(movement => String(movement.box_id || '') === String(boxId || ''))
-    .filter(movement => !monthKey || movement.mes_referencia === monthKey)
-    .reduce((total, movement) => total + financeSignedValue(movement), 0);
-}
-
-function financeTotals(monthKey = getFinanceMonthKey()) {
-  const movements = getFinanceMovements().filter(movement => !monthKey || movement.mes_referencia === monthKey);
-  const entradas = movements.filter(m => m.tipo !== 'saida').reduce((sum, m) => sum + Math.abs(Number(m.valor || 0)), 0);
-  const saidas = movements.filter(m => m.tipo === 'saida').reduce((sum, m) => sum + Math.abs(Number(m.valor || 0)), 0);
-  const saldoMes = entradas - saidas;
-  const saldoTotal = getFinanceMovements().reduce((sum, m) => sum + financeSignedValue(m), 0);
-  return { entradas, saidas, saldoMes, saldoTotal };
-}
-
-function getClientTrafficBox(clientId) {
-  return getFinanceBoxes().find(box => box.tipo === 'trafego_cliente' && String(box.cliente_id || '') === String(clientId || ''));
-}
-
-function getClientPaymentMovementId(monthKey, clientId) {
-  return `pagamento_cliente__${monthKey}__${clientId}`;
-}
-
-function hasClientPayment(monthKey, clientId) {
-  const paymentId = getClientPaymentMovementId(monthKey, clientId);
-  return getFinanceMovements().some(m => String(m.registro_id || m.id || '') === paymentId);
-}
-
-function upsertFinanceMovementLocal(movement) {
-  const data = getFinanceMovements();
-  const id = String(movement.registro_id || movement.id || uid());
-  const normalized = normalizeFinanceMovement({ ...movement, id, registro_id: id, updated_at: new Date().toISOString() });
-  const index = data.findIndex(item => String(item.registro_id || item.id || '') === id);
-  if (index === -1) data.push(normalized);
-  else data[index] = { ...data[index], ...normalized };
-  setFinanceMovements(data);
-  return normalized;
-}
-
-async function saveFinanceMovementRemote(movement) {
-  return maybeWebhook('saveFinanceMovement', {
-    action: 'save_finance_movement',
-    source: 'sistema_leme',
-    triggered_at: new Date().toISOString(),
-    movimentacao: movement,
-    movement
-  });
-}
-
-async function saveFinanceBoxRemote(box) {
-  return maybeWebhook('saveFinanceBox', {
-    action: 'save_finance_box',
-    source: 'sistema_leme',
-    triggered_at: new Date().toISOString(),
-    caixinha: box,
-    box
-  });
-}
-
-async function removeFinanceMovementById(id, syncRemote = true) {
-  const canonicalId = String(id || '');
-  if (!canonicalId) return;
-  setFinanceMovements(getFinanceMovements().filter(m => String(m.registro_id || m.id || '') !== canonicalId));
-  if (syncRemote) {
-    await maybeWebhook('deleteFinanceMovement', {
-      action: 'delete_finance_movement',
-      source: 'sistema_leme',
-      triggered_at: new Date().toISOString(),
-      registro_id: canonicalId,
-      id: canonicalId
-    });
-  }
-}
-
-async function syncPaidTrafficFinanceMovement(monthKey, clientId, active) {
-  const client = getClients().find(item => String(item.id || item.registro_id || '') === String(clientId || ''));
-  if (!client) return;
-  const value = getClientTrafficValue(client);
-  if (!value) return;
-
-  const box = getClientTrafficBox(clientId);
-  if (!box) return;
-
-  await saveFinanceBoxRemote(box);
-
-  const movementId = `saida_trafego_cliente__${monthKey}__${clientId}`;
-
-  if (!active) {
-    await removeFinanceMovementById(movementId, true);
-    return;
-  }
-
-  const movement = upsertFinanceMovementLocal({
-    id: movementId,
-    registro_id: movementId,
-    box_id: box.id || box.registro_id,
-    cliente_id: clientId,
-    tipo: 'saida',
-    valor: value,
-    descricao: `Tráfego pago realizado - ${client.nome_cliente || 'Cliente'}`,
-    mes_referencia: monthKey,
-    data_movimento: getSaoPauloDateKey(),
-    origem: 'trafego_pago_check',
-    status: 'Confirmado'
-  });
-  await saveFinanceMovementRemote(movement);
-}
-
-async function registerClientPayment(clientId, monthKey = getFinanceMonthKey()) {
-  const client = getClients().find(item => String(item.id || item.registro_id || '') === String(clientId || ''));
-  if (!client) return toast('Cliente não encontrado.');
-
-  const monthlyValue = getClientMonthlyValue(client);
-  if (!monthlyValue) return toast('Informe o valor mensal do cliente no cadastro antes de registrar o pagamento.');
-
-  const fixedDistribution = getClientCollaboratorSplitTotal(client) + getClientTrafficValue(client);
-  if (fixedDistribution > monthlyValue) {
-    return toast(`A soma de repasses dos colaboradores + tráfego (${formatMoney(fixedDistribution)}) ultrapassa o valor mensal do cliente (${formatMoney(monthlyValue)}).`);
-  }
-
-  toast('Registrando pagamento e distribuindo nas caixinhas...');
-  const result = await maybeWebhook('registerClientPayment', {
-    action: 'register_client_payment',
-    source: 'sistema_leme',
-    triggered_at: new Date().toISOString(),
-    cliente_id: clientId,
-    client_id: clientId,
-    mes_referencia: monthKey,
-    monthKey,
-    client
-  });
-
-  if (!result?.ok) return toast(result?.error || 'Não foi possível registrar o pagamento.');
-
-  if (Array.isArray(result.movements)) {
-    result.movements.map(normalizeFinanceMovement).forEach(upsertFinanceMovementLocal);
-  }
-
-  toast(`Pagamento de ${client.nome_cliente} distribuído nas caixinhas.`);
-  render({ skipAutoSync: true });
-  setTimeout(() => syncFromN8n({ silent: true, render: true }), 250);
-}
-
-async function undoClientPayment(clientId, monthKey = getFinanceMonthKey()) {
-  const client = getClients().find(item => String(item.id || item.registro_id || '') === String(clientId || ''));
-  toast('Removendo pagamento do mês...');
-  const result = await maybeWebhook('undoClientPayment', {
-    action: 'undo_client_payment',
-    source: 'sistema_leme',
-    triggered_at: new Date().toISOString(),
-    cliente_id: clientId,
-    client_id: clientId,
-    mes_referencia: monthKey,
-    monthKey
-  });
-
-  if (!result?.ok) return toast(result?.error || 'Não foi possível remover o pagamento.');
-
-  setFinanceMovements(getFinanceMovements().filter(m => !(
-    m.mes_referencia === monthKey &&
-    String(m.cliente_id || '') === String(clientId || '') &&
-    (String(m.origem || '') === 'pagamento_cliente' || String(m.origem || '') === 'pagamento_cliente_marker')
-  )));
-
-  toast(`Pagamento de ${client?.nome_cliente || 'cliente'} removido do mês.`);
-  render({ skipAutoSync: true });
-  setTimeout(() => syncFromN8n({ silent: true, render: true }), 250);
-}
-
-function openFinanceBoxModal(boxId = null, category = 'interno') {
-  state.modal = { type: 'finance-box', boxId, category };
-  render({ skipAutoSync: true });
-}
-
-function openFinanceMovementModal(boxId = '', movementId = null) {
-  state.modal = { type: 'finance-movement', boxId, movementId };
-  render({ skipAutoSync: true });
-}
-
-async function saveFinanceBoxFromModal(boxId = '') {
-  const id = String(boxId || uid());
-  const box = normalizeFinanceBox({
-    id,
-    registro_id: id,
-    nome: val('finance_box_nome'),
-    categoria: val('finance_box_categoria') || 'interno',
-    tipo: val('finance_box_tipo') || 'geral',
-    cliente_id: val('finance_box_cliente_id'),
-    percentual: parseMoneyValue(val('finance_box_percentual')),
-    meta_valor: parseMoneyValue(val('finance_box_meta_valor')),
-    status: val('finance_box_status') || 'Ativo',
-    ordem: Number(val('finance_box_ordem') || 0),
-    updated_at: new Date().toISOString(),
-    created_at: new Date().toISOString()
-  });
-
-  if (!box.nome) return toast('Informe o nome da caixinha.');
-
-  const boxes = getFinanceBoxes();
-  const index = boxes.findIndex(item => String(item.registro_id || item.id || '') === id);
-  if (index === -1) boxes.push(box);
-  else boxes[index] = { ...boxes[index], ...box };
-  setFinanceBoxes(boxes);
-
-  const result = await saveFinanceBoxRemote(box);
-  if (!result?.ok) return toast(result?.error || 'A caixinha foi salva localmente, mas a API não confirmou.');
-
-  closeModal();
-  await syncFromN8n({ silent: true, render: true });
-  toast('Caixinha salva.');
-}
-
-async function deleteFinanceBox(boxId) {
-  const box = getFinanceBoxes().find(item => String(item.registro_id || item.id || '') === String(boxId || ''));
-  if (!box) return toast('Caixinha não encontrada.');
-  if (isProtectedFinanceBox(box)) return toast('Esta é uma caixinha padrão do sistema. Ela pode ser editada, mas não excluída.');
-
-  const movementCount = getFinanceMovements().filter(m => String(m.box_id || '') === String(boxId || '')).length;
-  const confirmed = window.confirm(movementCount
-    ? `A caixinha "${box.nome}" possui ${movementCount} movimentação(ões). Deseja excluir a caixinha e as movimentações dela?`
-    : `Deseja excluir a caixinha "${box.nome}"?`);
-  if (!confirmed) return;
-
-  const result = await maybeWebhook('deleteFinanceBox', {
-    action: 'delete_finance_box',
-    source: 'sistema_leme',
-    triggered_at: new Date().toISOString(),
-    registro_id: boxId,
-    id: boxId,
-    delete_movements: true
-  });
-  if (!result?.ok) return toast(result?.error || 'A caixinha não foi excluída porque a API não confirmou.');
-
-  setFinanceBoxes(getFinanceBoxes().filter(item => String(item.registro_id || item.id || '') !== String(boxId || '')));
-  setFinanceMovements(getFinanceMovements().filter(item => String(item.box_id || '') !== String(boxId || '')));
-  render({ skipAutoSync: true });
-  toast('Caixinha excluída.');
-}
-
-async function saveFinanceMovementFromModal(movementId = '') {
-  const id = String(movementId || uid());
-  const movement = normalizeFinanceMovement({
-    id,
-    registro_id: id,
-    box_id: val('finance_movement_box_id'),
-    cliente_id: val('finance_movement_cliente_id'),
-    tipo: val('finance_movement_tipo') || 'saida',
-    valor: parseMoneyValue(val('finance_movement_valor')),
-    descricao: val('finance_movement_descricao'),
-    mes_referencia: val('finance_movement_mes') || getFinanceMonthKey(),
-    data_movimento: val('finance_movement_data') || getSaoPauloDateKey(),
-    origem: 'manual',
-    status: 'Confirmado',
-    updated_at: new Date().toISOString(),
-    created_at: new Date().toISOString()
-  });
-
-  if (!movement.box_id) return toast('Escolha uma caixinha.');
-  if (!movement.valor) return toast('Informe o valor.');
-
-  upsertFinanceMovementLocal(movement);
-  const result = await saveFinanceMovementRemote(movement);
-  if (!result?.ok) return toast(result?.error || 'A movimentação foi salva localmente, mas a API não confirmou.');
-
-  closeModal();
-  await syncFromN8n({ silent: true, render: true });
-  toast('Movimentação salva.');
-}
-
-async function deleteFinanceMovement(movementId) {
-  const movement = getFinanceMovements().find(item => String(item.registro_id || item.id || '') === String(movementId || ''));
-  if (!movement) return toast('Movimentação não encontrada.');
-  if (!window.confirm(`Deseja excluir a movimentação "${movement.descricao || 'sem descrição'}"?`)) return;
-  await removeFinanceMovementById(movementId, true);
-  render({ skipAutoSync: true });
-  toast('Movimentação excluída.');
-}
-
-async function registerFinanceBoxMonthPayout(boxId, monthKey = getFinanceMonthKey()) {
-  const box = getFinanceBoxes().find(item => String(item.id || item.registro_id || '') === String(boxId || ''));
-  if (!box) return toast('Caixinha não encontrada.');
-  const value = Math.max(0, financeBoxBalance(box.id || box.registro_id, monthKey));
-  if (!value) return toast('Essa caixinha não possui saldo no mês selecionado.');
-  const movementId = `saida_caixinha_mes__${monthKey}__${box.id || box.registro_id}`;
-  const movement = upsertFinanceMovementLocal({
-    id: movementId,
-    registro_id: movementId,
-    box_id: box.id || box.registro_id,
-    cliente_id: '',
-    tipo: 'saida',
-    valor: value,
-    descricao: box.tipo === 'repasse_colaborador' ? `Repasse pago - ${box.nome}` : `Saída do mês - ${box.nome}`,
-    mes_referencia: monthKey,
-    data_movimento: getSaoPauloDateKey(),
-    origem: box.tipo === 'repasse_colaborador' ? 'repasse_colaborador_pago' : 'saida_caixinha_mes',
-    status: 'Confirmado'
-  });
-  const result = await saveFinanceMovementRemote(movement);
-  if (!result?.ok) return toast(result?.error || 'O lançamento foi salvo localmente, mas a API não confirmou.');
-  toast(box.tipo === 'repasse_colaborador' ? 'Repasse marcado como pago.' : 'Saída registrada.');
-  render({ skipAutoSync: true });
-}
-
-function financeBoxOptions(selected = '') {
-  return getFinanceBoxes()
-    .filter(box => String(box.status || 'Ativo') === 'Ativo')
-    .map(box => `<option value="${escapeAttr(box.id || box.registro_id)}" ${String(selected || '') === String(box.id || box.registro_id) ? 'selected' : ''}>${escapeHtml(box.categoria === 'cliente' ? `${box.nome} • Cliente` : box.categoria === 'colaborador' ? `${box.nome} • Colaborador` : `${box.nome} • LEME`)}</option>`)
-    .join('');
-}
-
-function financeClientOptions(selected = '') {
-  return `<option value="">Sem cliente</option>` + getClients().map(client => `<option value="${escapeAttr(client.id || client.registro_id)}" ${String(selected || '') === String(client.id || client.registro_id) ? 'selected' : ''}>${escapeHtml(client.nome_cliente)}</option>`).join('');
-}
-
-
-function getSalaryBox() {
-  return getFinanceBoxes().find(box => box.tipo === 'salarios') || getFinanceBoxes().find(box => String(box.id || box.registro_id || '') === 'finance_box_salarios');
-}
-
-function getSaldoBox() {
-  return getFinanceBoxes().find(box => box.tipo === 'saldo') || getFinanceBoxes().find(box => String(box.id || box.registro_id || '') === 'finance_box_saldo');
-}
-
-function getCollaboratorSalaryMovementId(monthKey, collaboratorId) {
-  return `saida_salario_colaborador__${monthKey}__${collaboratorId}`;
-}
-
-function hasCollaboratorSalaryPayment(monthKey, collaboratorId) {
-  const movementId = getCollaboratorSalaryMovementId(monthKey, collaboratorId);
-  return getFinanceMovements().some(m => String(m.registro_id || m.id || '') === movementId);
-}
-
-async function saveCollaboratorSalary(collaboratorId) {
-  const canonicalId = String(collaboratorId || '');
-  const input = document.getElementById(`finance_salary_${financeSafeDomId(canonicalId)}`);
-  if (!input) return toast('Campo de salário não encontrado.');
-  const salaryValue = parseMoneyValue(input.value);
-  const collaborators = getCollaborators();
-  const index = collaborators.findIndex(c => String(c.id || c.registro_id || '') === canonicalId);
-  if (index === -1) return toast('Colaborador não encontrado.');
-  const now = new Date().toISOString();
-  const previous = { ...collaborators[index] };
-  const updated = {
-    ...previous,
-    salario_mensal: salaryValue,
-    salario: salaryValue,
-    updated_at: now
-  };
-  collaborators[index] = updated;
-  setCollaborators(collaborators);
-
-  const result = await maybeWebhook('updateCollaborator', {
-    action: 'update_collaborator',
-    source: 'sistema_leme',
-    triggered_at: now,
-    collaborator: updated
-  });
-
-  if (!result?.ok) {
-    const rollback = getCollaborators();
-    const rollbackIndex = rollback.findIndex(c => String(c.id || c.registro_id || '') === canonicalId);
-    if (rollbackIndex !== -1) rollback[rollbackIndex] = previous;
-    setCollaborators(rollback);
-    render({ skipAutoSync: true });
-    return toast(result?.error || 'Não consegui salvar o salário na API.');
-  }
-
-  toast('Salário salvo.');
-  render({ skipAutoSync: true });
-}
-
-async function registerCollaboratorSalaryPayment(collaboratorId, monthKey = getFinanceMonthKey()) {
-  const collaborator = getCollaborators().find(item => String(item.id || item.registro_id || '') === String(collaboratorId || ''));
-  if (!collaborator) return toast('Colaborador não encontrado.');
-  const salaryValue = getCollaboratorSalaryValue(collaborator);
-  if (!salaryValue) return toast('Informe o salário mensal do colaborador antes de marcar como pago.');
-  const salaryBox = getSalaryBox();
-  if (!salaryBox) return toast('Caixinha de Salários da equipe não encontrada.');
-
-  await saveFinanceBoxRemote(salaryBox);
-  const movement = upsertFinanceMovementLocal({
-    id: getCollaboratorSalaryMovementId(monthKey, collaboratorId),
-    registro_id: getCollaboratorSalaryMovementId(monthKey, collaboratorId),
-    box_id: salaryBox.id || salaryBox.registro_id,
-    cliente_id: '',
-    tipo: 'saida',
-    valor: salaryValue,
-    descricao: `Salário pago - ${collaborator.nome || 'Colaborador'}`,
-    mes_referencia: monthKey,
-    data_movimento: getSaoPauloDateKey(),
-    origem: 'salario_colaborador',
-    status: 'Confirmado'
-  });
-  await saveFinanceMovementRemote(movement);
-  toast(`Salário de ${collaborator.nome || 'colaborador'} marcado como pago.`);
-  render({ skipAutoSync: true });
-  setTimeout(() => syncFromN8n({ silent: true, render: true }), 250);
-}
-
-async function undoCollaboratorSalaryPayment(collaboratorId, monthKey = getFinanceMonthKey()) {
-  const collaborator = getCollaborators().find(item => String(item.id || item.registro_id || '') === String(collaboratorId || ''));
-  await removeFinanceMovementById(getCollaboratorSalaryMovementId(monthKey, collaboratorId), true);
-  toast(`Pagamento de salário de ${collaborator?.nome || 'colaborador'} removido do mês.`);
-  render({ skipAutoSync: true });
-  setTimeout(() => syncFromN8n({ silent: true, render: true }), 250);
-}
-
-function renderFinanceFlowGuide(monthLabel) {
-  return `
-    <section class="finance-flow card">
-      <div class="finance-flow-step"><span>1</span><strong>Recebeu do cliente?</strong><small>Registre o pagamento em ${escapeHtml(monthLabel)}.</small></div>
-      <div class="finance-flow-arrow">→</div>
-      <div class="finance-flow-step"><span>2</span><strong>O sistema distribui</strong><small>Repasses dos colaboradores, tráfego do cliente, caixinhas internas e Saldo.</small></div>
-      <div class="finance-flow-arrow">→</div>
-      <div class="finance-flow-step"><span>3</span><strong>Marque gastos</strong><small>Tráfego feito, repasses pagos e saídas avulsas.</small></div>
-    </section>`;
-}
-
-function renderFinanceBoxGroup(title, eyebrow, description, boxes, monthKey, action = '') {
-  return `
-    <section class="finance-section-title">
-      <div><p class="eyebrow">${escapeHtml(eyebrow)}</p><h2>${escapeHtml(title)}</h2><small>${escapeHtml(description || '')}</small></div>
-      ${action}
-    </section>
-    <section class="grid cols-3 finance-box-grid">
-      ${boxes.length ? boxes.map(box => renderFinanceBoxCard(box, monthKey)).join('') : '<div class="empty">Nenhuma caixinha cadastrada aqui.</div>'}
-    </section>`;
-}
-
-function renderCollaboratorSalaryRow(collaborator, monthKey) {
-  const collaboratorId = String(collaborator.id || collaborator.registro_id || '');
-  const salaryValue = getCollaboratorSalaryValue(collaborator);
-  const paid = hasCollaboratorSalaryPayment(monthKey, collaboratorId);
-  const inputId = `finance_salary_${financeSafeDomId(collaboratorId)}`;
-  return `
-    <div class="finance-salary-row ${paid ? 'paid' : ''}">
-      <div class="finance-salary-main">
-        <span class="collaborator-dot" style="background:${escapeAttr(collaborator.cor || '#4d95c6')}"></span>
-        <div>
-          <strong>${escapeHtml(collaborator.nome || 'Colaborador')}</strong><br>
-          <small>${escapeHtml(collaborator.cargo || 'Equipe')} • ${paid ? 'salário marcado como pago neste mês' : 'aguardando pagamento'}</small>
-        </div>
-      </div>
-      <div class="finance-salary-actions">
-        <input class="input compact-money" id="${escapeAttr(inputId)}" value="${escapeAttr(salaryValue || '')}" placeholder="Salário mensal">
-        <button class="btn small secondary" onclick="saveCollaboratorSalary('${escapeAttr(collaboratorId)}')">Salvar valor</button>
-        <button class="btn small ${paid ? 'secondary' : ''}" onclick="${paid ? `undoCollaboratorSalaryPayment('${escapeAttr(collaboratorId)}','${escapeAttr(monthKey)}')` : `registerCollaboratorSalaryPayment('${escapeAttr(collaboratorId)}','${escapeAttr(monthKey)}')`}">${paid ? 'Desmarcar pago' : 'Marcar pago'}</button>
-      </div>
-    </div>`;
-}
-
-function renderFinanceHistory(monthKey) {
-  const movements = getFinanceMovements()
-    .filter(m => m.mes_referencia === monthKey)
-    .sort((a, b) => String(b.data_movimento || '').localeCompare(String(a.data_movimento || '')))
-    .slice(0, 12);
-  const boxes = new Map(getFinanceBoxes().map(box => [String(box.id || box.registro_id || ''), box]));
-  return `
-    <section class="card finance-history-card">
-      <div class="section-title"><div><h2>Últimas movimentações do mês</h2><small>Entradas, saídas, salários, tráfego e ajustes manuais.</small></div><button class="btn secondary" onclick="openFinanceMovementModal()">Lançar entrada/saída</button></div>
-      <div class="finance-history-list">
-        ${movements.length ? movements.map(m => {
-          const box = boxes.get(String(m.box_id || ''));
-          return `<button onclick="openFinanceMovementModal('${escapeAttr(m.box_id || '')}','${escapeAttr(m.id || m.registro_id)}')"><span><strong>${escapeHtml(m.descricao || m.tipo)}</strong><small>${escapeHtml(box?.nome || 'Sem caixinha')} • ${escapeHtml(formatDate(m.data_movimento || ''))}</small></span><b class="${financeSignedValue(m) < 0 ? 'negative' : 'positive'}">${formatMoney(financeSignedValue(m))}</b></button>`;
-        }).join('') : '<div class="empty">Nenhuma movimentação neste mês.</div>'}
-      </div>
-    </section>`;
-}
-
-function renderFinanceBoxCard(box, monthKey) {
-  const allBalance = financeBoxBalance(box.id || box.registro_id);
-  const monthBalance = financeBoxBalance(box.id || box.registro_id, monthKey);
-  const movements = getFinanceMovements()
-    .filter(m => String(m.box_id || '') === String(box.id || box.registro_id || ''))
-    .filter(m => m.mes_referencia === monthKey)
-    .sort((a, b) => String(b.data_movimento || '').localeCompare(String(a.data_movimento || '')))
-    .slice(0, 4);
-  const client = box.cliente_id ? getClients().find(c => String(c.id || c.registro_id || '') === String(box.cliente_id)) : null;
-  const meta = Number(box.meta_valor || 0);
-  const percent = Number(box.percentual || 0);
-  const progress = meta > 0 ? Math.min(100, Math.max(0, allBalance / meta * 100)) : 0;
-  return `
-    <article class="finance-box-card ${box.tipo === 'saldo' ? 'saldo-box' : box.categoria === 'cliente' ? 'client-box' : box.categoria === 'colaborador' ? 'collaborator-box' : 'internal-box'}">
-      <div class="finance-box-head">
-        <div>
-          <small>${box.categoria === 'cliente' ? 'Cliente' : box.categoria === 'colaborador' ? 'Colaborador' : 'Interno LEME'}${client ? ` • ${escapeHtml(client.nome_cliente)}` : ''}</small>
-          <h2>${escapeHtml(box.nome)}</h2>
-        </div>
-        ${percent ? `<span class="badge">${percent}%</span>` : ''}
-      </div>
-      <div class="finance-values">
-        <div><span>Saldo total</span><strong>${formatMoney(allBalance)}</strong></div>
-        <div><span>Saldo do mês</span><strong>${formatMoney(monthBalance)}</strong></div>
-      </div>
-      ${meta > 0 ? `<div class="finance-progress"><span style="width:${progress}%"></span></div><small>Meta: ${formatMoney(meta)}</small>` : ''}
-      <div class="finance-movement-mini-list">
-        ${movements.length ? movements.map(m => `<button onclick="openFinanceMovementModal('${escapeAttr(box.id || box.registro_id)}','${escapeAttr(m.id || m.registro_id)}')"><span>${escapeHtml(m.descricao || m.tipo)}</span><strong>${formatMoney(financeSignedValue(m))}</strong></button>`).join('') : '<small>Nenhuma movimentação neste mês.</small>'}
-      </div>
-      <div class="actions compact-actions">
-        <button class="btn small secondary" onclick="openFinanceMovementModal('${escapeAttr(box.id || box.registro_id)}')">Lançar gasto/entrada</button>
-        ${box.tipo === 'repasse_colaborador' && monthBalance > 0 ? `<button class="btn small" onclick="registerFinanceBoxMonthPayout('${escapeAttr(box.id || box.registro_id)}','${escapeAttr(monthKey)}')">Marcar repasse pago</button>` : ''}
-        <button class="btn small secondary" onclick="openFinanceBoxModal('${escapeAttr(box.id || box.registro_id)}')">Editar</button>
-        ${!isProtectedFinanceBox(box) && !String(box.id || '').startsWith('finance_box_trafego_cliente_') && !String(box.id || '').startsWith('finance_box_repasse_colaborador_') ? `<button class="btn small danger" onclick="deleteFinanceBox('${escapeAttr(box.id || box.registro_id)}')">Excluir</button>` : ''}
-      </div>
-    </article>`;
-}
-
-function renderClientPaymentRow(client, monthKey) {
-  const clientId = String(client.id || client.registro_id || '');
-  const paid = hasClientPayment(monthKey, clientId);
-  const monthlyValue = getClientMonthlyValue(client);
-  const trafficValue = getClientTrafficValue(client);
-  const collaboratorSplit = getClientCollaboratorSplitTotal(client);
-  const remainingBase = Math.max(0, monthlyValue - trafficValue - collaboratorSplit);
-  const internalPercent = getFinanceBoxes()
-    .filter(box => box.categoria === 'interno' && !['mensalidades', 'salarios', 'saldo'].includes(box.tipo) && String(box.status || 'Ativo') === 'Ativo')
-    .reduce((sum, box) => sum + Number(box.percentual || 0), 0);
-  const estimatedInternal = remainingBase * internalPercent / 100;
-  const saldo = Math.max(0, remainingBase - estimatedInternal);
-  return `
-    <div class="finance-client-payment ${paid ? 'paid' : ''}">
-      <div class="client-card-head">
-        ${clientLogo(client, 'sm')}
-        <div>
-          <strong>${escapeHtml(client.nome_cliente)}</strong><br>
-          <small>Entrada: ${formatMoney(monthlyValue)} • Repasses: ${formatMoney(collaboratorSplit)} • Tráfego: ${formatMoney(trafficValue)} • Outras caixinhas: ${formatMoney(estimatedInternal)} • Saldo: ${formatMoney(saldo)}</small>
-        </div>
-      </div>
-      <button class="btn small ${paid ? 'secondary' : ''}" onclick="${paid ? `undoClientPayment('${escapeAttr(clientId)}','${escapeAttr(monthKey)}')` : `registerClientPayment('${escapeAttr(clientId)}','${escapeAttr(monthKey)}')`}">${paid ? 'Pagamento registrado' : 'Registrar pagamento'}</button>
-    </div>`;
-}
-
-
-function renderFinancePage() {
-  const ref = getFinanceMonthRef();
-  const monthKey = getFinanceMonthKey();
-  const monthLabel = `${MONTHS_PT[ref.getMonth()]} de ${ref.getFullYear()}`;
-  const boxes = getFinanceBoxes();
-  const internalBoxes = boxes.filter(box => box.categoria === 'interno' && String(box.status || 'Ativo') === 'Ativo');
-  const collaboratorBoxes = boxes.filter(box => box.categoria === 'colaborador' && String(box.status || 'Ativo') === 'Ativo');
-  const clientBoxes = boxes.filter(box => box.categoria === 'cliente' && String(box.status || 'Ativo') === 'Ativo');
-  const clients = getClients().filter(client => String(client.status || 'Ativo') === 'Ativo');
-  const collaborators = getCollaborators().filter(collaborator => String(collaborator.status || 'Ativo') === 'Ativo');
-  const totals = financeTotals(monthKey);
-  const salaryBox = getSalaryBox();
-  const salaryTotal = collaborators.reduce((sum, collaborator) => sum + getCollaboratorSalaryValue(collaborator), 0);
-  const salaryPaid = salaryBox ? Math.abs(getFinanceMovements()
-    .filter(m => m.mes_referencia === monthKey && String(m.box_id || '') === String(salaryBox.id || salaryBox.registro_id || '') && m.origem === 'salario_colaborador')
-    .reduce((sum, m) => sum + financeSignedValue(m), 0)) : 0;
-  const clientsPaid = clients.filter(client => hasClientPayment(monthKey, client.id || client.registro_id)).length;
-  const totalPercent = internalBoxes.filter(box => !['mensalidades','salarios'].includes(box.tipo)).reduce((sum, box) => sum + Number(box.percentual || 0), 0);
-
-  return `
-    <section class="topbar finance-topbar">
-      <div>
-        <p class="eyebrow">Finanças</p>
-        <h1>Controle financeiro por caixinhas</h1>
-        <p>Uma visão simples para saber o que entrou, para onde o dinheiro foi separado e o que já foi gasto.</p>
-      </div>
-      <div class="finance-month-control">
-        <button class="btn secondary" onclick="changeFinanceMonth(-1)">Anterior</button>
-        <strong>${escapeHtml(monthLabel)}</strong>
-        <button class="btn secondary" onclick="changeFinanceMonth(1)">Próximo</button>
-        <button class="btn" onclick="openFinanceBoxModal(null, 'interno')">Nova caixinha</button>
-      </div>
-    </section>
-
-    ${renderFinanceFlowGuide(monthLabel)}
-
-    <section class="grid cols-4 finance-summary-grid">
-      ${metric('Saldo total', formatMoney(totals.saldoTotal), 'Acumulado em todas as caixinhas')}
-      ${metric('Entradas do mês', formatMoney(totals.entradas), monthLabel)}
-      ${metric('Saídas do mês', formatMoney(totals.saidas), `${monthLabel} • inclui salários e tráfego feito`)}
-      ${metric('Clientes pagos', `${clientsPaid}/${clients.length}`, 'Pagamentos registrados neste mês')}
-    </section>
-
-    <section class="finance-two-columns">
-      <section class="card finance-payment-card">
-        <div class="section-title">
-          <div>
-            <p class="eyebrow">Passo 1</p>
-            <h2>Recebimentos dos clientes</h2>
-            <small>Quando marcar como pago, o sistema separa primeiro os repasses dos colaboradores, depois tráfego do cliente, depois caixinhas internas e por fim Saldo.</small>
-          </div>
-        </div>
-        <div class="finance-client-payment-list">
-          ${clients.length ? clients.map(client => renderClientPaymentRow(client, monthKey)).join('') : '<div class="empty">Nenhum cliente ativo cadastrado.</div>'}
-        </div>
-      </section>
-
-      <section class="card finance-salary-card">
-        <div class="section-title">
-          <div>
-            <p class="eyebrow">Equipe</p>
-            <h2>Salários dos colaboradores</h2>
-            <small>Para salários fixos mensais. Para repasse por cliente, use os campos dentro do cadastro do cliente.</small>
-          </div>
-          <div class="finance-salary-total"><span>Total previsto</span><strong>${formatMoney(salaryTotal)}</strong><small>Pago: ${formatMoney(salaryPaid)}</small></div>
-        </div>
-        <div class="finance-salary-list">
-          ${collaborators.length ? collaborators.map(collaborator => renderCollaboratorSalaryRow(collaborator, monthKey)).join('') : '<div class="empty">Nenhum colaborador ativo cadastrado.</div>'}
-        </div>
-      </section>
-    </section>
-
-    ${renderFinanceBoxGroup(
-      'Repasses dos colaboradores',
-      'Equipe por cliente',
-      'Essas caixinhas recebem automaticamente o valor configurado em cada cliente para Matheus, Luis ou outro colaborador.',
-      collaboratorBoxes,
-      monthKey
-    )}
-
-    ${renderFinanceBoxGroup(
-      'Caixinhas internas da LEME',
-      'Passo 2',
-      `Percentuais configurados: ${totalPercent}%. Eles são calculados sobre o restante depois de repasses dos colaboradores e tráfego do cliente.`,
-      internalBoxes,
-      monthKey,
-      '<button class="btn secondary" onclick="openFinanceMovementModal()">Lançar entrada/saída</button>'
-    )}
-
-    ${renderFinanceBoxGroup(
-      'Tráfego dos clientes',
-      'Clientes',
-      'Cada cliente tem uma reserva automática. Quando marcar o tráfego como feito na aba Tráfego Pago, o valor sai daqui.',
-      clientBoxes,
-      monthKey
-    )}
-
-    ${renderFinanceHistory(monthKey)}
-  `;
-}
-
-function renderFinanceBoxModal() {
-  const editing = state.modal.boxId ? getFinanceBoxes().find(box => String(box.id || box.registro_id || '') === String(state.modal.boxId)) : null;
-  const category = editing?.categoria || state.modal.category || 'interno';
-  return `
-    <div class="modal-backdrop" onclick="handleModalBackdropClick(event)">
-      <div class="modal">
-        <div class="modal-header">
-          <div><p class="eyebrow">Finanças</p><h2>${editing ? 'Editar caixinha' : 'Nova caixinha'}</h2></div>
-          <button class="close" onclick="closeModal()">×</button>
-        </div>
-        <div class="form-grid">
-          <label>Nome <input class="input" id="finance_box_nome" value="${escapeAttr(editing?.nome || '')}" placeholder="Ex: Reserva para equipamento"></label>
-          <label>Categoria
-            <select class="select" id="finance_box_categoria">
-              <option value="interno" ${category === 'interno' ? 'selected' : ''}>Interno da LEME</option>
-              <option value="cliente" ${category === 'cliente' ? 'selected' : ''}>Cliente</option>
-            </select>
-          </label>
-          <label>Cliente <select class="select" id="finance_box_cliente_id">${financeClientOptions(editing?.cliente_id || '')}</select></label>
-          <label>Tipo
-            <select class="select" id="finance_box_tipo">
-              ${['geral','imposto','trafego_leme','salarios','saldo','mensalidades','trafego_cliente','reserva'].map(tipo => `<option value="${tipo}" ${String(editing?.tipo || 'geral') === tipo ? 'selected' : ''}>${tipo}</option>`).join('')}
-            </select>
-          </label>
-          <label>% do pagamento <input class="input" id="finance_box_percentual" value="${escapeAttr(editing?.percentual || 0)}" placeholder="Ex: 6"></label>
-          <label>Meta da caixinha <input class="input" id="finance_box_meta_valor" value="${escapeAttr(editing?.meta_valor || '')}" placeholder="Ex: 5000"></label>
-          <label>Ordem <input class="input" type="number" id="finance_box_ordem" value="${escapeAttr(editing?.ordem || 0)}"></label>
-          <label>Status
-            <select class="select" id="finance_box_status">
-              ${['Ativo','Inativo'].map(status => `<option ${String(editing?.status || 'Ativo') === status ? 'selected' : ''}>${status}</option>`).join('')}
-            </select>
-          </label>
-        </div>
-        <div class="actions"><button class="btn secondary" onclick="closeModal()">Cancelar</button><button class="btn" onclick="saveFinanceBoxFromModal('${escapeAttr(editing?.id || editing?.registro_id || '')}')">Salvar</button></div>
-      </div>
-    </div>`;
-}
-
-function renderFinanceMovementModal() {
-  const editing = state.modal.movementId ? getFinanceMovements().find(m => String(m.id || m.registro_id || '') === String(state.modal.movementId)) : null;
-  const boxId = editing?.box_id || state.modal.boxId || '';
-  return `
-    <div class="modal-backdrop" onclick="handleModalBackdropClick(event)">
-      <div class="modal">
-        <div class="modal-header">
-          <div><p class="eyebrow">Finanças</p><h2>${editing ? 'Editar movimentação' : 'Lançar movimentação'}</h2></div>
-          <button class="close" onclick="closeModal()">×</button>
-        </div>
-        <div class="form-grid">
-          <label>Caixinha <select class="select" id="finance_movement_box_id">${financeBoxOptions(boxId)}</select></label>
-          <label>Cliente relacionado <select class="select" id="finance_movement_cliente_id">${financeClientOptions(editing?.cliente_id || '')}</select></label>
-          <label>Tipo
-            <select class="select" id="finance_movement_tipo">
-              ${[['entrada','Entrada'],['saida','Saída / gasto'],['ajuste','Ajuste']].map(([value,label]) => `<option value="${value}" ${String(editing?.tipo || 'saida') === value ? 'selected' : ''}>${label}</option>`).join('')}
-            </select>
-          </label>
-          <label>Valor <input class="input" id="finance_movement_valor" value="${escapeAttr(editing?.valor || '')}" placeholder="Ex: 350,00"></label>
-          <label>Mês <input class="input" id="finance_movement_mes" value="${escapeAttr(editing?.mes_referencia || getFinanceMonthKey())}" placeholder="AAAA-MM"></label>
-          <label>Data <input class="input" type="date" id="finance_movement_data" value="${escapeAttr(editing?.data_movimento || getSaoPauloDateKey())}"></label>
-          <label class="full">Descrição <textarea class="textarea" id="finance_movement_descricao" placeholder="Ex: Pagamento do Canva, imposto, impulsionamento da LEME...">${escapeHtml(editing?.descricao || '')}</textarea></label>
-        </div>
-        <div class="actions">
-          ${editing ? `<button class="btn danger" onclick="deleteFinanceMovement('${escapeAttr(editing.id || editing.registro_id)}')">Excluir</button>` : ''}
-          <button class="btn secondary" onclick="closeModal()">Cancelar</button>
-          <button class="btn" onclick="saveFinanceMovementFromModal('${escapeAttr(editing?.id || editing?.registro_id || '')}')">Salvar</button>
-        </div>
-      </div>
-    </div>`;
 }
 
 const SYSTEM_TIME_ZONE = 'America/Sao_Paulo';
@@ -2442,11 +1378,8 @@ function hasAnyReadWebhook(settings) {
     settings.listCollaboratorsWebhook ||
     settings.listPublicationsWebhook ||
     settings.listEventsWebhook ||
-    settings.listRecordingsWebhook ||
     settings.listTrafficWebhook ||
-    settings.listLemeProfileWebhook ||
-    settings.listFinanceBoxesWebhook ||
-    settings.listFinanceMovementsWebhook
+    settings.listLemeProfileWebhook
   );
 }
 
@@ -2456,13 +1389,11 @@ function shouldAutoSyncOnRoute(view) {
     'clientes',
     'cliente',
     'publicacoes',
-    'gravacoes',
     'leme',
     'publicacoes-hoje',
     'colaboradores',
     'colaborador',
-    'trafego',
-    'financeiro'
+    'trafego'
   ].includes(view || state.view);
 }
 
@@ -2561,8 +1492,6 @@ function readClientInfoDraftFromForm() {
     valor_mensal: val('edit_valor_mensal'),
     mensalidade: val('edit_valor_mensal'),
     valor_trafego: val('edit_valor_trafego'),
-    finance_collaborator_splits: collectClientCollaboratorSplits('edit'),
-    repasses_colaboradores: collectClientCollaboratorSplits('edit'),
     slug_ebook: val('edit_slug_ebook'),
     link_relatorio: val('edit_link_relatorio'),
     chatgpt_project_url: val('edit_chatgpt_project_url'),
@@ -2606,12 +1535,8 @@ function shouldPauseN8nSyncForEditing() {
   return [
     'post',
     'event',
-    'recording-schedule',
-    'recording-complete',
     'client',
     'collaborator',
-    'finance-box',
-    'finance-movement',
     'analytics-report',
     'studio-identity'
   ].includes(modalType) || modalType.startsWith('crm-');
@@ -2731,7 +1656,7 @@ function startRealtimeSync() {
   });
 
   realtimeEventSource.onerror = () => {
-    // O navegador reconecta automaticamente. Se a conexão cair, mantemos o botão Atualizar dados como fallback.
+    // O navegador reconecta automaticamente. Se a conexão cair, a sincronização automática das telas cobre.
   };
 }
 
@@ -2956,10 +1881,6 @@ async function maybeWebhook(type, payload) {
     driveAutomation: s.driveAutomationWebhook,
     createEvent: s.createEventWebhook,
     deleteEvent: s.deleteEventWebhook,
-    saveRecording: s.saveRecordingWebhook,
-    scheduleRecording: s.scheduleRecordingWebhook,
-    completeRecording: s.completeRecordingWebhook,
-    deleteRecording: s.deleteRecordingWebhook,
     sendApproval: s.weeklyApprovalWebhook,
     sendBlogArticles: s.blogArticlesWebhook,
     sendReport: s.sendReportWebhook,
@@ -2967,12 +1888,6 @@ async function maybeWebhook(type, payload) {
     createPromptTemplate: s.createPromptTemplateWebhook,
     updatePromptTemplate: s.updatePromptTemplateWebhook,
     deletePromptTemplate: s.deletePromptTemplateWebhook,
-    saveFinanceBox: s.saveFinanceBoxWebhook,
-    deleteFinanceBox: s.deleteFinanceBoxWebhook,
-    saveFinanceMovement: s.saveFinanceMovementWebhook,
-    deleteFinanceMovement: s.deleteFinanceMovementWebhook,
-    registerClientPayment: s.registerClientPaymentWebhook,
-    undoClientPayment: s.undoClientPaymentWebhook,
     saveLemeProfile: s.saveLemeProfileWebhook
   };
 
@@ -3243,35 +2158,6 @@ function normalizeRemoteEvent(row) {
   };
 }
 
-function normalizeRemoteRecording(row) {
-  const item = normalizeRemoteRecord(row || {});
-  let reminders = item.avisos_enviados;
-  if (typeof reminders === 'string') {
-    try {
-      reminders = JSON.parse(reminders);
-    } catch {
-      reminders = reminders.split(',');
-    }
-  }
-  if (!Array.isArray(reminders)) reminders = [];
-
-  return {
-    ...item,
-    id: String(item.registro_id || item.id || ''),
-    registro_id: String(item.registro_id || item.id || ''),
-    cliente_id: String(item.cliente_id || item.client_id || ''),
-    responsavel_id: String(item.responsavel_id || item.colaborador_id || ''),
-    data_gravacao: String(item.data_gravacao || item.data_evento || '').slice(0, 10),
-    hora: String(item.hora || '').slice(0, 5),
-    videos_gravados: Math.max(0, Number.parseInt(item.videos_gravados || item.quantidade_videos || 0, 10) || 0),
-    status: String(item.status || 'Prevista'),
-    evento_id: String(item.evento_id || ''),
-    avisos_enviados: [...new Set(reminders.map(value => Number(value)).filter(value => [15, 10, 7].includes(value)))],
-    observacoes: item.observacoes || ''
-  };
-}
-
-
 function normalizeForComparison(value) {
   if (Array.isArray(value)) {
     return value
@@ -3388,17 +2274,6 @@ async function syncFromN8n(options = {}) {
     }));
   }
 
-  if (s.listRecordingsWebhook) {
-    tasks.push(fetchN8nList(s.listRecordingsWebhook).then(rows => {
-      const next = rows.map(normalizeRemoteRecording);
-      if (dataActuallyChanged(getRecordings(), next)) {
-        setRecordings(next);
-        changed = true;
-      }
-      synced.push('gravações');
-    }));
-  }
-
   if (s.listTrafficWebhook) {
     tasks.push(fetchN8nList(s.listTrafficWebhook).then(rows => {
       const next = {};
@@ -3441,28 +2316,6 @@ async function syncFromN8n(options = {}) {
     }));
   }
 
-
-  if (s.listFinanceBoxesWebhook) {
-    tasks.push(fetchN8nList(s.listFinanceBoxesWebhook).then(rows => {
-      const next = rows.map(normalizeFinanceBox);
-      if (dataActuallyChanged(getFinanceBoxes(), next)) {
-        setFinanceBoxes(next);
-        changed = true;
-      }
-      synced.push('caixinhas');
-    }));
-  }
-
-  if (s.listFinanceMovementsWebhook) {
-    tasks.push(fetchN8nList(s.listFinanceMovementsWebhook).then(rows => {
-      const next = rows.map(normalizeFinanceMovement);
-      if (dataActuallyChanged(getFinanceMovements(), next)) {
-        setFinanceMovements(next);
-        changed = true;
-      }
-      synced.push('movimentações financeiras');
-    }));
-  }
 
   if (!tasks.length) {
 
@@ -3637,19 +2490,6 @@ function renderLoginPage() {
   `;
 }
 
-async function syncVisibleModuleFromN8n() {
-  if (shouldPauseN8nSyncForEditing()) {
-    toast('Finalize a edição aberta antes de atualizar o n8n.');
-    return { ok: false, skipped: true, reason: 'editing' };
-  }
-
-  if (state.view === 'crm' && typeof window.crmSyncFromN8n === 'function') {
-    return window.crmSyncFromN8n({ silent: false, render: true, force: true });
-  }
-
-  return syncFromN8n();
-}
-
 function toggleMobileMenu() {
   state.mobileMenuOpen = !state.mobileMenuOpen;
   render({ skipAutoSync: true });
@@ -3668,11 +2508,9 @@ function appShell(content) {
     ['clientes', 'Clientes'],
     ['leme', 'LEME'],
     ['studio', 'LEME Studio'],
-    ['gravacoes', 'Gravações'],
     ['prompts', 'Prompts'],
     ['trafego', 'Tráfego pago'],
     ['relatorios-mes', 'Relatórios do mês'],
-    ['financeiro', 'Finanças'],
     ['crm', 'CRM de Prospecção']
   ];
 
@@ -3754,7 +2592,6 @@ function appShell(content) {
             <strong>GBP LEME</strong>
           </a>
 
-          ${settings.apiMode === 'webhook' ? `<button class="sidebar-sync" onclick="syncVisibleModuleFromN8n()">Atualizar dados</button>` : ''}
 
           <div class="sidebar-tools">
             <button
@@ -3794,14 +2631,12 @@ function render(options = {}) {
     if (state.view === 'cliente') content = renderClientPage();
     if (state.view === 'leme') content = renderLemePage();
     if (state.view === 'publicacoes') content = renderPostsPage();
-    if (state.view === 'gravacoes') content = renderRecordingsPage();
     if (state.view === 'prompts') content = renderPromptsPage();
     if (state.view === 'publicacoes-hoje') content = renderDailyPublicationsPage();
     if (state.view === 'colaboradores') content = renderCollaboratorsPage();
     if (state.view === 'colaborador') content = renderCollaboratorPage();
     if (state.view === 'trafego') content = renderPaidTrafficPage();
     if (state.view === 'relatorios-mes') content = renderMonthlyReportsPage();
-    if (state.view === 'financeiro') content = renderFinancePage();
     if (state.view === 'ia-leme') content = renderLemeChatPage();
     if (state.view === 'studio') content = renderLemeStudioPage();
     if (state.view === 'crm' && typeof window.crmRenderPage === 'function') content = window.crmRenderPage();
@@ -4082,19 +2917,8 @@ function metric(label, value, hint = '') {
 function renderDashboard() {
   const clients = getClients();
   const events = getEvents();
-  const recordingSummaries = getRecordingClientSummaries();
   const cols = getCollaborators();
   const today = formatDate(getSaoPauloNow());
-
-  const upcomingRecordings = events
-    .filter(event =>
-      event.tipo === 'Gravação' &&
-      formatDate(event.data) >= today
-    )
-    .sort((a, b) =>
-      `${formatDate(a.data)}${a.hora || ''}`
-        .localeCompare(`${formatDate(b.data)}${b.hora || ''}`)
-    );
 
   const upcomingMeetings = events
     .filter(event => formatDate(event.data) >= today)
@@ -4103,9 +2927,6 @@ function renderDashboard() {
         .localeCompare(`${formatDate(b.data)}${b.hora || ''}`)
     );
 
-  const scheduledRecordings = recordingSummaries
-    .filter(summary => summary.scheduled && summary.nextDate && summary.nextDate >= today)
-    .sort((a, b) => `${a.nextDate}${a.nextTime || ''}`.localeCompare(`${b.nextDate}${b.nextTime || ''}`));
   const nextPayments = getNextClientPayments(clients);
   const activeClients = clients.filter(client => client.status === 'Ativo');
 
@@ -4185,20 +3006,16 @@ function renderDashboard() {
 
           <div class="card dashboard-summary-card">
             ${metric(
-              'Próximas gravações',
-              scheduledRecordings.length || upcomingRecordings.length,
-              scheduledRecordings[0]
-                ? `${brDate(scheduledRecordings[0].nextDate)} às ${scheduledRecordings[0].nextTime || '--:--'}`
-                : upcomingRecordings[0]
-                ? `${brDate(upcomingRecordings[0].data)} às ${upcomingRecordings[0].hora || '--:--'}`
-                : 'Sem gravações'
+              'Próximos compromissos',
+              upcomingMeetings.length,
+              upcomingMeetings[0]
+                ? `${brDate(upcomingMeetings[0].data)} às ${upcomingMeetings[0].hora || '--:--'}`
+                : 'Agenda livre'
             )}
           </div>
         </div>
       </aside>
     </section>
-
-    ${renderDashboardRecordings(recordingSummaries)}
 
     ${renderDashboardNotes()}
 
@@ -4207,7 +3024,7 @@ function renderDashboard() {
         <div class="section-title">
           <div>
             <h2>Agenda da equipe</h2>
-            <small>Compromissos e gravações dos próximos dias</small>
+            <small>Compromissos dos próximos dias</small>
           </div>
 
           <button class="btn small secondary" onclick="go('colaboradores')">Ver equipe</button>
@@ -4244,318 +3061,6 @@ async function saveDashboardNote(){
 async function deleteDashboardNote(noteId){
   if(!window.confirm('Excluir esta anotação?'))return;
   try{await fetchApiJson(`/api/dashboard-notes/${encodeURIComponent(noteId)}`,{method:'DELETE'});state.dashboardNotes.items=state.dashboardNotes.items.filter(note=>String(note.id)!==String(noteId));render({skipAutoSync:true});toast('Anotação excluída.');}catch(error){toast(error.message);}
-}
-
-function parseRecordingDate(value) {
-  const key = String(value || '').slice(0, 10);
-  const match = key.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!match) return null;
-  return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 12, 0, 0);
-}
-
-function recordingDateDifference(futureValue, currentValue = formatDate(getSaoPauloNow())) {
-  const future = parseRecordingDate(futureValue);
-  const current = parseRecordingDate(currentValue);
-  if (!future || !current) return null;
-  return Math.round((future.getTime() - current.getTime()) / 86400000);
-}
-
-function recordingStatusClass(status) {
-  const normalized = normalize(status);
-  if (normalized === 'agendada') return 'is-scheduled';
-  if (normalized === 'atencao' || normalized === 'atrasada' || normalized === 'aguardando conclusao') return 'is-warning';
-  if (normalized === 'em dia') return 'is-healthy';
-  if (normalized === 'concluida') return 'is-completed';
-  return 'is-empty';
-}
-
-function getRecordingClientSummaries() {
-  const today = formatDate(getSaoPauloNow());
-  const recordings = getRecordings();
-
-  return getClients()
-    .filter(client => String(client.status || 'Ativo') === 'Ativo')
-    .map(client => {
-      const clientId = String(client.registro_id || client.id || '');
-      const clientRecordings = recordings.filter(recording =>
-        String(recording.cliente_id || '') === clientId
-      );
-      const completed = clientRecordings
-        .filter(recording => recording.status === 'Concluída' && recording.data_gravacao)
-        .sort((a, b) => String(b.data_gravacao).localeCompare(String(a.data_gravacao)));
-      const scheduledItems = clientRecordings
-        .filter(recording => recording.status === 'Agendada' && recording.data_gravacao)
-        .sort((a, b) =>
-          `${a.data_gravacao}${a.hora || ''}`.localeCompare(`${b.data_gravacao}${b.hora || ''}`)
-        );
-      const predictedItems = clientRecordings
-        .filter(recording => recording.status === 'Prevista' && recording.data_gravacao)
-        .sort((a, b) => String(a.data_gravacao).localeCompare(String(b.data_gravacao)));
-
-      const lastCompleted = completed[0] || null;
-      const scheduled = scheduledItems[0] || null;
-      const predicted = predictedItems[0] || null;
-      const recordedVideos = Number(lastCompleted?.videos_gravados || predicted?.videos_base || 0);
-      const daysSinceLast = lastCompleted?.data_gravacao
-        ? Math.max(0, -Number(recordingDateDifference(lastCompleted.data_gravacao, today) || 0))
-        : 0;
-      const consumedVideos = Math.floor(daysSinceLast / 7);
-      const videosRemaining = lastCompleted
-        ? Math.max(0, recordedVideos - consumedVideos)
-        : 0;
-      const computedNextDate = lastCompleted?.data_gravacao && recordedVideos
-        ? formatDate(addDays(parseRecordingDate(lastCompleted.data_gravacao), recordedVideos * 7))
-        : '';
-      const nextDate = scheduled?.data_gravacao || predicted?.data_gravacao || computedNextDate;
-      const daysLeft = nextDate ? recordingDateDifference(nextDate, today) : null;
-
-      let displayStatus = 'Sem histórico';
-      if (scheduled && Number(daysLeft) < 0) displayStatus = 'Aguardando conclusão';
-      else if (scheduled) displayStatus = 'Agendada';
-      else if (predicted && Number(daysLeft) < 0) displayStatus = 'Atrasada';
-      else if (predicted && Number(daysLeft) <= 15) displayStatus = 'Atenção';
-      else if (predicted || lastCompleted) displayStatus = 'Em dia';
-
-      return {
-        client,
-        clientId,
-        recordings: clientRecordings,
-        completed,
-        lastCompleted,
-        scheduled,
-        predicted,
-        recordingId: scheduled?.id || predicted?.id || '',
-        videosRecorded: recordedVideos,
-        videosRemaining,
-        weeksRemaining: videosRemaining,
-        nextDate,
-        nextTime: scheduled?.hora || '',
-        daysLeft,
-        displayStatus,
-        responsibleId: scheduled?.responsavel_id || predicted?.responsavel_id || lastCompleted?.responsavel_id || client.responsavel_id || ''
-      };
-    });
-}
-
-function recordingCountdownLabel(summary) {
-  if (summary.daysLeft === null || summary.daysLeft === undefined) return 'Sem previsão calculada';
-  if (summary.daysLeft < 0) return `Atrasada há ${Math.abs(summary.daysLeft)} dia(s)`;
-  if (summary.daysLeft === 0) return 'Prevista para hoje';
-  if (summary.daysLeft === 1) return 'Falta 1 dia';
-  return `Faltam ${summary.daysLeft} dias`;
-}
-
-function renderDashboardRecordings(summaries) {
-  const today = formatDate(getSaoPauloNow());
-  const alerts = summaries
-    .filter(summary =>
-      !summary.scheduled &&
-      summary.predicted &&
-      summary.daysLeft !== null &&
-      summary.daysLeft <= 15
-    )
-    .sort((a, b) => Number(a.daysLeft) - Number(b.daysLeft));
-  const scheduled = summaries
-    .filter(summary => summary.scheduled && summary.nextDate)
-    .sort((a, b) => `${a.nextDate}${a.nextTime || ''}`.localeCompare(`${b.nextDate}${b.nextTime || ''}`));
-
-  return `
-    <section class="dashboard-recordings-section">
-      <div class="card dashboard-recordings-card">
-        <div class="section-title dashboard-recordings-title">
-          <div>
-            <p class="eyebrow">Controle de gravações</p>
-            <h2>Estoque de vídeos e próximos encontros</h2>
-            <small>Os avisos aparecem 15, 10 e 7 dias antes da data prevista.</small>
-          </div>
-          <button class="btn small secondary" onclick="go('gravacoes')">Abrir controle</button>
-        </div>
-
-        <div class="dashboard-recordings-grid">
-          <div class="dashboard-recordings-column">
-            <div class="recording-column-title">
-              <strong>Precisa agendar</strong>
-              <span>${alerts.length}</span>
-            </div>
-            ${alerts.length ? alerts.map(summary => `
-              <div class="dashboard-recording-row is-alert">
-                <div class="dashboard-recording-client">
-                  ${clientLogo(summary.client, 'sm')}
-                  <div>
-                    <strong>${escapeHtml(summary.client.nome_cliente)}</strong>
-                    <small>${escapeHtml(recordingCountdownLabel(summary))} • ${summary.videosRemaining} vídeo(s) estimado(s)</small>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  class="btn small"
-                  onclick="openRecordingScheduleModal('${escapeAttr(summary.predicted?.id || '')}', '${escapeAttr(summary.clientId)}')">
-                  Agendar
-                </button>
-              </div>
-            `).join('') : `<div class="recording-inline-empty">Nenhum cliente precisa de agendamento agora.</div>`}
-          </div>
-
-          <div class="dashboard-recordings-column">
-            <div class="recording-column-title">
-              <strong>Agendadas / aguardando conclusão</strong>
-              <span>${scheduled.length}</span>
-            </div>
-            ${scheduled.length ? scheduled.map(summary => `
-              <div class="dashboard-recording-row ${summary.nextDate < today ? 'is-alert' : ''}">
-                <div class="dashboard-recording-client">
-                  ${clientLogo(summary.client, 'sm')}
-                  <div>
-                    <strong>${escapeHtml(summary.client.nome_cliente)}</strong>
-                    <small>${summary.nextDate < today ? 'Aguardando informar os vídeos • ' : ''}${brDate(summary.nextDate)} às ${escapeHtml(summary.nextTime || '--:--')} • ${escapeHtml(collaboratorName(summary.responsibleId))}</small>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  class="btn small secondary"
-                  onclick="${summary.nextDate < today
-                    ? `openRecordingCompleteModal('${escapeAttr(summary.scheduled?.id || '')}', '${escapeAttr(summary.clientId)}')`
-                    : `openRecordingScheduleModal('${escapeAttr(summary.scheduled?.id || '')}', '${escapeAttr(summary.clientId)}')`}">
-                  ${summary.nextDate < today ? 'Informar vídeos' : 'Editar'}
-                </button>
-              </div>
-            `).join('') : `<div class="recording-inline-empty">Nenhuma gravação futura agendada.</div>`}
-          </div>
-        </div>
-      </div>
-    </section>
-  `;
-}
-
-function renderRecordingsPage() {
-  const summaries = getRecordingClientSummaries().sort((a, b) => {
-    const priority = status => ({ 'Aguardando conclusão': 0, Atrasada: 1, Atenção: 2, Agendada: 3, 'Em dia': 4, 'Sem histórico': 5 }[status] ?? 6);
-    const difference = priority(a.displayStatus) - priority(b.displayStatus);
-    if (difference) return difference;
-    if (a.nextDate && b.nextDate) return a.nextDate.localeCompare(b.nextDate);
-    return String(a.client.nome_cliente || '').localeCompare(String(b.client.nome_cliente || ''), 'pt-BR');
-  });
-  const completed = getRecordings()
-    .filter(recording => recording.status === 'Concluída')
-    .sort((a, b) => String(b.data_gravacao || '').localeCompare(String(a.data_gravacao || '')))
-    .slice(0, 12);
-  const alertsCount = summaries.filter(summary =>
-    !summary.scheduled &&
-    summary.predicted &&
-    summary.daysLeft !== null &&
-    summary.daysLeft <= 15
-  ).length;
-  const scheduledCount = summaries.filter(summary => summary.scheduled).length;
-
-  return `
-    <section class="topbar recordings-topbar">
-      <div>
-        <p class="eyebrow">Rotina de produção</p>
-        <h1>Controle de gravações</h1>
-        <p class="recordings-intro">A previsão usa uma média de 1 vídeo publicado por semana. Registre a quantidade produzida para o sistema calcular o próximo ciclo.</p>
-      </div>
-      <button class="btn" onclick="openRecordingCompleteModal('', '')">Registrar gravação</button>
-    </section>
-
-    <section class="recordings-metrics">
-      <div class="card">${metric('Clientes acompanhados', summaries.length, 'clientes ativos')}</div>
-      <div class="card">${metric('Precisam agendar', alertsCount, 'janela de até 15 dias')}</div>
-      <div class="card">${metric('Já agendadas', scheduledCount, 'sem novos avisos')}</div>
-    </section>
-
-    <section class="recordings-client-grid">
-      ${summaries.length ? summaries.map(summary => {
-        const baseVideos = Math.max(1, summary.videosRecorded || summary.videosRemaining || 4);
-        const stockPercent = Math.max(0, Math.min(100, (summary.videosRemaining / baseVideos) * 100));
-        const relevantRecording = summary.scheduled || summary.predicted;
-
-        return `
-          <article class="card recording-client-card ${recordingStatusClass(summary.displayStatus)}">
-            <div class="recording-client-head">
-              <div class="client-card-head">
-                ${clientLogo(summary.client, 'md')}
-                <div>
-                  <strong>${escapeHtml(summary.client.nome_cliente)}</strong>
-                  <small>${escapeHtml(summary.client.especialidade || 'Cliente LEME')}</small>
-                </div>
-              </div>
-              <span class="recording-status ${recordingStatusClass(summary.displayStatus)}">${escapeHtml(summary.displayStatus)}</span>
-            </div>
-
-            <div class="recording-stock">
-              <div>
-                <span>Vídeos restantes (estimativa)</span>
-                <strong>${summary.lastCompleted ? summary.videosRemaining : '—'}</strong>
-              </div>
-              <div class="recording-stock-track"><span style="width:${stockPercent}%"></span></div>
-              <small>${summary.lastCompleted ? `aproximadamente ${summary.weeksRemaining} semana(s) de conteúdo` : 'registre a primeira gravação para iniciar o cálculo'}</small>
-            </div>
-
-            <dl class="recording-client-details">
-              <div>
-                <dt>Última gravação</dt>
-                <dd>${summary.lastCompleted ? `${brDate(summary.lastCompleted.data_gravacao)} • ${summary.lastCompleted.videos_gravados} vídeo(s)` : 'Não informada'}</dd>
-              </div>
-              <div>
-                <dt>${summary.scheduled ? 'Próxima gravação' : 'Próxima previsão'}</dt>
-                <dd>${summary.nextDate ? `${brDate(summary.nextDate)}${summary.nextTime ? ` às ${escapeHtml(summary.nextTime)}` : ''}` : 'Aguardando histórico'}</dd>
-              </div>
-              <div>
-                <dt>Responsável</dt>
-                <dd>${escapeHtml(collaboratorName(summary.responsibleId) || 'Não definido')}</dd>
-              </div>
-              <div>
-                <dt>Prazo</dt>
-                <dd>${escapeHtml(recordingCountdownLabel(summary))}</dd>
-              </div>
-            </dl>
-
-            <div class="recording-card-actions">
-              <button
-                class="btn secondary"
-                onclick="openRecordingScheduleModal('${escapeAttr(relevantRecording?.id || '')}', '${escapeAttr(summary.clientId)}')">
-                ${summary.scheduled ? 'Editar agendamento' : 'Agendar gravação'}
-              </button>
-              <button
-                class="btn"
-                onclick="openRecordingCompleteModal('${escapeAttr(summary.scheduled?.id || '')}', '${escapeAttr(summary.clientId)}')">
-                Informar vídeos gravados
-              </button>
-            </div>
-          </article>
-        `;
-      }).join('') : `<div class="card empty">Nenhum cliente ativo cadastrado.</div>`}
-    </section>
-
-    <section class="card recording-history-card">
-      <div class="section-title">
-        <div>
-          <h2>Histórico recente</h2>
-          <small>Últimas gravações concluídas e quantidade de vídeos produzidos.</small>
-        </div>
-      </div>
-      ${completed.length ? `
-        <div class="table-scroll">
-          <table class="table recording-history-table">
-            <thead>
-              <tr><th>Data</th><th>Cliente</th><th>Vídeos</th><th>Responsável</th><th>Observações</th></tr>
-            </thead>
-            <tbody>
-              ${completed.map(recording => `
-                <tr>
-                  <td>${brDate(recording.data_gravacao)}</td>
-                  <td><strong>${escapeHtml(clientName(recording.cliente_id))}</strong></td>
-                  <td>${Number(recording.videos_gravados || 0)}</td>
-                  <td>${escapeHtml(collaboratorName(recording.responsavel_id) || '—')}</td>
-                  <td>${escapeHtml(recording.observacoes || '—')}</td>
-                </tr>
-              `).join('')}
-            </tbody>
-          </table>
-        </div>
-      ` : `<div class="empty">O histórico aparecerá após registrar a primeira gravação.</div>`}
-    </section>
-  `;
 }
 
 function parseClientStartDate(value) {
@@ -7378,7 +5883,7 @@ function renderIntegratedReportPage(client) {
         <label><span>Horário</span><input class="input" id="integrated_time" type="time" value="${escapeAttr(config.report_time || '10:00')}"></label>
       </div>
       <p class="integrated-note">O sistema coleta sozinho no começo do mês e tenta de novo o que falhar. No dia escolhido, o PDF sai se estiver completo; se faltar algo conectado, espera até o dia ${Number(config.deadline_day || 10)} e então sai com o que houver, avisando o que ficou de fora.</p>
-      <div class="actions"><button class="btn secondary" onclick="saveIntegratedReportConfig('${escapeAttr(clientId)}',this)">Salvar configuração</button><button class="btn" ${bucket.canSend && !bucket.loading ? '' : 'disabled'} onclick="requestIntegratedReport('${escapeAttr(clientId)}',this)">${bucket.canSend && !bucket.ready ? 'Gerar com o que já tem' : 'Gerar, salvar e enviar PDF'}</button></div>
+      <div class="actions"><button class="btn secondary" onclick="saveIntegratedReportConfig('${escapeAttr(clientId)}',this)">Salvar configuração</button><button class="btn secondary" ${bucket.canSend && !bucket.loading ? '' : 'disabled'} onclick="downloadIntegratedReport('${escapeAttr(clientId)}','${escapeAttr(bucket.competence)}',this)">Baixar PDF</button><button class="btn" ${bucket.canSend && !bucket.loading ? '' : 'disabled'} onclick="requestIntegratedReport('${escapeAttr(clientId)}',this)">${bucket.canSend && !bucket.ready ? 'Gerar com o que já tem' : 'Gerar, salvar e enviar PDF'}</button></div>
     </section>
     <section class="card"><div class="section-title"><div><h2>Histórico do relatório completo</h2><small>Os PDFs individuais permanecem em suas abas originais.</small></div></div>${renderIntegratedReportHistory(bucket.reports || [])}</section>
   `;
@@ -7453,8 +5958,8 @@ function changeMonthlyReportsCompetence(value) {
 }
 
 function watchMonthlyReports(tries = 0) {
-  const busy = state.monthlyReports.clients.some(client => Object.values(client.sections || {}).some(item => item.running));
-  if (state.view !== 'relatorios-mes' || tries >= 60 || (!busy && tries > 2)) return;
+  const busy = state.monthlyReports.clients.some(client => client.queued || ['pending', 'processing'].includes(client.delivery?.status) || Object.values(client.sections || {}).some(item => item.running));
+  if (state.view !== 'relatorios-mes' || tries >= 90 || (!busy && tries > 2)) return;
   setTimeout(async () => { await loadMonthlyReports(); watchMonthlyReports(tries + 1); }, 8000);
 }
 
@@ -7507,6 +6012,63 @@ function renderMonthlyReportsHealth(health) {
     <ul>${problems.map(item => `<li>${item.client ? `<b>${escapeHtml(item.client)}:</b> ` : ''}${escapeHtml(item.message)}</li>`).join('')}</ul></div></div>`;
 }
 
+// Baixa o mesmo PDF que vai para o WhatsApp, sem enviar nada.
+async function downloadIntegratedReport(clientId, competence, button) {
+  const original = button?.textContent || 'Baixar PDF';
+  if (button) { button.disabled = true; button.textContent = 'Preparando...'; }
+  toast('Preparando o PDF. Leva até um minuto.');
+  try {
+    const response = await fetch(`/api/clients/${encodeURIComponent(clientId)}/integrated-report/pdf?competence=${encodeURIComponent(competence)}`, { headers: authHeaders() });
+    if (await handleAuthResponse(response)) return;
+    if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || 'Não foi possível baixar o PDF.');
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = (response.headers.get('content-disposition') || '').match(/filename="([^"]+)"/)?.[1] || `Relatorio Completo - ${competence}.pdf`;
+    document.body.appendChild(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    toast('PDF baixado.');
+  } catch (error) { toast(error.message || 'Não foi possível baixar o PDF.'); }
+  finally { if (button) { button.disabled = false; button.textContent = original; } }
+}
+
+async function sendMonthlyReport(clientId, button) {
+  const box = state.monthlyReports, client = box.clients.find(item => item.id === clientId);
+  if (!client) return;
+  const missing = (client.missing || []).map(item => item.label).join(', ');
+  const notes = [client.already_sent ? 'Este relatório já foi enviado. Vai chegar de novo no grupo.' : '', missing ? `Vai sair sem: ${missing}.` : ''].filter(Boolean).join('\n');
+  if (!window.confirm(`Enviar o relatório de ${client.name} no grupo da LEME no WhatsApp?${notes ? `\n\n${notes}` : ''}`)) return;
+  if (button) { button.disabled = true; button.textContent = 'Enviando...'; }
+  try {
+    const response = await fetchApiJson(`/api/clients/${encodeURIComponent(clientId)}/integrated-report/request`, { method: 'POST', body: JSON.stringify({ competence: box.competence, allow_partial: true }) });
+    toast(response.message || 'Relatório sendo gerado e enviado.');
+  } catch (error) { toast(error.message || 'Não foi possível enviar o relatório.'); }
+  await loadMonthlyReports();
+  watchMonthlyReports();
+}
+
+async function sendAllMonthlyReports(button) {
+  const box = state.monthlyReports, by = kind => box.clients.filter(client => client.send_all === kind);
+  const going = by('send'), partial = going.filter(client => (client.missing || []).length);
+  const names = list => list.map(client => client.name).join(', ');
+  if (!going.length) return toast('Nenhum relatório novo para enviar neste mês.');
+  const lines = [
+    `Vão sair ${going.length}: ${names(going)}.`,
+    ...partial.map(client => `${client.name} vai sem ${client.missing.map(item => item.label).join(', ')}.`),
+    by('sent').length ? `Já enviados, não repetem: ${names(by('sent'))}.` : '',
+    by('check').length ? `Confira o grupo antes de repetir: ${names(by('check'))}.` : '',
+    by('empty').length ? `Sem nenhum dado: ${names(by('empty'))}.` : ''
+  ].filter(Boolean);
+  if (!window.confirm(`Enviar os relatórios no grupo da LEME no WhatsApp?\n\n${lines.join('\n')}`)) return;
+  if (button) { button.disabled = true; button.textContent = 'Iniciando...'; }
+  try {
+    const response = await fetchApiJson('/api/integrated-reports/send-all', { method: 'POST', body: JSON.stringify({ competence: box.competence, client_ids: going.map(client => client.id) }) });
+    toast(`${response.started} relatório(s) saindo, um de cada vez.`);
+  } catch (error) { toast(error.message || 'Não foi possível enviar os relatórios.'); }
+  await loadMonthlyReports();
+  watchMonthlyReports();
+}
+
 function openMonthlyReportClient(clientId) {
   const bucket = getIntegratedReportBucket(clientId);
   bucket.competence = state.monthlyReports.competence;
@@ -7518,14 +6080,15 @@ function openMonthlyReportClient(clientId) {
 
 function monthlyReportSummary(client) {
   const delivery = client.delivery;
+  if (client.queued) return { css: 'waiting', text: 'Na fila de envio', detail: '' };
   if (delivery?.status === 'sent') return { css: 'ready', text: `Enviado em ${formatDateTime(delivery.sent_at)}`, detail: (delivery.missing || []).length ? `Saiu sem ${delivery.missing.map(item => item.label).join(', ')}` : '' };
   if (['pending', 'processing'].includes(delivery?.status)) return { css: 'waiting', text: 'Gerando o PDF', detail: '' };
   // Falhou antes por falta de dados, mas agora está completo: o que importa é que já dá para enviar.
   const uncertain = ['whatsapp_uncertain', 'timeout'].includes(delivery?.error_code);
-  if (delivery?.status === 'failed' && client.ready && client.auto_send === 'past' && !uncertain) return { css: 'ready', text: 'Pronto para enviar', detail: `A tentativa de ${formatDateTime(delivery.updated_at || delivery.created_at)} falhou. Abra para enviar agora.` };
+  if (delivery?.status === 'failed' && client.ready && client.auto_send === 'past' && !uncertain) return { css: 'ready', text: 'Pronto para enviar', detail: `A tentativa de ${formatDateTime(delivery.updated_at || delivery.created_at)} falhou. Já dá para enviar de novo.` };
   if (delivery?.status === 'failed') return { css: 'failed', text: 'O envio falhou', detail: delivery.error_message };
   if (!client.config?.enabled) return { css: 'disabled', text: 'Envio automático desligado', detail: '' };
-  if (client.ready) return { css: 'ready', text: 'Pronto para enviar', detail: client.auto_send === 'past' ? 'O prazo automático já passou. Abra para enviar.' : client.auto_send === 'open' ? 'Sai em até 15 minutos' : `Sai no dia ${client.config.report_day}` };
+  if (client.ready) return { css: 'ready', text: 'Pronto para enviar', detail: client.auto_send === 'past' ? 'O prazo automático já passou. Envie por aqui.' : client.auto_send === 'open' ? 'Sai em até 15 minutos' : `Sai no dia ${client.config.report_day}` };
   if ((client.missing || []).length) {
     // Mostra o motivo da falha na própria tela, sem precisar abrir cliente por cliente.
     const reasons = Object.values(client.sections || {}).filter(item => item.state === 'failed' && item.reason).map(item => `${item.label}: ${item.reason}`);
@@ -7540,12 +6103,13 @@ function renderMonthlyReportsPage() {
   const columns = [['instagram', 'Instagram'], ['google_business', 'Google'], ['local_radar', 'Local Radar'], ['site_analytics', 'Site']];
   const shortLabels = { ready: 'Pronto', waiting: 'Aguardando', failed: 'Falhou', not_connected: 'Sem acesso', off: 'Desligado' };
   const total = key => box.clients.filter(client => monthlyReportSummary(client).css === key).length;
+  const toSend = box.clients.filter(client => client.send_all === 'send').length;
   return `
     <section class="topbar"><div><h1>Relatórios do mês</h1><p>O que já está pronto, o que falta e o que foi enviado de cada cliente.</p></div></section>
     <section class="card integrated-controls">
       <div class="integrated-period">
         <label>Mês do relatório<input class="input" type="month" value="${escapeAttr(box.competence || integratedDefaultCompetence())}" max="${escapeAttr(integratedDefaultCompetence())}" onchange="changeMonthlyReportsCompetence(this.value)"></label>
-        <div class="actions"><button class="btn secondary" onclick="loadMonthlyReports({renderLoading:true})">Atualizar</button><button class="btn" onclick="collectMissingMonthlyReports(this)">Coletar o que falta</button></div>
+        <div class="actions"><button class="btn secondary" onclick="loadMonthlyReports({renderLoading:true})">Atualizar</button><button class="btn secondary" onclick="collectMissingMonthlyReports(this)">Coletar o que falta</button><button class="btn" ${toSend ? '' : 'disabled'} onclick="sendAllMonthlyReports(this)">${toSend ? `Enviar todos (${toSend})` : 'Enviar todos'}</button></div>
       </div>
       ${box.loading && !box.clients.length ? '<div class="analytics-loading-card"><div class="analytics-spinner"></div><strong>Conferindo todos os clientes...</strong></div>' : ''}
       ${box.error ? `<div class="analytics-error-card"><strong>Não foi possível carregar</strong><p>${escapeHtml(box.error)}</p></div>` : ''}
@@ -7553,7 +6117,7 @@ function renderMonthlyReportsPage() {
       ${renderMonthlyReportsHealth(box.health)}
       ${box.clients.length ? `<p class="integrated-note">${total('ready')} pronto(s) ou enviado(s), ${total('waiting')} em andamento, ${total('failed')} com falha. "Sem acesso" fica de fora do PDF e não trava o envio.</p>` : ''}
       <div class="monthly-report-list">${box.clients.map(client => {
-        const summary = monthlyReportSummary(client);
+        const summary = monthlyReportSummary(client), busy = client.send_all === 'busy' || ['pending', 'processing'].includes(client.delivery?.status);
         return `<article class="monthly-report-row">
           <button class="monthly-report-name" onclick="openMonthlyReportClient('${escapeAttr(client.id)}')"><strong>${escapeHtml(client.name)}</strong><small>Abrir relatório</small></button>
           <div class="monthly-report-sources">${columns.map(([key, label]) => {
@@ -7561,6 +6125,10 @@ function renderMonthlyReportsPage() {
             return `<div class="integrated-source ${INTEGRATED_STATE_CLASS[item.state] || 'waiting'}" title="${escapeAttr(item.reason || item.warning || '')}"><div><span class="integrated-source-dot"></span><strong>${label}</strong></div><small>${item.running ? 'Coletando' : (shortLabels[item.state] || '—')}</small></div>`;
           }).join('')}</div>
           <div class="monthly-report-status ${summary.css}"><strong>${escapeHtml(summary.text)}</strong>${summary.detail ? `<small>${escapeHtml(summary.detail)}</small>` : ''}</div>
+          <div class="monthly-report-actions">
+            <button class="btn small secondary" ${client.can_send ? '' : 'disabled'} aria-label="Baixar o PDF de ${escapeAttr(client.name)}" onclick="downloadIntegratedReport('${escapeAttr(client.id)}','${escapeAttr(box.competence)}',this)">Baixar PDF</button>
+            <button class="btn small" ${client.can_send && !busy ? '' : 'disabled'} aria-label="Enviar o relatório de ${escapeAttr(client.name)} no WhatsApp" onclick="sendMonthlyReport('${escapeAttr(client.id)}',this)">${client.already_sent ? 'Enviar de novo' : 'Enviar no WhatsApp'}</button>
+          </div>
         </article>`;
       }).join('')}</div>
     </section>`;
@@ -8795,15 +7363,14 @@ function renderClientInfos(client, posts) {
 
         <div class="client-form-section full">
           <div class="client-section-title">
-            <span>Financeiro</span>
-            <small>Valores usados em recebimentos, repasses e tráfego pago.</small>
+            <span>Valores do contrato</span>
+            <small>Usados no aviso de pagamento do WhatsApp e no tráfego pago.</small>
           </div>
           <div class="client-section-grid">
             <label>Valor mensal do cliente <input class="input" id="edit_valor_mensal" value="${escapeAttr(client.valor_mensal||client.mensalidade||client.valor||'')}" placeholder="Ex: 1197,00"></label>
             <label>Valor Tráfego Pago <input class="input" id="edit_valor_trafego" value="${escapeAttr(client.valor_trafego||'')}"></label>
           </div>
         </div>
-        ${renderClientCollaboratorSplitFields(client, 'edit')}
       </div>
       <div class="actions">
         ${client.link_relatorio
@@ -8887,8 +7454,6 @@ async function saveClientEdit(id) {
     valor_mensal: val('edit_valor_mensal'),
     mensalidade: val('edit_valor_mensal'),
     valor_trafego: val('edit_valor_trafego'),
-    finance_collaborator_splits: collectClientCollaboratorSplits('edit'),
-    repasses_colaboradores: collectClientCollaboratorSplits('edit'),
     slug_ebook: val('edit_slug_ebook'),
     link_relatorio: val('edit_link_relatorio'),
     chatgpt_project_url: val('edit_chatgpt_project_url'),
@@ -8955,13 +7520,11 @@ async function deleteClient(id) {
 
   const linkedPosts = getPosts().filter(p => String(p.cliente_id || '') === canonicalId).length;
   const linkedEvents = getEvents().filter(e => String(e.cliente_id || '') === canonicalId).length;
-  const linkedRecordings = getRecordings().filter(recording => String(recording.cliente_id || '') === canonicalId).length;
   const linkedTraffic = Object.keys(getPaidTrafficRecords()).filter(key => key.endsWith(`__${canonicalId}`)).length;
-  const linkedFinance = getFinanceMovements().filter(m => String(m.cliente_id || '') === canonicalId).length;
-  const hasLinked = linkedPosts || linkedEvents || linkedRecordings || linkedTraffic || linkedFinance;
+  const hasLinked = linkedPosts || linkedEvents || linkedTraffic;
 
   const message = hasLinked
-    ? `O cliente "${client.nome_cliente || 'sem nome'}" possui registros vinculados:\n\nPublicações: ${linkedPosts}\nEventos: ${linkedEvents}\nGravações: ${linkedRecordings}\nTráfego pago: ${linkedTraffic}\nFinanceiro: ${linkedFinance}\n\nDeseja excluir o cliente e apagar também esses registros vinculados?`
+    ? `O cliente "${client.nome_cliente || 'sem nome'}" possui registros vinculados:\n\nPublicações: ${linkedPosts}\nEventos: ${linkedEvents}\nTráfego pago: ${linkedTraffic}\n\nDeseja excluir o cliente e apagar também esses registros vinculados?`
     : `Deseja realmente excluir o cliente "${client.nome_cliente || 'sem nome'}"?`;
 
   if (!window.confirm(message)) return;
@@ -8974,9 +7537,7 @@ async function deleteClient(id) {
     cascade_all: hasLinked ? true : false,
     delete_publicacoes: linkedPosts > 0,
     delete_eventos: linkedEvents > 0,
-    delete_gravacoes: linkedRecordings > 0,
     delete_trafego: linkedTraffic > 0,
-    delete_financeiro: linkedFinance > 0,
     client: { ...client, id: canonicalId, registro_id: canonicalId }
   });
 
@@ -8988,9 +7549,6 @@ async function deleteClient(id) {
   setClients(getClients().filter(c => String(c.registro_id || c.id || '') !== canonicalId));
   setPosts(getPosts().filter(post => String(post.cliente_id || '') !== canonicalId));
   setEvents(getEvents().filter(event => String(event.cliente_id || '') !== canonicalId));
-  setRecordings(getRecordings().filter(recording => String(recording.cliente_id || '') !== canonicalId));
-  setFinanceMovements(getFinanceMovements().filter(movement => String(movement.cliente_id || '') !== canonicalId));
-  setFinanceBoxes(getFinanceBoxes().filter(box => String(box.cliente_id || '') !== canonicalId));
 
   const trafficRecords = getPaidTrafficRecords();
   Object.keys(trafficRecords).forEach(key => {
@@ -10737,7 +9295,7 @@ function renderCollaboratorsPage() {
 
             <p>
               ${colPosts.length} demandas ativas<br>
-              ${colEvents.filter(event => event.tipo === 'Gravação').length} gravações cadastradas
+              ${colEvents.length} compromissos na agenda
             </p>
 
             <div class="collaborator-card-hint">
@@ -11503,8 +10061,6 @@ async function dropEventOnDate(event, date) {
     return;
   }
 
-  if (result?.gravacao) upsertLocalRecording(result.gravacao);
-
   // O n8n passa a ser a fonte oficial imediatamente.
   clearLocalOverride(LOCAL_OVERRIDE_KEYS.eventMoves, originalId);
   setTimeout(() => syncFromN8n({ silent: true, render: true }), 250);
@@ -11999,8 +10555,8 @@ function addLemeChatMessage(role, content, extra = {}) {
 const lemeChatView = { pending: false, draft: '', scrollTop: 0, pinned: true };
 const LEME_CHAT_EXAMPLES = [
   'Quais publicações temos para hoje?',
-  'Quais clientes ainda não pagaram este mês?',
-  'Quais gravações estão marcadas nos próximos 15 dias?',
+  'Quais publicações estão atrasadas?',
+  'Quais compromissos a equipe tem nos próximos 15 dias?',
   'Quais Registros.br vencem nos próximos 60 dias?'
 ];
 const LEME_CHAT_ICONS = {
@@ -12193,7 +10749,7 @@ function handleLemeChatKeydown(event) {
   if (!event.repeat) sendLemeChatMessage();
 }
 function openLemeChatClient(id) {
-  if (!getClients().some(client => String(client.id) === String(id))) return toast('Cliente não encontrado neste navegador. Clique em Atualizar dados.');
+  if (!getClients().some(client => String(client.id) === String(id))) return toast('Cliente não encontrado neste navegador. Recarregue a página.');
   openClient(id);
   setClientTab('infos');
 }
@@ -12330,7 +10886,7 @@ function renderConfigPage() {
         <div class="actions" style="justify-content:flex-start;">
           <button class="btn" type="button" onclick="window.open('https://chatgpt.com/plugins/plugins_6b0d7ec9a71c8191b3dd4f8774bb8f4a','_blank','noopener')">Abrir LEME Calendários no ChatGPT</button>
         </div>
-        <small>Essa integração não acessa senhas, contatos, credenciais, financeiro, CRM nem demais informações cadastrais dos clientes.</small>
+        <small>Essa integração não acessa senhas, contatos, credenciais, CRM nem demais informações cadastrais dos clientes.</small>
       </div>
       <div class="form-grid">
         <label>Modo da API
@@ -12354,15 +10910,6 @@ function renderConfigPage() {
         <label class="full">Webhook salvar tráfego pago <input class="input" id="set_saveTrafficWebhook" value="${escapeAttr(s.saveTrafficWebhook||'')}" placeholder="https://n8n.../webhook/salvar-trafego-pago"></label>
       </div>
 
-      <h2 style="margin-top:22px;">Controle de gravações</h2>
-      <p>Endpoints internos usados para agendar, concluir e calcular o estoque de vídeos.</p>
-      <div class="form-grid">
-        <label>Salvar gravação <input class="input" id="set_saveRecordingWebhook" value="${escapeAttr(s.saveRecordingWebhook||'/webhook/salvar-gravacao')}"></label>
-        <label>Agendar gravação <input class="input" id="set_scheduleRecordingWebhook" value="${escapeAttr(s.scheduleRecordingWebhook||'/webhook/agendar-gravacao')}"></label>
-        <label>Concluir gravação <input class="input" id="set_completeRecordingWebhook" value="${escapeAttr(s.completeRecordingWebhook||'/webhook/concluir-gravacao')}"></label>
-        <label>Excluir gravação <input class="input" id="set_deleteRecordingWebhook" value="${escapeAttr(s.deleteRecordingWebhook||'/webhook/deletar-gravacao')}"></label>
-      </div>
-
       <h2 style="margin-top:22px;">Prompts do ChatGPT</h2>
       <p>Endpoints para manter os prompts prontos compartilhados entre a equipe.</p>
       <div class="form-grid">
@@ -12372,17 +10919,6 @@ function renderConfigPage() {
         <label>Listar prompts <input class="input" id="set_listPromptTemplatesWebhook" value="${escapeAttr(s.listPromptTemplatesWebhook||'/webhook/listar-prompts')}"></label>
       </div>
 
-
-      <h2 style="margin-top:22px;">Finanças</h2>
-      <p>Endpoints internos para caixinhas e movimentações financeiras.</p>
-      <div class="form-grid">
-        <label>Listar caixinhas <input class="input" id="set_listFinanceBoxesWebhook" value="${escapeAttr(s.listFinanceBoxesWebhook||'/webhook/listar-caixinhas')}"></label>
-        <label>Salvar caixinha <input class="input" id="set_saveFinanceBoxWebhook" value="${escapeAttr(s.saveFinanceBoxWebhook||'/webhook/salvar-caixinha')}"></label>
-        <label>Excluir caixinha <input class="input" id="set_deleteFinanceBoxWebhook" value="${escapeAttr(s.deleteFinanceBoxWebhook||'/webhook/deletar-caixinha')}"></label>
-        <label>Listar movimentações <input class="input" id="set_listFinanceMovementsWebhook" value="${escapeAttr(s.listFinanceMovementsWebhook||'/webhook/listar-movimentacoes-financeiras')}"></label>
-        <label>Salvar movimentação <input class="input" id="set_saveFinanceMovementWebhook" value="${escapeAttr(s.saveFinanceMovementWebhook||'/webhook/salvar-movimentacao-financeira')}"></label>
-        <label>Excluir movimentação <input class="input" id="set_deleteFinanceMovementWebhook" value="${escapeAttr(s.deleteFinanceMovementWebhook||'/webhook/deletar-movimentacao-financeira')}"></label>
-      </div>
 
       <h2 style="margin-top:22px;">IA LEME</h2>
       <p>Webhook usado pelo chat interno para responder dúvidas com base nos dados do sistema.</p>
@@ -12420,7 +10956,6 @@ function renderConfigPage() {
         <label>Listar colaboradores <input class="input" id="set_listCollaboratorsWebhook" value="${escapeAttr(s.listCollaboratorsWebhook||'')}"></label>
         <label>Listar publicações <input class="input" id="set_listPublicationsWebhook" value="${escapeAttr(s.listPublicationsWebhook||'')}"></label>
         <label>Listar eventos <input class="input" id="set_listEventsWebhook" value="${escapeAttr(s.listEventsWebhook||'')}"></label>
-        <label>Listar gravações <input class="input" id="set_listRecordingsWebhook" value="${escapeAttr(s.listRecordingsWebhook||'/webhook/listar-gravacoes')}"></label>
         <label class="full">Listar tráfego pago <input class="input" id="set_listTrafficWebhook" value="${escapeAttr(s.listTrafficWebhook||'')}"></label>
       </div>
       <div class="actions">
@@ -12450,10 +10985,7 @@ function getSystemDataSnapshot() {
     collaborators: getCollaborators(),
     posts: getPosts(),
     events: getEvents(),
-    recordings: getRecordings(),
     prompt_templates: getPromptTemplates(),
-    finance_boxes: getFinanceBoxes(),
-    finance_movements: getFinanceMovements(),
     leme_profile: getLemeProfile(),
     settings: getSettings()
   };
@@ -12489,10 +11021,6 @@ function saveSettingsForm() {
     deletePublicationsWebhook: val('set_deletePublicationsWebhook'),
     driveAutomationWebhook: val('set_driveAutomationWebhook'),
     createEventWebhook: val('set_createEventWebhook'),
-    saveRecordingWebhook: val('set_saveRecordingWebhook'),
-    scheduleRecordingWebhook: val('set_scheduleRecordingWebhook'),
-    completeRecordingWebhook: val('set_completeRecordingWebhook'),
-    deleteRecordingWebhook: val('set_deleteRecordingWebhook'),
     weeklyApprovalWebhook: val('set_weeklyApprovalWebhook'),
     blogArticlesWebhook: val('set_blogArticlesWebhook'),
     sendReportWebhook: val('set_sendReportWebhook'),
@@ -12518,14 +11046,7 @@ function saveSettingsForm() {
     listPublicationsWebhook: val('set_listPublicationsWebhook'),
     listCollaboratorsWebhook: val('set_listCollaboratorsWebhook'),
     listEventsWebhook: val('set_listEventsWebhook'),
-    listRecordingsWebhook: val('set_listRecordingsWebhook'),
     listTrafficWebhook: val('set_listTrafficWebhook'),
-    listFinanceBoxesWebhook: val('set_listFinanceBoxesWebhook'),
-    saveFinanceBoxWebhook: val('set_saveFinanceBoxWebhook'),
-    deleteFinanceBoxWebhook: val('set_deleteFinanceBoxWebhook'),
-    listFinanceMovementsWebhook: val('set_listFinanceMovementsWebhook'),
-    saveFinanceMovementWebhook: val('set_saveFinanceMovementWebhook'),
-    deleteFinanceMovementWebhook: val('set_deleteFinanceMovementWebhook')
   };
   setSettings(s);
   toast('Configurações salvas.');
@@ -12551,14 +11072,6 @@ function openPostModal(clientId = null, postId = null, date = null) {
 }
 function openPromptModal(promptId = null) { state.modal = { type: 'prompt', promptId }; render(); }
 function openEventModal(collaboratorId = null, eventId = null, date = null) { state.modal = { type: 'event', collaboratorId, eventId, date }; render(); }
-function openRecordingScheduleModal(recordingId = '', clientId = '') {
-  state.modal = { type: 'recording-schedule', recordingId, clientId };
-  render();
-}
-function openRecordingCompleteModal(recordingId = '', clientId = '') {
-  state.modal = { type: 'recording-complete', recordingId, clientId };
-  render();
-}
 function closeModal() {
   state.modal = null;
   resetLemeArtModalDraft();
@@ -12987,12 +11500,7 @@ function renderModal() {
   if (state.modal.type === 'client') return renderClientModal();
   if (state.modal.type === 'post') return renderPostModal();
   if (state.modal.type === 'event') return renderEventModal();
-  if (state.modal.type === 'recording-schedule') return renderRecordingScheduleModal();
-  if (state.modal.type === 'recording-complete') return renderRecordingCompleteModal();
   if (state.modal.type === 'prompt') return renderPromptModal();
-  if (state.modal.type === 'finance-box') return renderFinanceBoxModal();
-  if (state.modal.type === 'finance-movement') return renderFinanceMovementModal();
-  if (state.modal.type === 'finance-client-payment') return renderFinanceClientPaymentModal();
   if (state.modal.type === 'collaborator') return renderCollaboratorModal();
   if (state.modal.type === 'analytics-page') return renderSiteAnalyticsPageModal();
   if (state.modal.type === 'analytics-city') return renderSiteAnalyticsCityModal();
@@ -13101,15 +11609,14 @@ function renderClientModal() {
 
         <div class="client-form-section full">
           <div class="client-section-title">
-            <span>Financeiro</span>
-            <small>Valores usados em recebimentos, repasses e tráfego pago.</small>
+            <span>Valores do contrato</span>
+            <small>Usados no aviso de pagamento do WhatsApp e no tráfego pago.</small>
           </div>
           <div class="client-section-grid">
             <label>Valor mensal do cliente <input class="input" id="c_valor_mensal" placeholder="Ex: 1197,00"></label>
             <label>Valor Tráfego Pago <input class="input" id="c_valor_trafego"></label>
           </div>
         </div>
-        ${renderClientCollaboratorSplitFields({}, 'c')}
       </div>
       <div class="actions"><button class="btn secondary" onclick="closeModal()">Cancelar</button><button class="btn" onclick="createClient()">Salvar cliente</button></div>
     </div></div>
@@ -13175,8 +11682,6 @@ async function createClient() {
     valor_mensal: val('c_valor_mensal'),
     mensalidade: val('c_valor_mensal'),
     valor_trafego: val('c_valor_trafego'),
-    finance_collaborator_splits: collectClientCollaboratorSplits('c'),
-    repasses_colaboradores: collectClientCollaboratorSplits('c'),
     slug_ebook: val('c_slug_ebook'),
     link_relatorio: val('c_link_relatorio'),
     chatgpt_project_url: val('c_chatgpt_project_url'),
@@ -13386,10 +11891,9 @@ async function deleteCollaborator(id) {
   const linkedClients = getClients().filter(c => String(c.responsavel_id || '') === canonicalId).length;
   const linkedPosts = getPosts().filter(p => String(p.responsavel_id || '') === canonicalId).length;
   const linkedEvents = getEvents().filter(e => String(e.colaborador_id || '') === canonicalId).length;
-  const linkedRecordings = getRecordings().filter(recording => String(recording.responsavel_id || '') === canonicalId).length;
 
-  if (linkedClients || linkedPosts || linkedEvents || linkedRecordings) {
-    return toast(`Este colaborador possui ${linkedClients} cliente(s), ${linkedPosts} publicação(ões), ${linkedEvents} evento(s) e ${linkedRecordings} gravação(ões). Reatribua antes de excluir.`);
+  if (linkedClients || linkedPosts || linkedEvents) {
+    return toast(`Este colaborador possui ${linkedClients} cliente(s), ${linkedPosts} publicação(ões) e ${linkedEvents} evento(s). Reatribua antes de excluir.`);
   }
 
   const collaborators = getCollaborators();
@@ -13894,271 +12398,6 @@ async function createDriveForPost(id) {
   setPosts(posts); toast(post.drive_folder_url ? 'Pasta criada e vinculada.' : 'Solicitação enviada ao n8n.'); render();
 }
 
-function recordingClientOptions(selected = '') {
-  return `<option value="">Selecione o cliente</option>` + getClients()
-    .filter(client => String(client.status || 'Ativo') === 'Ativo' || String(client.id || client.registro_id || '') === String(selected || ''))
-    .map(client => {
-      const id = String(client.registro_id || client.id || '');
-      return `<option value="${escapeAttr(id)}" ${String(selected || '') === id ? 'selected' : ''}>${escapeHtml(client.nome_cliente)}</option>`;
-    })
-    .join('');
-}
-
-function syncRecordingResponsible(clientSelectId, responsibleSelectId) {
-  const clientId = val(clientSelectId);
-  const client = getClients().find(item =>
-    String(item.registro_id || item.id || '') === String(clientId)
-  );
-  const select = document.getElementById(responsibleSelectId);
-  if (client?.responsavel_id && select) select.value = client.responsavel_id;
-}
-
-function renderRecordingScheduleModal() {
-  const recordingId = String(state.modal.recordingId || '');
-  const recording = getRecordings().find(item =>
-    String(item.registro_id || item.id || '') === recordingId
-  );
-  const clientId = String(recording?.cliente_id || state.modal.clientId || '');
-  const client = getClients().find(item =>
-    String(item.registro_id || item.id || '') === clientId
-  );
-  const summary = getRecordingClientSummaries().find(item => item.clientId === clientId);
-  const today = formatDate(getSaoPauloNow());
-  const proposedDate = recording?.data_gravacao || summary?.nextDate || formatDate(addDays(getSaoPauloNow(), 14));
-  const defaultDate = recording?.status === 'Agendada' || proposedDate >= today
-    ? proposedDate
-    : formatDate(addDays(getSaoPauloNow(), 1));
-  const responsibleId = recording?.responsavel_id || summary?.responsibleId || client?.responsavel_id || getCollaborators()[0]?.id || '';
-  const editing = recording?.status === 'Agendada';
-
-  return `
-    <div class="modal-backdrop" onclick="handleModalBackdropClick(event)">
-      <div class="modal recording-modal">
-        <div class="modal-header">
-          <div>
-            <p class="eyebrow">${editing ? 'Editar agendamento' : 'Agendar gravação'}</p>
-            <h2>${client ? escapeHtml(client.nome_cliente) : 'Nova gravação'}</h2>
-          </div>
-          <div class="modal-top-actions">
-            <button class="btn secondary" onclick="closeModal()">Cancelar</button>
-            <button class="btn" onclick="scheduleRecording()">Salvar agendamento</button>
-            <button class="close" onclick="closeModal()">×</button>
-          </div>
-        </div>
-
-        <div class="recording-modal-note">
-          <strong>O que acontecerá?</strong>
-          <span>Será criado ou atualizado um compromisso com o título “Gravação” na agenda do colaborador. Os avisos de WhatsApp desse cliente serão interrompidos.</span>
-        </div>
-
-        <div class="form-grid">
-          <label>Cliente
-            <select class="select" id="r_schedule_client_id" onchange="syncRecordingResponsible('r_schedule_client_id','r_schedule_responsible_id')">
-              ${recordingClientOptions(clientId)}
-            </select>
-          </label>
-          <label>Responsável
-            <select class="select" id="r_schedule_responsible_id">${collaboratorOptions(responsibleId)}</select>
-          </label>
-          <label>Data
-            <input class="input" type="date" id="r_schedule_date" value="${escapeAttr(defaultDate)}">
-          </label>
-          <label>Horário
-            <input class="input" type="time" id="r_schedule_time" value="${escapeAttr(recording?.hora || '09:00')}">
-          </label>
-          <label class="full">Observações
-            <textarea class="textarea" id="r_schedule_notes" placeholder="Local, quantidade prevista, orientações...">${escapeHtml(recording?.observacoes || '')}</textarea>
-          </label>
-        </div>
-      </div>
-    </div>
-  `;
-}
-
-function renderRecordingCompleteModal() {
-  const recordingId = String(state.modal.recordingId || '');
-  const recording = getRecordings().find(item =>
-    String(item.registro_id || item.id || '') === recordingId
-  );
-  const clientId = String(recording?.cliente_id || state.modal.clientId || '');
-  const client = getClients().find(item =>
-    String(item.registro_id || item.id || '') === clientId
-  );
-  const responsibleId = recording?.responsavel_id || client?.responsavel_id || getCollaborators()[0]?.id || '';
-  const recordingDate = recording?.data_gravacao || formatDate(getSaoPauloNow());
-
-  return `
-    <div class="modal-backdrop" onclick="handleModalBackdropClick(event)">
-      <div class="modal recording-modal">
-        <div class="modal-header">
-          <div>
-            <p class="eyebrow">Concluir gravação</p>
-            <h2>${client ? escapeHtml(client.nome_cliente) : 'Registrar produção'}</h2>
-          </div>
-          <div class="modal-top-actions">
-            <button class="btn secondary" onclick="closeModal()">Cancelar</button>
-            <button class="btn" onclick="completeRecording()">Registrar vídeos</button>
-            <button class="close" onclick="closeModal()">×</button>
-          </div>
-        </div>
-
-        <div class="recording-modal-note is-success">
-          <strong>Cálculo automático</strong>
-          <span>Cada vídeo equivale a aproximadamente uma semana de conteúdo. Com 4 vídeos, por exemplo, a próxima gravação será prevista para 28 dias depois.</span>
-        </div>
-
-        <div class="form-grid">
-          <label>Cliente
-            <select class="select" id="r_complete_client_id" onchange="syncRecordingResponsible('r_complete_client_id','r_complete_responsible_id')">
-              ${recordingClientOptions(clientId)}
-            </select>
-          </label>
-          <label>Responsável
-            <select class="select" id="r_complete_responsible_id">${collaboratorOptions(responsibleId)}</select>
-          </label>
-          <label>Data da gravação
-            <input class="input" type="date" id="r_complete_date" value="${escapeAttr(recordingDate)}">
-          </label>
-          <label>Quantidade de vídeos gravados
-            <input class="input" type="number" min="1" step="1" id="r_complete_videos" placeholder="Ex: 4">
-          </label>
-          <label class="full">Observações
-            <textarea class="textarea" id="r_complete_notes" placeholder="O que foi gravado, observações da captação...">${escapeHtml(recording?.observacoes || '')}</textarea>
-          </label>
-        </div>
-      </div>
-    </div>
-  `;
-}
-
-function upsertLocalRecording(recording) {
-  if (!recording) return;
-  const normalized = normalizeRemoteRecording(recording);
-  const list = getRecordings();
-  const index = list.findIndex(item =>
-    String(item.registro_id || item.id || '') === String(normalized.registro_id || normalized.id || '')
-  );
-  if (index >= 0) list[index] = normalized;
-  else list.push(normalized);
-  setRecordings(list);
-}
-
-function upsertLocalEvent(event) {
-  if (!event) return;
-  const normalized = normalizeRemoteEvent(event);
-  const list = getEvents();
-  const index = list.findIndex(item =>
-    String(item.registro_id || item.id || '') === String(normalized.registro_id || normalized.id || '')
-  );
-  if (index >= 0) list[index] = normalized;
-  else list.push(normalized);
-  setEvents(list);
-}
-
-async function scheduleRecording() {
-  const existingId = String(state.modal?.recordingId || '');
-  const clientId = val('r_schedule_client_id');
-  const responsibleId = val('r_schedule_responsible_id');
-  const date = val('r_schedule_date');
-  const time = val('r_schedule_time');
-
-  if (!clientId) return toast('Selecione o cliente.');
-  if (!responsibleId) return toast('Selecione o responsável.');
-  if (!date) return toast('Informe a data da gravação.');
-  if (!time) return toast('Informe o horário da gravação.');
-
-  const current = getRecordings().find(item =>
-    String(item.registro_id || item.id || '') === existingId
-  ) || {};
-  const id = existingId || uid();
-  const recording = {
-    ...current,
-    id,
-    registro_id: id,
-    cliente_id: clientId,
-    responsavel_id: responsibleId,
-    data_gravacao: date,
-    hora: time,
-    status: 'Agendada',
-    observacoes: val('r_schedule_notes'),
-    updated_at: new Date().toISOString(),
-    created_at: current.created_at || new Date().toISOString()
-  };
-
-  toast('Agendando gravação...');
-  const result = await maybeWebhook('scheduleRecording', {
-    action: 'schedule_recording',
-    source: 'sistema_leme',
-    triggered_at: new Date().toISOString(),
-    registro_id: id,
-    gravacao: recording
-  });
-
-  if (!result?.ok) {
-    toast(result?.error || 'Não foi possível agendar a gravação.');
-    return;
-  }
-
-  upsertLocalRecording(result.data || recording);
-  upsertLocalEvent(result.evento);
-  closeModal();
-  await new Promise(resolve => setTimeout(resolve, 200));
-  await syncFromN8n({ silent: true, render: true });
-  toast('Gravação agendada e adicionada à agenda.');
-}
-
-async function completeRecording() {
-  const existingId = String(state.modal?.recordingId || '');
-  const clientId = val('r_complete_client_id');
-  const responsibleId = val('r_complete_responsible_id');
-  const date = val('r_complete_date');
-  const videos = Number.parseInt(val('r_complete_videos'), 10);
-
-  if (!clientId) return toast('Selecione o cliente.');
-  if (!date) return toast('Informe a data da gravação.');
-  if (!Number.isFinite(videos) || videos < 1) return toast('Informe quantos vídeos foram gravados.');
-
-  const current = getRecordings().find(item =>
-    String(item.registro_id || item.id || '') === existingId
-  ) || {};
-  const id = existingId || uid();
-  const recording = {
-    ...current,
-    id,
-    registro_id: id,
-    cliente_id: clientId,
-    responsavel_id: responsibleId,
-    data_gravacao: date,
-    videos_gravados: videos,
-    status: 'Concluída',
-    observacoes: val('r_complete_notes'),
-    updated_at: new Date().toISOString(),
-    created_at: current.created_at || new Date().toISOString()
-  };
-
-  toast('Calculando o próximo ciclo...');
-  const result = await maybeWebhook('completeRecording', {
-    action: 'complete_recording',
-    source: 'sistema_leme',
-    triggered_at: new Date().toISOString(),
-    registro_id: id,
-    gravacao: recording
-  });
-
-  if (!result?.ok) {
-    toast(result?.error || 'Não foi possível registrar a gravação.');
-    return;
-  }
-
-  upsertLocalRecording(result.data || recording);
-  upsertLocalRecording(result.proxima_gravacao);
-  upsertLocalEvent(result.evento);
-  closeModal();
-  await new Promise(resolve => setTimeout(resolve, 200));
-  await syncFromN8n({ silent: true, render: true });
-  toast(`Gravação concluída. Próxima previsão calculada para ${brDate(result.proxima_gravacao?.data_gravacao || '')}.`);
-}
-
 function renderEventModal() {
   const editing = state.modal.eventId ? getEvents().find(e => e.id === state.modal.eventId) : null;
   const preCollab = editing?.colaborador_id || state.modal.collaboratorId || state.selectedCollaboratorId || getCollaborators()[0]?.id || '';
@@ -14245,7 +12484,6 @@ async function createAgendaEvent() {
   render();
 
   const res = await maybeWebhook('createEvent', buildEventWebhookPayload('create_event', event));
-  if (res?.gravacao) upsertLocalRecording(res.gravacao);
   if (res?.ok) maybeAutoSyncFromN8n({ silent: true, force: true });
 }
 
@@ -14264,7 +12502,6 @@ async function updateEvent(id) {
   render();
 
   const res = await maybeWebhook('createEvent', buildEventWebhookPayload('update_event', updated));
-  if (res?.gravacao) upsertLocalRecording(res.gravacao);
   if (res?.ok) maybeAutoSyncFromN8n({ silent: true, force: true });
 }
 async function deleteEvent(id) {
@@ -14290,467 +12527,10 @@ async function deleteEvent(id) {
     render({ skipAutoSync: true });
     return;
   }
-  if (result?.gravacao) upsertLocalRecording(result.gravacao);
   clearLocalOverride(LOCAL_OVERRIDE_KEYS.eventMoves, canonicalId);
   toast('Compromisso excluído.');
   setTimeout(() => syncFromN8n({ silent: true, render: true }), 250);
 }
-
-/* v94 final finance overrides */
-
-/* v94 - Finanças reorganizadas: saldo livre, subpáginas, pagamentos atrasados */
-var setFinanceTab = function(tab = 'dashboard') {
-  state.financeTab = tab;
-  render({ skipAutoSync: true });
-  syncAfterNavigation();
-}
-
-var setFinanceHistoryFilter = function(key, value) {
-  state[key] = value;
-  render({ skipAutoSync: true });
-}
-
-var getFinanceMonthLabel = function(offset = state.financeMonthOffset || 0) {
-  const ref = getFinanceMonthRef(offset);
-  return `${MONTHS_PT[ref.getMonth()]} de ${ref.getFullYear()}`;
-}
-
-var getFinanceFreeBalance = function(monthKey = '') {
-  return financeBoxBalance('finance_box_saldo', monthKey);
-}
-
-var getFinanceBoxesBalance = function(monthKey = '') {
-  return getFinanceBoxes()
-    .filter(box => String(box.id || box.registro_id || '') !== 'finance_box_saldo' && String(box.tipo || '') !== 'saldo')
-    .reduce((sum, box) => sum + financeBoxBalance(box.id || box.registro_id, monthKey), 0);
-}
-
-var getFinanceVisibleBoxes = function(category = '') {
-  return getFinanceBoxes()
-    .filter(box => String(box.status || 'Ativo') === 'Ativo')
-    .filter(box => String(box.id || box.registro_id || '') !== 'finance_box_saldo' && String(box.tipo || '') !== 'saldo')
-    .filter(box => !category || String(box.categoria || '') === category);
-}
-
-var getFinanceMovementsByMonth = function(monthKey = getFinanceMonthKey()) {
-  return getFinanceMovements().filter(m => String(m.mes_referencia || '') === String(monthKey || ''));
-}
-
-var getFinanceMovementsSignedTotal = function(movements = [], positiveOnly = false, negativeOnly = false) {
-  return movements.reduce((sum, movement) => {
-    const value = financeSignedValue(movement);
-    if (positiveOnly && value <= 0) return sum;
-    if (negativeOnly && value >= 0) return sum;
-    return sum + value;
-  }, 0);
-}
-
-var financeMonthBanner = function(monthLabel, monthKey) {
-  return `
-    <section class="finance-month-banner card">
-      <div>
-        <span>Mês em tratamento</span>
-        <strong>${escapeHtml(monthLabel)}</strong>
-        <small>Todos os recebimentos, gastos, repasses e caixinhas abaixo estão filtrados para ${escapeHtml(monthKey)}.</small>
-      </div>
-      <div class="finance-month-actions">
-        <button class="btn secondary" onclick="changeFinanceMonth(-1)">← Mês anterior</button>
-        <button class="btn secondary" onclick="changeFinanceMonth(1)">Próximo mês →</button>
-      </div>
-    </section>`;
-}
-
-var financeTabs = function() {
-  const tabs = [
-    ['dashboard', 'Dashboard'],
-    ['recebimentos', 'Recebimentos'],
-    ['caixinhas', 'Caixinhas'],
-    ['movimentacoes', 'Entradas e gastos'],
-    ['relatorio', 'Relatório']
-  ];
-  const active = state.financeTab || 'dashboard';
-  return `
-    <section class="finance-tabs card">
-      ${tabs.map(([id, label]) => `<button class="${active === id ? 'active' : ''}" onclick="setFinanceTab('${id}')">${label}</button>`).join('')}
-    </section>`;
-}
-
-var getClientDueDay = function(client = {}) {
-  const value = parseInt(client.dia_pagamento || client.dia_vencimento || client.vencimento_dia || client.data_pagamento_dia || client.dia_recebimento || '', 10);
-  return Number.isFinite(value) && value >= 1 && value <= 31 ? value : 0;
-}
-
-var getClientDueDateForMonth = function(client = {}, monthKey = getFinanceMonthKey()) {
-  const dueDay = getClientDueDay(client);
-  if (!dueDay || !/^\d{4}-\d{2}$/.test(String(monthKey))) return '';
-  const [year, month] = String(monthKey).split('-').map(Number);
-  const lastDay = new Date(year, month, 0).getDate();
-  return `${year}-${String(month).padStart(2, '0')}-${String(Math.min(dueDay, lastDay)).padStart(2, '0')}`;
-}
-
-var isPaymentLateByDate = function(client = {}, monthKey = getFinanceMonthKey(), paymentDate = getSaoPauloDateKey()) {
-  const due = getClientDueDateForMonth(client, monthKey);
-  if (!due || !paymentDate) return false;
-  return String(paymentDate).slice(0, 10) > due;
-}
-
-var openClientPaymentModal = function(clientId, monthKey = getFinanceMonthKey()) {
-  state.modal = { type: 'finance-client-payment', clientId, monthKey };
-  render({ skipAutoSync: true });
-}
-
-var saveClientPaymentFromModal = async function() {
-  const clientId = state.modal?.clientId || val('finance_payment_client_id');
-  const monthKey = val('finance_payment_month') || state.modal?.monthKey || getFinanceMonthKey();
-  const paymentDate = val('finance_payment_date') || getSaoPauloDateKey();
-  const late = !!document.getElementById('finance_payment_late')?.checked;
-  const observation = val('finance_payment_observation');
-  await registerClientPayment(clientId, monthKey, {
-    data_pagamento: paymentDate,
-    pagamento_atrasado: late,
-    observacao_pagamento: observation
-  });
-  closeModal();
-}
-
-registerClientPayment = async function(clientId, monthKey = getFinanceMonthKey(), extra = {}) {
-  const client = getClients().find(item => String(item.id || item.registro_id || '') === String(clientId || ''));
-  if (!client) return toast('Cliente não encontrado.');
-
-  const monthlyValue = getClientMonthlyValue(client);
-  if (!monthlyValue) return toast('Informe o valor mensal do cliente no cadastro antes de registrar o pagamento.');
-
-  const fixedDistribution = getClientCollaboratorSplitTotal(client) + getClientTrafficValue(client);
-  if (fixedDistribution > monthlyValue) {
-    return toast(`A soma de repasses dos colaboradores + tráfego (${formatMoney(fixedDistribution)}) ultrapassa o valor mensal do cliente (${formatMoney(monthlyValue)}).`);
-  }
-
-  const paymentDate = extra.data_pagamento || getSaoPauloDateKey();
-  const late = typeof extra.pagamento_atrasado === 'boolean'
-    ? extra.pagamento_atrasado
-    : isPaymentLateByDate(client, monthKey, paymentDate);
-
-  toast(late ? 'Registrando pagamento atrasado e distribuindo...' : 'Registrando pagamento e distribuindo...');
-  const result = await maybeWebhook('registerClientPayment', {
-    action: 'register_client_payment',
-    source: 'sistema_leme',
-    triggered_at: new Date().toISOString(),
-    cliente_id: clientId,
-    client_id: clientId,
-    mes_referencia: monthKey,
-    monthKey,
-    data_pagamento: paymentDate,
-    data_vencimento: getClientDueDateForMonth(client, monthKey),
-    pagamento_atrasado: late,
-    observacao_pagamento: extra.observacao_pagamento || '',
-    client
-  });
-
-  if (!result?.ok) return toast(result?.error || 'Não foi possível registrar o pagamento.');
-
-  if (Array.isArray(result.movements)) {
-    result.movements.map(normalizeFinanceMovement).forEach(upsertFinanceMovementLocal);
-  }
-
-  toast(`${late ? 'Pagamento atrasado' : 'Pagamento'} de ${client.nome_cliente} distribuído.`);
-  render({ skipAutoSync: true });
-  setTimeout(() => syncFromN8n({ silent: true, render: true }), 250);
-}
-
-var renderFinanceClientPaymentModal = function() {
-  const client = getClients().find(c => String(c.id || c.registro_id || '') === String(state.modal?.clientId || ''));
-  const monthKey = state.modal?.monthKey || getFinanceMonthKey();
-  if (!client) return '';
-  const paymentDate = getSaoPauloDateKey();
-  const dueDate = getClientDueDateForMonth(client, monthKey);
-  const late = isPaymentLateByDate(client, monthKey, paymentDate);
-  const monthlyValue = getClientMonthlyValue(client);
-  const trafficValue = getClientTrafficValue(client);
-  const collaboratorSplit = getClientCollaboratorSplitTotal(client);
-  const remainingBase = Math.max(0, monthlyValue - trafficValue - collaboratorSplit);
-  return `
-    <div class="modal-backdrop" onclick="handleModalBackdropClick(event)">
-      <div class="modal finance-payment-modal">
-        <div class="modal-header">
-          <div><p class="eyebrow">Recebimento do cliente</p><h2>${escapeHtml(client.nome_cliente || 'Cliente')}</h2></div>
-          <button class="close" onclick="closeModal()">×</button>
-        </div>
-        <input type="hidden" id="finance_payment_client_id" value="${escapeAttr(client.id || client.registro_id)}">
-        <div class="finance-payment-breakdown">
-          <div><span>Valor recebido</span><strong>${formatMoney(monthlyValue)}</strong></div>
-          <div><span>Repasses</span><strong>${formatMoney(collaboratorSplit)}</strong></div>
-          <div><span>Tráfego cliente</span><strong>${formatMoney(trafficValue)}</strong></div>
-          <div><span>Base para caixinhas</span><strong>${formatMoney(remainingBase)}</strong></div>
-        </div>
-        <div class="form-grid">
-          <label>Mês de competência <input class="input" id="finance_payment_month" value="${escapeAttr(monthKey)}" placeholder="AAAA-MM"></label>
-          <label>Data em que pagou <input class="input" type="date" id="finance_payment_date" value="${escapeAttr(paymentDate)}"></label>
-          <label>Vencimento previsto <input class="input" value="${escapeAttr(dueDate || 'Não definido no cliente')}" disabled></label>
-          <label class="finance-checkline"><input type="checkbox" id="finance_payment_late" ${late ? 'checked' : ''}> <span>Marcar como pagamento atrasado</span></label>
-          <label class="full">Observação <textarea class="textarea" id="finance_payment_observation" placeholder="Ex: Cliente pagou o mês ${escapeAttr(monthKey)} no dia ${escapeAttr(paymentDate)}."></textarea></label>
-        </div>
-        <div class="alert-box soft">O dinheiro será separado assim: repasses dos colaboradores, tráfego do cliente, percentuais das caixinhas internas e o restante vai para o <strong>Saldo livre</strong>.</div>
-        <div class="actions"><button class="btn secondary" onclick="closeModal()">Cancelar</button><button class="btn" onclick="saveClientPaymentFromModal()">Registrar pagamento</button></div>
-      </div>
-    </div>`;
-}
-
-financeBoxOptions = function(selected = '') {
-  return getFinanceBoxes()
-    .filter(box => String(box.status || 'Ativo') === 'Ativo')
-    .map(box => {
-      const id = String(box.id || box.registro_id || '');
-      const label = id === 'finance_box_saldo' || box.tipo === 'saldo'
-        ? 'Saldo livre • Conta principal'
-        : box.categoria === 'cliente'
-          ? `${box.nome} • Cliente`
-          : box.categoria === 'colaborador'
-            ? `${box.nome} • Colaborador`
-            : `${box.nome} • Caixinha LEME`;
-      return `<option value="${escapeAttr(id)}" ${String(selected || '') === id ? 'selected' : ''}>${escapeHtml(label)}</option>`;
-    })
-    .join('');
-}
-
-renderFinanceMovementModal = function() {
-  const editing = state.modal.movementId ? getFinanceMovements().find(m => String(m.id || m.registro_id || '') === String(state.modal.movementId)) : null;
-  const boxId = editing?.box_id || state.modal.boxId || 'finance_box_saldo';
-  return `
-    <div class="modal-backdrop" onclick="handleModalBackdropClick(event)">
-      <div class="modal">
-        <div class="modal-header">
-          <div><p class="eyebrow">Finanças</p><h2>${editing ? 'Editar movimentação' : 'Lançar entrada ou gasto'}</h2></div>
-          <button class="close" onclick="closeModal()">×</button>
-        </div>
-        <div class="form-grid">
-          <label>Destino <select class="select" id="finance_movement_box_id">${financeBoxOptions(boxId)}</select></label>
-          <label>Cliente relacionado <select class="select" id="finance_movement_cliente_id">${financeClientOptions(editing?.cliente_id || '')}</select></label>
-          <label>Tipo
-            <select class="select" id="finance_movement_tipo">
-              ${[['entrada','Entrada'],['saida','Saída / gasto'],['ajuste','Ajuste']].map(([value,label]) => `<option value="${value}" ${String(editing?.tipo || 'saida') === value ? 'selected' : ''}>${label}</option>`).join('')}
-            </select>
-          </label>
-          <label>Valor <input class="input" id="finance_movement_valor" value="${escapeAttr(editing?.valor || '')}" placeholder="Ex: 350,00"></label>
-          <label>Mês tratado <input class="input" id="finance_movement_mes" value="${escapeAttr(editing?.mes_referencia || getFinanceMonthKey())}" placeholder="AAAA-MM"></label>
-          <label>Data <input class="input" type="date" id="finance_movement_data" value="${escapeAttr(editing?.data_movimento || getSaoPauloDateKey())}"></label>
-          <label class="full">Descrição <textarea class="textarea" id="finance_movement_descricao" placeholder="Ex: Canva, imposto, compra de equipamento, entrada avulsa...">${escapeHtml(editing?.descricao || '')}</textarea></label>
-        </div>
-        <div class="actions">
-          ${editing ? `<button class="btn danger" onclick="deleteFinanceMovement('${escapeAttr(editing.id || editing.registro_id)}')">Excluir</button>` : ''}
-          <button class="btn secondary" onclick="closeModal()">Cancelar</button>
-          <button class="btn" onclick="saveFinanceMovementFromModal('${escapeAttr(editing?.id || editing?.registro_id || '')}')">Salvar</button>
-        </div>
-      </div>
-    </div>`;
-}
-
-renderFinanceBoxCard = function(box, monthKey) {
-  const allBalance = financeBoxBalance(box.id || box.registro_id);
-  const monthBalance = financeBoxBalance(box.id || box.registro_id, monthKey);
-  const movements = getFinanceMovements()
-    .filter(m => String(m.box_id || '') === String(box.id || box.registro_id || ''))
-    .filter(m => m.mes_referencia === monthKey)
-    .sort((a, b) => String(b.data_movimento || '').localeCompare(String(a.data_movimento || '')))
-    .slice(0, 4);
-  const client = box.cliente_id ? getClients().find(c => String(c.id || c.registro_id || '') === String(box.cliente_id)) : null;
-  const meta = Number(box.meta_valor || 0);
-  const percent = Number(box.percentual || 0);
-  const progress = meta > 0 ? Math.min(100, Math.max(0, allBalance / meta * 100)) : 0;
-  return `
-    <article class="finance-box-card ${box.categoria === 'cliente' ? 'client-box' : box.categoria === 'colaborador' ? 'collaborator-box' : 'internal-box'}">
-      <div class="finance-box-head">
-        <div>
-          <small>${box.categoria === 'cliente' ? 'Cliente' : box.categoria === 'colaborador' ? 'Colaborador' : 'Caixinha LEME'}${client ? ` • ${escapeHtml(client.nome_cliente)}` : ''}</small>
-          <h2>${escapeHtml(box.nome)}</h2>
-        </div>
-        ${percent ? `<span class="badge">${percent}%</span>` : ''}
-      </div>
-      <div class="finance-values">
-        <div><span>Acumulado</span><strong>${formatMoney(allBalance)}</strong></div>
-        <div><span>${escapeHtml(monthKey)}</span><strong>${formatMoney(monthBalance)}</strong></div>
-      </div>
-      ${meta > 0 ? `<div class="finance-progress"><span style="width:${progress}%"></span></div><small>Meta: ${formatMoney(meta)}</small>` : ''}
-      <div class="finance-movement-mini-list">
-        ${movements.length ? movements.map(m => `<button onclick="openFinanceMovementModal('${escapeAttr(box.id || box.registro_id)}','${escapeAttr(m.id || m.registro_id)}')"><span>${escapeHtml(m.descricao || m.tipo)}</span><strong>${formatMoney(financeSignedValue(m))}</strong></button>`).join('') : '<small>Nenhuma movimentação neste mês.</small>'}
-      </div>
-      <div class="actions compact-actions">
-        <button class="btn small secondary" onclick="openFinanceMovementModal('${escapeAttr(box.id || box.registro_id)}')">Lançar aqui</button>
-        ${box.tipo === 'repasse_colaborador' && monthBalance > 0 ? `<button class="btn small" onclick="registerFinanceBoxMonthPayout('${escapeAttr(box.id || box.registro_id)}','${escapeAttr(monthKey)}')">Marcar repasse pago</button>` : ''}
-        <button class="btn small secondary" onclick="openFinanceBoxModal('${escapeAttr(box.id || box.registro_id)}')">Editar</button>
-        ${!isProtectedFinanceBox(box) && !String(box.id || '').startsWith('finance_box_trafego_cliente_') && !String(box.id || '').startsWith('finance_box_repasse_colaborador_') ? `<button class="btn small danger" onclick="deleteFinanceBox('${escapeAttr(box.id || box.registro_id)}')">Excluir</button>` : ''}
-      </div>
-    </article>`;
-}
-
-renderClientPaymentRow = function(client, monthKey) {
-  const clientId = String(client.id || client.registro_id || '');
-  const paid = hasClientPayment(monthKey, clientId);
-  const monthlyValue = getClientMonthlyValue(client);
-  const trafficValue = getClientTrafficValue(client);
-  const collaboratorSplit = getClientCollaboratorSplitTotal(client);
-  const remainingBase = Math.max(0, monthlyValue - trafficValue - collaboratorSplit);
-  const marker = getFinanceMovements().find(m => m.registro_id === `pagamento_cliente__${monthKey}__${clientId}` || m.id === `pagamento_cliente__${monthKey}__${clientId}`);
-  const late = !!marker?.pagamento_atrasado || String(marker?.status || '').toLowerCase().includes('atrasado');
-  const dueDate = getClientDueDateForMonth(client, monthKey);
-  return `
-    <div class="finance-client-payment ${paid ? 'paid' : ''} ${late ? 'late' : ''}">
-      <div class="client-card-head">
-        ${clientLogo(client, 'sm')}
-        <div>
-          <strong>${escapeHtml(client.nome_cliente)}</strong><br>
-          <small>Mensalidade: ${formatMoney(monthlyValue)} • Repasse: ${formatMoney(collaboratorSplit)} • Tráfego: ${formatMoney(trafficValue)} • Base caixinhas: ${formatMoney(remainingBase)}</small>
-          <small class="finance-due-line">${dueDate ? `Vencimento previsto: ${escapeHtml(dueDate.split('-').reverse().join('/'))}` : 'Sem vencimento cadastrado'} ${late ? '• Pagamento atrasado' : ''}</small>
-        </div>
-      </div>
-      <div class="finance-payment-actions">
-        <button class="btn small ${paid ? 'secondary' : ''}" onclick="${paid ? `undoClientPayment('${escapeAttr(clientId)}','${escapeAttr(monthKey)}')` : `openClientPaymentModal('${escapeAttr(clientId)}','${escapeAttr(monthKey)}')`}">${paid ? 'Desfazer pagamento' : 'Registrar pagamento'}</button>
-      </div>
-    </div>`;
-}
-
-renderFinanceBoxGroup = function(title, eyebrow, description, boxes, monthKey, action = '') {
-  const visible = boxes.filter(box => String(box.id || box.registro_id || '') !== 'finance_box_saldo' && String(box.tipo || '') !== 'saldo');
-  return `
-    <section class="finance-section-title">
-      <div><p class="eyebrow">${escapeHtml(eyebrow)}</p><h2>${escapeHtml(title)}</h2><small>${escapeHtml(description || '')}</small></div>
-      ${action}
-    </section>
-    <section class="grid cols-3 finance-box-grid">
-      ${visible.length ? visible.map(box => renderFinanceBoxCard(box, monthKey)).join('') : '<div class="empty">Nenhuma caixinha cadastrada aqui.</div>'}
-    </section>`;
-}
-
-renderFinanceHistory = function(monthKey = getFinanceMonthKey(), limit = 200) {
-  const search = normalize(state.financeHistorySearch || '');
-  const type = state.financeHistoryType || '';
-  const boxFilter = state.financeHistoryBox || '';
-  const boxes = new Map(getFinanceBoxes().map(box => [String(box.id || box.registro_id || ''), box]));
-  const movements = getFinanceMovementsByMonth(monthKey)
-    .filter(m => !type || String(m.tipo || '') === type)
-    .filter(m => !boxFilter || String(m.box_id || '') === String(boxFilter))
-    .filter(m => {
-      if (!search) return true;
-      const client = getClients().find(c => String(c.id || c.registro_id || '') === String(m.cliente_id || ''));
-      return normalize(`${m.descricao || ''} ${m.origem || ''} ${client?.nome_cliente || ''}`).includes(search);
-    })
-    .sort((a, b) => String(b.data_movimento || '').localeCompare(String(a.data_movimento || '')))
-    .slice(0, limit);
-  return `
-    <section class="card finance-history-card">
-      <div class="section-title"><div><h2>Entradas e gastos de ${escapeHtml(monthKey)}</h2><small>Filtre tudo que entrou, saiu ou foi ajustado no mês selecionado.</small></div><button class="btn secondary" onclick="openFinanceMovementModal('finance_box_saldo')">Lançar entrada/gasto</button></div>
-      <div class="finance-filter-bar">
-        <input class="input" placeholder="Buscar por cliente, descrição ou origem" value="${escapeAttr(state.financeHistorySearch || '')}" oninput="setFinanceHistoryFilter('financeHistorySearch', this.value)">
-        <select class="select" onchange="setFinanceHistoryFilter('financeHistoryType', this.value)">
-          <option value="" ${!type ? 'selected' : ''}>Todos os tipos</option>
-          <option value="entrada" ${type === 'entrada' ? 'selected' : ''}>Entradas</option>
-          <option value="saida" ${type === 'saida' ? 'selected' : ''}>Saídas</option>
-          <option value="ajuste" ${type === 'ajuste' ? 'selected' : ''}>Ajustes</option>
-        </select>
-        <select class="select" onchange="setFinanceHistoryFilter('financeHistoryBox', this.value)">
-          <option value="" ${!boxFilter ? 'selected' : ''}>Todos os destinos</option>
-          ${getFinanceBoxes().map(box => `<option value="${escapeAttr(box.id || box.registro_id)}" ${boxFilter === String(box.id || box.registro_id) ? 'selected' : ''}>${escapeHtml((box.tipo === 'saldo' ? 'Saldo livre' : box.nome) || 'Destino')}</option>`).join('')}
-        </select>
-      </div>
-      <div class="finance-history-list extended">
-        ${movements.length ? movements.map(m => {
-          const box = boxes.get(String(m.box_id || ''));
-          const client = getClients().find(c => String(c.id || c.registro_id || '') === String(m.cliente_id || ''));
-          return `<button onclick="openFinanceMovementModal('${escapeAttr(m.box_id || '')}','${escapeAttr(m.id || m.registro_id)}')"><span><strong>${escapeHtml(m.descricao || m.tipo)}</strong><small>${escapeHtml(box?.tipo === 'saldo' ? 'Saldo livre' : box?.nome || 'Sem destino')} • ${escapeHtml(client?.nome_cliente || 'Sem cliente')} • ${escapeHtml(formatDate(m.data_movimento || ''))}</small></span><b class="${financeSignedValue(m) < 0 ? 'negative' : 'positive'}">${formatMoney(financeSignedValue(m))}</b></button>`;
-        }).join('') : '<div class="empty">Nenhuma movimentação com esses filtros.</div>'}
-      </div>
-    </section>`;
-}
-
-var renderFinanceDashboard = function(monthKey, monthLabel) {
-  const monthMovements = getFinanceMovementsByMonth(monthKey);
-  const clients = getClients().filter(client => String(client.status || 'Ativo') === 'Ativo');
-  const clientsPaid = clients.filter(client => hasClientPayment(monthKey, client.id || client.registro_id)).length;
-  const lateCount = monthMovements.filter(m => m.origem === 'pagamento_cliente_marker' && (!!m.pagamento_atrasado || String(m.status || '').toLowerCase().includes('atrasado'))).length;
-  const freeBalance = getFinanceFreeBalance();
-  const boxesTotal = getFinanceBoxesBalance();
-  const monthEntries = getFinanceMovementsSignedTotal(monthMovements, true, false);
-  const monthExpenses = Math.abs(getFinanceMovementsSignedTotal(monthMovements, false, true));
-  return `
-    <section class="finance-bank-hero finance-dashboard-clean">
-      <div class="finance-bank-card">
-        <span>Saldo livre</span>
-        <strong>${formatMoney(freeBalance)}</strong>
-        <small>Funciona como o saldo do banco. Não é caixinha.</small>
-        <div class="actions compact-actions"><button class="btn" onclick="openFinanceMovementModal('finance_box_saldo')">Adicionar entrada/gasto</button><button class="btn secondary" onclick="setFinanceTab('recebimentos')">Registrar cliente pago</button></div>
-      </div>
-      <div class="finance-bank-side">
-        ${metric('Guardado em caixinhas', formatMoney(boxesTotal), 'Reservas separadas do saldo livre')}
-        ${metric('Entradas do mês', formatMoney(monthEntries), monthLabel)}
-        ${metric('Saídas do mês', formatMoney(monthExpenses), monthLabel)}
-        ${metric('Clientes pagos', `${clientsPaid}/${clients.length}`, `${lateCount} pagamento(s) atrasado(s)`)}
-      </div>
-    </section>`;
-}
-
-var renderFinancePaymentsPage = function(monthKey, monthLabel) {
-  const clients = getClients().filter(client => String(client.status || 'Ativo') === 'Ativo');
-  return `
-    <section class="card finance-payment-card">
-      <div class="section-title"><div><p class="eyebrow">Recebimentos</p><h2>Pagamentos dos clientes em ${escapeHtml(monthLabel)}</h2><small>Ao registrar, o sistema separa repasses, tráfego, caixinhas e saldo livre.</small></div></div>
-      <div class="finance-client-payment-list spacious">${clients.map(client => renderClientPaymentRow(client, monthKey)).join('') || '<div class="empty">Nenhum cliente ativo cadastrado.</div>'}</div>
-    </section>`;
-}
-
-var renderFinanceBoxesPage = function(monthKey) {
-  const boxes = getFinanceBoxes();
-  const internalBoxes = boxes.filter(box => box.categoria === 'interno' && !['saldo'].includes(String(box.tipo || '')) && String(box.status || 'Ativo') === 'Ativo');
-  const collaboratorBoxes = boxes.filter(box => box.categoria === 'colaborador' && String(box.status || 'Ativo') === 'Ativo');
-  const clientBoxes = boxes.filter(box => box.categoria === 'cliente' && String(box.status || 'Ativo') === 'Ativo');
-  return `
-    ${renderFinanceBoxGroup('Caixinhas internas da LEME', 'Reservas', 'Imposto, tráfego da LEME, mensalidades, equipamentos e outras reservas. O saldo livre não aparece aqui porque não é caixinha.', internalBoxes, monthKey, '<button class="btn" onclick="openFinanceBoxModal(null, \'interno\')">Nova caixinha</button>')}
-    ${renderFinanceBoxGroup('Repasses dos colaboradores', 'Equipe', 'Valores separados por cliente para Matheus, Luis ou outros colaboradores.', collaboratorBoxes, monthKey)}
-    ${renderFinanceBoxGroup('Tráfego dos clientes', 'Clientes', 'Reserva individual de tráfego de cada cliente. Ao marcar tráfego feito, o valor sai daqui.', clientBoxes, monthKey)}`;
-}
-
-var renderFinanceReportPreview = function(monthKey, monthLabel) {
-  const movements = getFinanceMovementsByMonth(monthKey);
-  const entries = getFinanceMovementsSignedTotal(movements, true, false);
-  const expenses = Math.abs(getFinanceMovementsSignedTotal(movements, false, true));
-  const freeBalance = getFinanceFreeBalance();
-  const boxesBalance = getFinanceBoxesBalance();
-  const clients = getClients().filter(c => String(c.status || 'Ativo') === 'Ativo');
-  const paid = clients.filter(c => hasClientPayment(monthKey, c.id || c.registro_id)).length;
-  const late = movements.filter(m => m.origem === 'pagamento_cliente_marker' && (!!m.pagamento_atrasado || String(m.status || '').toLowerCase().includes('atrasado'))).length;
-  const text = `📊 Relatório financeiro LEME\n\nMês: ${monthLabel}\n\nSaldo livre atual: ${formatMoney(freeBalance)}\nGuardado em caixinhas: ${formatMoney(boxesBalance)}\n\nEntradas do mês: ${formatMoney(entries)}\nSaídas do mês: ${formatMoney(expenses)}\nResultado do mês: ${formatMoney(entries - expenses)}\n\nClientes pagos: ${paid}/${clients.length}\nPagamentos atrasados: ${late}`;
-  return `
-    <section class="card finance-report-preview">
-      <div class="section-title"><div><p class="eyebrow">Relatório mensal</p><h2>Prévia de ${escapeHtml(monthLabel)}</h2><small>No dia 01, o fluxo n8n enviado junto manda o relatório do mês anterior no WhatsApp.</small></div></div>
-      <textarea class="textarea" readonly rows="12">${escapeHtml(text)}</textarea>
-      <div class="actions"><button class="btn secondary" onclick="copyText(${JSON.stringify(text)})">Copiar relatório</button></div>
-    </section>`;
-}
-
-renderFinancePage = function() {
-  const ref = getFinanceMonthRef();
-  const monthKey = getFinanceMonthKey();
-  const monthLabel = `${MONTHS_PT[ref.getMonth()]} de ${ref.getFullYear()}`;
-  const active = state.financeTab || 'dashboard';
-  let body = '';
-  if (active === 'recebimentos') body = renderFinancePaymentsPage(monthKey, monthLabel);
-  else if (active === 'caixinhas') body = renderFinanceBoxesPage(monthKey);
-  else if (active === 'movimentacoes') body = renderFinanceHistory(monthKey, 500);
-  else if (active === 'relatorio') body = renderFinanceReportPreview(monthKey, monthLabel);
-  else body = renderFinanceDashboard(monthKey, monthLabel);
-
-  return `
-    <section class="topbar finance-topbar">
-      <div>
-        <p class="eyebrow">Finanças</p>
-        <h1>Controle financeiro da LEME</h1>
-        <p>Saldo livre como banco, caixinhas separadas, recebimentos por cliente, repasses, tráfego e gastos.</p>
-      </div>
-      <div class="finance-month-control"><button class="btn" onclick="openFinanceMovementModal('finance_box_saldo')">Adicionar entrada/gasto</button></div>
-    </section>
-    ${financeMonthBanner(monthLabel, monthKey)}
-    ${financeTabs()}
-    ${body}`;
-}
-
 
 applyTheme();
 clearStaleEventMoveOverrides();

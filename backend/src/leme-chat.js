@@ -99,18 +99,13 @@ export const TOOLS = [
     texto: nullable('string', 'Palavra a procurar no título ou tema.'),
     incluir_textos: { type: 'boolean', description: 'true somente se a pergunta precisar da legenda ou do roteiro.' }
   }),
-  tool('consultar_agenda', 'Eventos, reuniões e gravações marcadas ou realizadas.', {
+  tool('consultar_agenda', 'Compromissos da agenda da equipe: reuniões, gravações e outros.', {
     cliente: nullable('string', 'Nome do cliente.'),
     responsavel: nullable('string', 'Nome do colaborador.'),
     data_inicio: nullable('string', 'AAAA-MM-DD'),
     data_fim: nullable('string', 'AAAA-MM-DD')
   }),
-  tool('consultar_financas', 'Resumo financeiro do mês: entradas, saídas, saldo livre, caixinhas e movimentações.', {
-    mes: { type: 'string', description: 'AAAA-MM' },
-    cliente: nullable('string', 'Filtra as movimentações por cliente.'),
-    texto: nullable('string', 'Palavra a procurar na descrição.')
-  }),
-  tool('consultar_pagamentos_clientes', 'Quais clientes ativos já pagaram a mensalidade no mês, quais faltam, valor e vencimento.', {
+  tool('consultar_pagamentos_clientes', 'Valor mensal e dia de vencimento de cada cliente ativo no mês. O sistema não registra quem já pagou.', {
     mes: { type: 'string', description: 'AAAA-MM' }
   }),
   tool('consultar_crm', 'Prospects do CRM de prospecção, etapa do funil, temperatura, próximo follow-up e últimas ações.', {
@@ -234,69 +229,29 @@ export function createChatTools({ query, parseMoney = Number }) {
       async consultar_agenda(args) {
         const client = await resolve('cliente', args.cliente), owner = await resolve('colaborador', args.responsavel);
         if (client.problem || owner.problem) return client.problem || owner.problem;
-        const build = (dateColumn, ownerColumn) => {
-          const filter = where();
-          filter.add('cliente_id = ?', client.id);
-          filter.add(`${ownerColumn} = ?`, owner.id);
-          filter.add(`${dateColumn} >= ?::date`, date(args.data_inicio));
-          filter.add(`${dateColumn} <= ?::date`, date(args.data_fim));
-          return filter;
-        };
-        const events = build('data_evento', 'colaborador_id'), recordings = build('data_gravacao', 'responsavel_id');
+        const filter = where();
+        filter.add('cliente_id = ?', client.id);
+        filter.add('colaborador_id = ?', owner.id);
+        filter.add('data_evento >= ?::date', date(args.data_inicio));
+        filter.add('data_evento <= ?::date', date(args.data_fim));
         const order = date(args.data_inicio) ? 'ASC' : 'DESC';
-        const eventRows = await list(`SELECT to_char(data_evento,'YYYY-MM-DD') AS data, hora, titulo, tipo, status, cliente_id, colaborador_id AS dono, count(*) OVER()::int AS total FROM eventos ${events.sql} ORDER BY data_evento ${order} NULLS LAST, hora LIMIT ${MAX_ROWS}`, events.params);
-        const recordingRows = await list(`SELECT to_char(data_gravacao,'YYYY-MM-DD') AS data, hora, status, videos_gravados, observacoes, cliente_id, responsavel_id AS dono, count(*) OVER()::int AS total FROM gravacoes ${recordings.sql} ORDER BY data_gravacao ${order} NULLS LAST, hora LIMIT ${MAX_ROWS}`, recordings.params);
+        const eventRows = await list(`SELECT to_char(data_evento,'YYYY-MM-DD') AS data, hora, titulo, tipo, status, cliente_id, colaborador_id AS dono, count(*) OVER()::int AS total FROM eventos ${filter.sql} ORDER BY data_evento ${order} NULLS LAST, hora LIMIT ${MAX_ROWS}`, filter.params);
         const people = async row => ({ cliente: await clientName(row.cliente_id), responsavel: await teamName(row.dono) });
         return {
-          total_eventos: eventRows[0]?.total || 0, total_gravacoes: recordingRows[0]?.total || 0,
-          ...limited(eventRows, eventRows[0]?.total || 0), ...limited(recordingRows, recordingRows[0]?.total || 0),
-          eventos: await Promise.all(eventRows.map(async row => compact({ data: row.data, hora: row.hora, titulo: clean(row.titulo, 200), tipo: row.tipo, status: row.status, ...await people(row) }))),
-          controle_de_gravacoes: await Promise.all(recordingRows.map(async row => compact({ data: row.data, hora: row.hora, status: row.status, videos_gravados: row.videos_gravados, observacoes: clean(row.observacoes, 400), ...await people(row) })))
-        };
-      },
-      async consultar_financas(args) {
-        const client = await resolve('cliente', args.cliente);
-        if (client.problem) return client.problem;
-        const ref = month(args.mes);
-        // Mesma conta da tela de Finanças: saída subtrai, ajuste mantém o sinal, o resto soma.
-        const signed = `CASE WHEN m.tipo = 'saida' THEN -abs(m.valor) WHEN m.tipo = 'ajuste' THEN m.valor ELSE abs(m.valor) END`;
-        const boxes = await list(`SELECT b.registro_id, b.nome, b.tipo, b.status, COALESCE(sum(${signed}),0) AS saldo,
-          COALESCE(sum(${signed}) FILTER (WHERE m.mes_referencia = $1),0) AS no_mes
-          FROM finance_boxes b LEFT JOIN finance_movements m ON m.box_id = b.registro_id GROUP BY 1,2,3,4 ORDER BY b.nome`, [ref]);
-        const [sums] = await list(`SELECT COALESCE(sum(${signed}) FILTER (WHERE ${signed} > 0),0) AS entradas, COALESCE(-sum(${signed}) FILTER (WHERE ${signed} < 0),0) AS saidas FROM finance_movements m WHERE m.mes_referencia = $1`, [ref]);
-        const [free] = await list(`SELECT COALESCE(sum(${signed}),0) AS total, COALESCE(sum(${signed}) FILTER (WHERE m.mes_referencia = $1),0) AS no_mes,
-          COALESCE(sum(${signed}) FILTER (WHERE m.mes_referencia = $1 AND ${signed} > 0),0) AS entradas, COALESCE(-sum(${signed}) FILTER (WHERE m.mes_referencia = $1 AND ${signed} < 0),0) AS saidas
-          FROM finance_movements m WHERE m.box_id = 'finance_box_saldo'`, [ref]);
-        const filter = where();
-        filter.add('mes_referencia = ?', ref);
-        filter.add('cliente_id = ?', client.id);
-        filter.add('descricao ILIKE ?', like(args.texto));
-        const rows = await list(`SELECT to_char(data_movimento,'YYYY-MM-DD') AS data, tipo, valor, descricao, box_id, cliente_id, count(*) OVER()::int AS total FROM finance_movements ${filter.sql} ORDER BY data_movimento DESC NULLS LAST LIMIT ${MAX_ROWS}`, filter.params);
-        const boxName = id => boxes.find(box => box.registro_id === id)?.nome;
-        return {
-          mes: ref,
-          saldo_livre: { atual: money(free.total), resultado_no_mes: money(free.no_mes), entradas_no_mes: money(free.entradas), saidas_no_mes: money(free.saidas) },
-          todas_as_movimentacoes_do_mes: { entradas: money(sums.entradas), saidas: money(sums.saidas), observacao: 'Inclui transferências entre saldo livre e caixinhas; não é faturamento.' },
-          caixinhas: boxes.filter(box => box.tipo !== 'saldo' && (box.status || 'Ativo') === 'Ativo').map(box => ({ nome: box.nome, saldo: money(box.saldo), no_mes: money(box.no_mes) })),
-          total_movimentacoes: rows[0]?.total || 0, ...limited(rows, rows[0]?.total || 0),
-          movimentacoes: await Promise.all(rows.map(async row => compact({ data: row.data, tipo: row.tipo, valor: money(row.valor), descricao: clean(row.descricao, 200), caixinha: boxName(row.box_id), cliente: await clientName(row.cliente_id) })))
+          total_eventos: eventRows[0]?.total || 0,
+          ...limited(eventRows, eventRows[0]?.total || 0),
+          eventos: await Promise.all(eventRows.map(async row => compact({ data: row.data, hora: row.hora, titulo: clean(row.titulo, 200), tipo: row.tipo, status: row.status, ...await people(row) })))
         };
       },
       async consultar_pagamentos_clientes(args) {
         const ref = month(args.mes);
-        const paid = new Map((await list(`SELECT registro_id, to_char(data_movimento,'YYYY-MM-DD') AS data, COALESCE(data->>'pagamento_atrasado','') = 'true' AS atrasado FROM finance_movements WHERE registro_id LIKE $1`, [`pagamento\\_cliente\\_\\_${ref}\\_\\_%`]))
-          .map(row => [row.registro_id.split('__').slice(2).join('__'), row]));
         const lastDay = new Date(Date.UTC(Number(ref.slice(0, 4)), Number(ref.slice(5)), 0)).getUTCDate();
         const rows = (await data.clients()).filter(client => (client.status || 'Ativo') === 'Ativo').map(client => {
           const start = text(client.inicio_trabalho).match(/^\d{4}-\d{2}-(\d{2})/) || text(client.inicio_trabalho).match(/^(\d{2})\/\d{2}\/\d{4}/);
           const dueDay = [client.dia_pagamento, client.dia_vencimento, start?.[1]].map(value => Number.parseInt(value, 10)).find(value => value >= 1 && value <= 31);
-          const payment = paid.get(client.registro_id);
-          return compact({ cliente: client.nome, valor: money(parseMoney(client.valor_mensal || client.mensalidade)), vencimento: dueDay ? `${ref}-${String(Math.min(dueDay, lastDay)).padStart(2, '0')}` : undefined,
-            pago: Boolean(payment), pago_em: payment?.data, pago_com_atraso: payment?.atrasado || undefined });
+          return compact({ cliente: client.nome, valor: money(parseMoney(client.valor_mensal || client.mensalidade)), vencimento: dueDay ? `${ref}-${String(Math.min(dueDay, lastDay)).padStart(2, '0')}` : undefined });
         });
-        const sum = items => money(items.reduce((total, item) => total + item.valor, 0));
-        const done = rows.filter(row => row.pago), open = rows.filter(row => !row.pago);
-        return { mes: ref, hoje: today(), pagos: done.length, em_aberto: open.length, valor_pago: sum(done), valor_em_aberto: sum(open), clientes: rows };
+        return { mes: ref, hoje: today(), total_clientes: rows.length, valor_total: money(rows.reduce((total, row) => total + (row.valor || 0), 0)), clientes: rows };
       },
       async consultar_crm(args) {
         const filter = where();

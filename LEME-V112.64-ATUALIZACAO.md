@@ -48,3 +48,12 @@ As tabelas são criadas ao iniciar. Nenhuma variável nova é obrigatória. `N8N
 - **Relatórios do mês** confere a cada abertura o que pode atrapalhar o próximo envio: conexão do Google, prazo para ela vencer, N8N parado, cliente que perdeu um acesso que tinha no mês passado, dado que falta e envio que falhou.
 - `GET /api/automations/integrated-reports/health` devolve o mesmo resultado para o N8N, que pode avisar o grupo uma vez por dia, só quando há problema.
 - Relatório que falhou antes por falta de dados, mas agora está completo, aparece como **Pronto para enviar**.
+
+## V112.68
+
+- **Relatórios do mês**: cada cliente tem **Baixar PDF** (não envia nada) e **Enviar no WhatsApp**. O botão **Enviar todos** manda um por vez e pula quem já recebeu, quem está sem dados e envio sem confirmação do WhatsApp.
+- O download usa o caminho `leme-relatorio-integrado-pdf` do fluxo Relatório Integrado, já publicado. O endereço é o de `N8N_INTEGRATED_REPORT_WEBHOOK` com `-pdf` no final.
+- A análise por IA dos relatórios foi desligada. Ficam o mapa, os números e o comparativo entre meses.
+- **Finanças** e **Gravações** saíram das telas, da API, da sincronização e do chat. As tabelas `finance_boxes`, `finance_movements` e `gravacoes` continuam no banco, sem uso. Gravação segue como tipo de evento da agenda.
+- O botão **Atualizar dados** saiu do menu. O sistema continua sincronizando sozinho, e **Sincronizar dados** está em Configurações.
+- O mapa da **Análise rápida** ficou mais alto.

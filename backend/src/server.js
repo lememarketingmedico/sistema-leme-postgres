@@ -799,80 +799,6 @@ async function upsertEvento(input, db = null) {
   return record;
 }
 
-function normalizeRecordingReminders(value) {
-  let items = value;
-  if (typeof items === 'string') {
-    try {
-      items = JSON.parse(items);
-    } catch {
-      items = items.split(',');
-    }
-  }
-  if (!Array.isArray(items)) return [];
-  return [...new Set(items.map(item => Number(item)).filter(item => [15, 10, 7].includes(item)))];
-}
-
-function addDaysToDateString(value, amount) {
-  const date = dateOnly(value);
-  const match = String(date || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!match) return '';
-  const target = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
-  target.setUTCDate(target.getUTCDate() + Number(amount || 0));
-  return target.toISOString().slice(0, 10);
-}
-
-function daysBetweenDateStrings(futureValue, currentValue) {
-  const future = dateOnly(futureValue);
-  const current = dateOnly(currentValue);
-  const futureMatch = String(future || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  const currentMatch = String(current || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!futureMatch || !currentMatch) return null;
-  const futureTime = Date.UTC(Number(futureMatch[1]), Number(futureMatch[2]) - 1, Number(futureMatch[3]));
-  const currentTime = Date.UTC(Number(currentMatch[1]), Number(currentMatch[2]) - 1, Number(currentMatch[3]));
-  return Math.round((futureTime - currentTime) / 86400000);
-}
-
-async function upsertGravacao(input, db = null) {
-  const record = { ...asJson(input) };
-  const registroId = idFrom(record);
-  const execute = db?.query ? db.query.bind(db) : query;
-  record.id = registroId;
-  record.registro_id = registroId;
-  record.cliente_id = String(record.cliente_id || record.client_id || '').trim();
-  record.responsavel_id = String(record.responsavel_id || record.colaborador_id || '').trim();
-  record.data_gravacao = dateOnly(record.data_gravacao || record.data || record.data_evento);
-  record.hora = timeOnly(record.hora);
-  record.videos_gravados = Math.max(0, Number.parseInt(record.videos_gravados || record.quantidade_videos || 0, 10) || 0);
-  record.status = String(record.status || 'Prevista');
-  record.evento_id = String(record.evento_id || '').trim();
-  record.avisos_enviados = normalizeRecordingReminders(record.avisos_enviados);
-  record.observacoes = String(record.observacoes || '');
-  record.updated_at = record.updated_at || nowIso();
-  record.created_at = record.created_at || record.updated_at;
-
-  if (!record.cliente_id) fail('cliente_id obrigatório para salvar gravação');
-
-  await execute(`INSERT INTO gravacoes (registro_id,cliente_id,responsavel_id,data_gravacao,hora,videos_gravados,status,evento_id,avisos_enviados,observacoes,data,created_at,updated_at)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
-    ON CONFLICT (registro_id) DO UPDATE SET cliente_id=$2,responsavel_id=$3,data_gravacao=$4,hora=$5,videos_gravados=$6,status=$7,evento_id=$8,avisos_enviados=$9,observacoes=$10,data=$11,updated_at=$13`, [
-      registroId,
-      record.cliente_id,
-      record.responsavel_id,
-      record.data_gravacao,
-      record.hora,
-      record.videos_gravados,
-      record.status,
-      record.evento_id,
-      JSON.stringify(record.avisos_enviados),
-      record.observacoes,
-      record,
-      record.created_at,
-      record.updated_at
-    ]);
-
-  return record;
-}
-
 async function upsertTrafego(input) {
   const record = { ...asJson(input) };
   const mes = record.mes_referencia || record.month || record.mes || '';
@@ -915,60 +841,6 @@ async function upsertPromptTemplate(input) {
 }
 
 
-async function upsertFinanceBox(input) {
-  const record = { ...asJson(input) };
-  const registroId = idFrom(record);
-  record.id = registroId;
-  record.registro_id = registroId;
-  record.updated_at = record.updated_at || nowIso();
-  record.created_at = record.created_at || record.updated_at;
-  await query(`INSERT INTO finance_boxes (registro_id,nome,categoria,tipo,cliente_id,percentual,meta_valor,status,ordem,data,created_at,updated_at)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-    ON CONFLICT (registro_id) DO UPDATE SET nome=$2,categoria=$3,tipo=$4,cliente_id=$5,percentual=$6,meta_valor=$7,status=$8,ordem=$9,data=$10,updated_at=$12`, [
-      registroId,
-      record.nome || record.titulo || 'Caixinha sem nome',
-      record.categoria || 'interno',
-      record.tipo || 'geral',
-      record.cliente_id || '',
-      Number(record.percentual || 0),
-      Number(record.meta_valor || 0),
-      record.status || 'Ativo',
-      Number(record.ordem || 0),
-      record,
-      record.created_at,
-      record.updated_at
-    ]);
-  return record;
-}
-
-async function upsertFinanceMovement(input) {
-  const record = { ...asJson(input) };
-  const registroId = idFrom(record);
-  record.id = registroId;
-  record.registro_id = registroId;
-  record.valor = Number(record.valor || 0);
-  record.updated_at = record.updated_at || nowIso();
-  record.created_at = record.created_at || record.updated_at;
-  await query(`INSERT INTO finance_movements (registro_id,box_id,cliente_id,tipo,valor,descricao,mes_referencia,data_movimento,origem,status,data,created_at,updated_at)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
-    ON CONFLICT (registro_id) DO UPDATE SET box_id=$2,cliente_id=$3,tipo=$4,valor=$5,descricao=$6,mes_referencia=$7,data_movimento=$8,origem=$9,status=$10,data=$11,updated_at=$13`, [
-      registroId,
-      record.box_id || '',
-      record.cliente_id || '',
-      record.tipo || 'entrada',
-      record.valor,
-      record.descricao || '',
-      record.mes_referencia || record.month || '',
-      dateOnly(record.data_movimento || record.data || nowIso()),
-      record.origem || '',
-      record.status || 'Confirmado',
-      record,
-      record.created_at,
-      record.updated_at
-    ]);
-  return record;
-}
-
 function parseMoneyServer(value) {
   if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
   const cleaned = String(value || '')
@@ -978,38 +850,6 @@ function parseMoneyServer(value) {
   const number = Number.parseFloat(cleaned);
   return Number.isFinite(number) ? number : 0;
 }
-
-function getClientCollaboratorSplitsServer(cliente = {}) {
-  const raw = cliente.finance_collaborator_splits || cliente.repasses_colaboradores || cliente.colaborador_repasses || cliente.divisao_colaboradores || {};
-  if (Array.isArray(raw)) {
-    return raw.reduce((acc, item) => {
-      const id = String(item.colaborador_id || item.collaborator_id || item.id || '').trim();
-      if (id) acc[id] = parseMoneyServer(item.valor || item.value || item.repasse || 0);
-      return acc;
-    }, {});
-  }
-  if (raw && typeof raw === 'object') {
-    return Object.entries(raw).reduce((acc, [id, value]) => {
-      const canonicalId = String(id || '').trim();
-      if (canonicalId) acc[canonicalId] = parseMoneyServer(value);
-      return acc;
-    }, {});
-  }
-  return {};
-}
-
-function financeDefaultBoxes() {
-  const now = nowIso();
-  return [
-    { id: 'finance_box_imposto', registro_id: 'finance_box_imposto', nome: 'Imposto', categoria: 'interno', tipo: 'imposto', percentual: 6, meta_valor: 0, status: 'Ativo', ordem: 1, created_at: now, updated_at: now },
-    { id: 'finance_box_trafego_leme', registro_id: 'finance_box_trafego_leme', nome: 'Tráfego pago da LEME', categoria: 'interno', tipo: 'trafego_leme', percentual: 5, meta_valor: 0, status: 'Ativo', ordem: 2, created_at: now, updated_at: now },
-    { id: 'finance_box_salarios', registro_id: 'finance_box_salarios', nome: 'Salários da equipe', categoria: 'interno', tipo: 'salarios', percentual: 0, meta_valor: 0, status: 'Ativo', ordem: 3, created_at: now, updated_at: now },
-    { id: 'finance_box_saldo', registro_id: 'finance_box_saldo', nome: 'Saldo livre', categoria: 'interno', tipo: 'saldo', percentual: 0, meta_valor: 0, status: 'Ativo', ordem: 4, created_at: now, updated_at: now },
-    { id: 'finance_box_mensalidades', registro_id: 'finance_box_mensalidades', nome: 'Mensalidades', categoria: 'interno', tipo: 'mensalidades', percentual: 0, meta_valor: 0, status: 'Ativo', ordem: 5, created_at: now, updated_at: now }
-  ];
-}
-
-const PROTECTED_FINANCE_BOX_IDS = new Set(financeDefaultBoxes().map(box => box.registro_id));
 
 async function withTransaction(fn) {
   const client = await pool.connect();
@@ -1024,64 +864,6 @@ async function withTransaction(fn) {
   } finally {
     client.release();
   }
-}
-
-async function txUpsertFinanceBox(client, input) {
-  const record = { ...asJson(input) };
-  const registroId = idFrom(record);
-  record.id = registroId;
-  record.registro_id = registroId;
-  record.updated_at = record.updated_at || nowIso();
-  record.created_at = record.created_at || record.updated_at;
-  await client.query(`INSERT INTO finance_boxes (registro_id,nome,categoria,tipo,cliente_id,percentual,meta_valor,status,ordem,data,created_at,updated_at)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-    ON CONFLICT (registro_id) DO UPDATE SET nome=$2,categoria=$3,tipo=$4,cliente_id=$5,percentual=$6,meta_valor=$7,status=$8,ordem=$9,data=$10,updated_at=$12`, [
-      registroId,
-      record.nome || record.titulo || 'Caixinha sem nome',
-      record.categoria || 'interno',
-      record.tipo || 'geral',
-      record.cliente_id || '',
-      Number(record.percentual || 0),
-      Number(record.meta_valor || 0),
-      record.status || 'Ativo',
-      Number(record.ordem || 0),
-      record,
-      record.created_at,
-      record.updated_at
-    ]);
-  return record;
-}
-
-async function txUpsertFinanceMovement(client, input) {
-  const record = { ...asJson(input) };
-  const registroId = idFrom(record);
-  record.id = registroId;
-  record.registro_id = registroId;
-  record.valor = Number(record.valor || 0);
-  record.updated_at = record.updated_at || nowIso();
-  record.created_at = record.created_at || record.updated_at;
-  await client.query(`INSERT INTO finance_movements (registro_id,box_id,cliente_id,tipo,valor,descricao,mes_referencia,data_movimento,origem,status,data,created_at,updated_at)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
-    ON CONFLICT (registro_id) DO UPDATE SET box_id=$2,cliente_id=$3,tipo=$4,valor=$5,descricao=$6,mes_referencia=$7,data_movimento=$8,origem=$9,status=$10,data=$11,updated_at=$13`, [
-      registroId,
-      record.box_id || '',
-      record.cliente_id || '',
-      record.tipo || 'entrada',
-      record.valor,
-      record.descricao || '',
-      record.mes_referencia || record.month || '',
-      dateOnly(record.data_movimento || record.data || nowIso()),
-      record.origem || '',
-      record.status || 'Confirmado',
-      record,
-      record.created_at,
-      record.updated_at
-    ]);
-  return record;
-}
-
-async function ensureFinanceDefaultBoxes(client) {
-  for (const box of financeDefaultBoxes()) await txUpsertFinanceBox(client, box);
 }
 
 async function upsertCrmProspect(input) {
@@ -1404,11 +1186,8 @@ app.post('/webhook/listar-clientes', async (_req, res) => res.json(ok({ data: aw
 app.post('/webhook/listar-informacoes-leme', async (req, res) => res.json(ok({ data: await listLemeProfile(req) })));
 app.post('/webhook/listar-publicacoes', async (_req, res) => res.json(ok({ data: await listTable('publicacoes') })));
 app.post('/webhook/listar-eventos', async (_req, res) => res.json(ok({ data: await listTable('eventos') })));
-app.post('/webhook/listar-gravacoes', async (_req, res) => res.json(ok({ data: await listTable('gravacoes') })));
 app.post('/webhook/listar-trafego-pago', async (_req, res) => res.json(ok({ data: await listTable('trafego_pago') })));
 app.post('/webhook/listar-prompts', async (_req, res) => res.json(ok({ data: await listTable('prompt_templates') })));
-app.post('/webhook/listar-caixinhas', async (_req, res) => res.json(ok({ data: await listTable('finance_boxes') })));
-app.post('/webhook/listar-movimentacoes-financeiras', async (_req, res) => res.json(ok({ data: await listTable('finance_movements') })));
 app.post('/webhook/crm-listar-prospects', async (_req, res) => res.json(ok({ data: await listTable('crm_prospects') })));
 app.post('/webhook/crm-listar-acoes', async (_req, res) => res.json(ok({ data: await listTable('crm_acoes') })));
 
@@ -1425,12 +1204,9 @@ app.get('/api/sync', async (req, res) => res.json(ok({
   leme_profile: await listLemeProfile(req),
   publicacoes: await listTable('publicacoes'),
   eventos: await listTable('eventos'),
-  gravacoes: await listTable('gravacoes'),
   trafego_pago: await listTable('trafego_pago'),
   prompt_templates: await listTable('prompt_templates'),
   prompts: await listTable('prompt_templates'),
-  finance_boxes: await listTable('finance_boxes'),
-  finance_movements: await listTable('finance_movements'),
   crm_prospects: await listTable('crm_prospects'),
   crm_acoes: await listTable('crm_acoes')
 })));
@@ -1449,7 +1225,7 @@ app.get('/api/system-health', async (_req, res) => {
   `);
   const sessions = await query(`SELECT COUNT(*)::int AS ativas FROM user_sessions WHERE revoked_at IS NULL AND expires_at > now()`);
   res.json(ok({
-    version: '112.67.0',
+    version: '112.68.0',
     banco: dbSize.rows[0],
     tabelas: tables.rows,
     sessoes_ativas: sessions.rows[0]?.ativas || 0,
@@ -1834,14 +1610,13 @@ app.post('/webhook/deletar-colaborador', async (req, res) => {
     SELECT
       (SELECT COUNT(*)::int FROM clientes WHERE responsavel_id = $1 OR data->>'responsavel_id' = $1) AS clientes,
       (SELECT COUNT(*)::int FROM publicacoes WHERE responsavel_id = $1 OR data->>'responsavel_id' = $1) AS publicacoes,
-      (SELECT COUNT(*)::int FROM eventos WHERE colaborador_id = $1 OR data->>'colaborador_id' = $1) AS eventos,
-      (SELECT COUNT(*)::int FROM gravacoes WHERE responsavel_id = $1 OR data->>'responsavel_id' = $1) AS gravacoes
+      (SELECT COUNT(*)::int FROM eventos WHERE colaborador_id = $1 OR data->>'colaborador_id' = $1) AS eventos
   `, [registroId]);
   const counts = linked.rows[0] || {};
-  if ((counts.clientes || 0) || (counts.publicacoes || 0) || (counts.eventos || 0) || (counts.gravacoes || 0)) {
+  if ((counts.clientes || 0) || (counts.publicacoes || 0) || (counts.eventos || 0)) {
     return res.status(409).json(ok({
       ok: false,
-      error: 'Este colaborador possui clientes, publicações, eventos ou gravações vinculados. Reatribua antes de excluir.',
+      error: 'Este colaborador possui clientes, publicações ou eventos vinculados. Reatribua antes de excluir.',
       linked: counts
     }));
   }
@@ -1910,20 +1685,16 @@ app.post('/webhook/deletar-cliente', async (req, res) => {
   const deletePublicacoes = cascadeAll || req.body.delete_publicacoes === true || req.body.deletePublications === true || req.body.cascade_publicacoes === true || req.body.cascadePublications === true;
   const deleteEventos = cascadeAll || req.body.delete_eventos === true || req.body.deleteEvents === true;
   const deleteTrafego = cascadeAll || req.body.delete_trafego === true || req.body.deleteTraffic === true;
-  const deleteFinanceiro = cascadeAll || req.body.delete_financeiro === true || req.body.deleteFinance === true;
-  const deleteGravacoes = cascadeAll || req.body.delete_gravacoes === true || req.body.deleteRecordings === true;
 
   const linked = await query(`
     SELECT
       (SELECT COUNT(*)::int FROM publicacoes WHERE cliente_id = $1 OR data->>'cliente_id' = $1) AS publicacoes,
       (SELECT COUNT(*)::int FROM eventos WHERE cliente_id = $1 OR data->>'cliente_id' = $1) AS eventos,
-      (SELECT COUNT(*)::int FROM trafego_pago WHERE cliente_id = $1 OR data->>'cliente_id' = $1) AS trafego,
-      (SELECT COUNT(*)::int FROM finance_movements WHERE cliente_id = $1 OR data->>'cliente_id' = $1) AS financeiro,
-      (SELECT COUNT(*)::int FROM gravacoes WHERE cliente_id = $1 OR data->>'cliente_id' = $1) AS gravacoes
+      (SELECT COUNT(*)::int FROM trafego_pago WHERE cliente_id = $1 OR data->>'cliente_id' = $1) AS trafego
   `, [registroId]);
   const counts = linked.rows[0] || {};
 
-  if (((counts.publicacoes || 0) && !deletePublicacoes) || ((counts.eventos || 0) && !deleteEventos) || ((counts.trafego || 0) && !deleteTrafego) || ((counts.financeiro || 0) && !deleteFinanceiro) || ((counts.gravacoes || 0) && !deleteGravacoes)) {
+  if (((counts.publicacoes || 0) && !deletePublicacoes) || ((counts.eventos || 0) && !deleteEventos) || ((counts.trafego || 0) && !deleteTrafego)) {
     return res.status(409).json(ok({
       ok: false,
       error: 'Este cliente possui registros vinculados. Confirme se deseja excluir tudo junto com o cliente.',
@@ -1933,7 +1704,7 @@ app.post('/webhook/deletar-cliente', async (req, res) => {
   }
 
   const result = await withTransaction(async (db) => {
-    const out = { publicacoes: [], eventos: [], trafego: [], financeiro: [], gravacoes: [] };
+    const out = { publicacoes: [], eventos: [], trafego: [] };
 
     if (deletePublicacoes) {
       const deleted = await db.query(`DELETE FROM publicacoes WHERE cliente_id = $1 OR data->>'cliente_id' = $1 RETURNING registro_id`, [registroId]);
@@ -1950,25 +1721,6 @@ app.post('/webhook/deletar-cliente', async (req, res) => {
       out.trafego = deleted.rows.map(row => row.registro_id).filter(Boolean);
     }
 
-    if (deleteFinanceiro) {
-      const deleted = await db.query(`DELETE FROM finance_movements WHERE cliente_id = $1 OR data->>'cliente_id' = $1 RETURNING registro_id`, [registroId]);
-      out.financeiro = deleted.rows.map(row => row.registro_id).filter(Boolean);
-    }
-
-    if (deleteGravacoes) {
-      const deleted = await db.query(`DELETE FROM gravacoes WHERE cliente_id = $1 OR data->>'cliente_id' = $1 RETURNING registro_id`, [registroId]);
-      out.gravacoes = deleted.rows.map(row => row.registro_id).filter(Boolean);
-    }
-
-    await db.query('DELETE FROM finance_boxes WHERE cliente_id = $1 AND registro_id NOT IN ($2,$3,$4,$5,$6)', [
-      registroId,
-      'finance_box_imposto',
-      'finance_box_trafego_leme',
-      'finance_box_salarios',
-      'finance_box_saldo',
-      'finance_box_mensalidades'
-    ]);
-
     await db.query('DELETE FROM analytics_report_deliveries WHERE client_id = $1', [registroId]);
     await db.query('DELETE FROM analytics_snapshots WHERE client_id = $1', [registroId]);
     await db.query('DELETE FROM client_integrations WHERE client_id = $1', [registroId]);
@@ -1980,8 +1732,6 @@ app.post('/webhook/deletar-cliente', async (req, res) => {
   if (result.publicacoes.length) broadcastRealtime('publicacoes', 'bulk_deleted', registroId);
   if (result.eventos.length) broadcastRealtime('eventos', 'bulk_deleted', registroId);
   if (result.trafego.length) broadcastRealtime('trafego_pago', 'bulk_deleted', registroId);
-  if (result.financeiro.length) broadcastRealtime('finance_movements', 'bulk_deleted', registroId);
-  if (result.gravacoes.length) broadcastRealtime('gravacoes', 'bulk_deleted', registroId);
   broadcastRealtime('clientes', 'deleted', registroId);
   res.json(ok({
     action: 'deleted',
@@ -1989,8 +1739,6 @@ app.post('/webhook/deletar-cliente', async (req, res) => {
     deleted_publicacoes: result.publicacoes.length,
     deleted_eventos: result.eventos.length,
     deleted_trafego: result.trafego.length,
-    deleted_financeiro: result.financeiro.length,
-    deleted_gravacoes: result.gravacoes.length,
     deleted_ids: result
   }));
 });
@@ -2047,372 +1795,18 @@ app.post('/webhook/deletar-publicacoes', async (req, res) => {
 
 app.post('/webhook/criar-evento', async (req, res) => {
   const payload = req.body.evento || req.body.event || req.body;
-  const linkedRecordingId = String(payload.gravacao_id || '').trim();
-  const record = await upsertEvento({
-    ...payload,
-    ...(linkedRecordingId ? { titulo: 'Gravação', tipo: 'Gravação' } : {})
-  });
-
-  let gravacao = null;
-  if (linkedRecordingId) {
-    const found = await query('SELECT registro_id, data FROM gravacoes WHERE registro_id = $1 LIMIT 1', [linkedRecordingId]);
-    if (found.rows[0]) {
-      const existing = { ...(found.rows[0].data || {}), id: linkedRecordingId, registro_id: linkedRecordingId };
-      gravacao = await upsertGravacao({
-        ...existing,
-        responsavel_id: record.colaborador_id || record.responsavel_id || existing.responsavel_id || '',
-        cliente_id: record.cliente_id || existing.cliente_id || '',
-        data_gravacao: record.data || record.data_evento || existing.data_gravacao,
-        hora: record.hora || existing.hora || '',
-        status: 'Agendada',
-        evento_id: record.registro_id,
-        updated_at: nowIso()
-      });
-      broadcastRealtime('gravacoes', 'schedule_updated', gravacao.registro_id);
-    }
-  }
-
+  const record = await upsertEvento(payload);
   broadcastRealtime('eventos', 'upserted', record.registro_id);
-  res.json(ok({ action: 'upserted', registro_id: record.registro_id, data: record, gravacao }));
+  res.json(ok({ action: 'upserted', registro_id: record.registro_id, data: record }));
 });
 
 app.post('/webhook/deletar-evento', async (req, res) => {
   const registroId = String(req.body.registro_id || req.body.evento?.registro_id || req.body.evento?.id || req.body.event?.registro_id || req.body.event?.id || req.body.id || '');
   if (!registroId) fail('registro_id obrigatório para excluir evento');
 
-  const result = await withTransaction(async (db) => {
-    const linked = await db.query('SELECT registro_id, data FROM gravacoes WHERE evento_id = $1 OR data->>\'evento_id\' = $1 LIMIT 1', [registroId]);
-    let gravacao = null;
-    if (linked.rows[0]) {
-      const recordingId = linked.rows[0].registro_id;
-      const existing = { ...(linked.rows[0].data || {}), id: recordingId, registro_id: recordingId };
-      gravacao = await upsertGravacao({
-        ...existing,
-        data_gravacao: existing.data_prevista_original || existing.data_gravacao,
-        hora: '',
-        status: 'Prevista',
-        evento_id: '',
-        avisos_enviados: [],
-        updated_at: nowIso()
-      }, db);
-    }
-    await db.query('DELETE FROM eventos WHERE registro_id = $1', [registroId]);
-    return { gravacao };
-  });
-
-  if (result.gravacao) broadcastRealtime('gravacoes', 'unscheduled', result.gravacao.registro_id);
+  await query('DELETE FROM eventos WHERE registro_id = $1', [registroId]);
   broadcastRealtime('eventos', 'deleted', registroId);
-  res.json(ok({ action: 'deleted', registro_id: registroId, gravacao: result.gravacao }));
-});
-
-app.post('/webhook/salvar-gravacao', async (req, res) => {
-  const record = await upsertGravacao(unwrapBody(req.body, ['gravacao', 'recording']));
-  broadcastRealtime('gravacoes', 'upserted', record.registro_id);
-  res.json(ok({ action: 'upserted', registro_id: record.registro_id, data: record }));
-});
-
-app.post('/webhook/agendar-gravacao', async (req, res) => {
-  const payload = unwrapBody(req.body, ['gravacao', 'recording']);
-  const registroId = bodyRegistroId(req.body, ['gravacao', 'recording']) || payload.registro_id || payload.id || crypto.randomUUID();
-  const dataGravacao = dateOnly(payload.data_gravacao || req.body.data_gravacao || payload.data);
-  const hora = timeOnly(payload.hora || req.body.hora);
-  const clienteId = String(payload.cliente_id || req.body.cliente_id || '').trim();
-  const responsavelId = String(payload.responsavel_id || payload.colaborador_id || req.body.responsavel_id || req.body.colaborador_id || '').trim();
-
-  if (!clienteId) fail('Selecione o cliente da gravação.');
-  if (!responsavelId) fail('Selecione o colaborador responsável.');
-  if (!dataGravacao) fail('Informe a data da gravação.');
-  if (!hora) fail('Informe o horário da gravação.');
-
-  const result = await withTransaction(async (db) => {
-    const existingResult = await db.query('SELECT registro_id, data FROM gravacoes WHERE registro_id = $1 LIMIT 1', [registroId]);
-    const existing = existingResult.rows[0]
-      ? { ...(existingResult.rows[0].data || {}), id: registroId, registro_id: registroId }
-      : {};
-
-    const eventoId = String(payload.evento_id || existing.evento_id || `gravacao-evento-${registroId}`);
-    const gravacao = await upsertGravacao({
-      ...existing,
-      ...payload,
-      id: registroId,
-      registro_id: registroId,
-      cliente_id: clienteId,
-      responsavel_id: responsavelId,
-      data_gravacao: dataGravacao,
-      hora,
-      status: 'Agendada',
-      evento_id: eventoId,
-      data_prevista_original: existing.data_prevista_original || (existing.status === 'Prevista' ? existing.data_gravacao : ''),
-      updated_at: nowIso()
-    }, db);
-
-    const evento = await upsertEvento({
-      id: eventoId,
-      registro_id: eventoId,
-      colaborador_id: responsavelId,
-      responsavel_id: responsavelId,
-      cliente_id: clienteId,
-      titulo: 'Gravação',
-      tipo: 'Gravação',
-      data: dataGravacao,
-      data_evento: dataGravacao,
-      hora,
-      status: 'Agendado',
-      observacoes: gravacao.observacoes || '',
-      descricao: gravacao.observacoes || '',
-      gravacao_id: registroId,
-      data_inicio: `${dataGravacao}T${hora}:00`,
-      data_fim: `${dataGravacao}T${hora}:00`,
-      updated_at: nowIso()
-    }, db);
-
-    return { gravacao, evento };
-  });
-
-  broadcastRealtime('gravacoes', 'scheduled', result.gravacao.registro_id);
-  broadcastRealtime('eventos', 'upserted', result.evento.registro_id);
-  res.json(ok({
-    action: 'scheduled',
-    registro_id: result.gravacao.registro_id,
-    data: result.gravacao,
-    evento: result.evento
-  }));
-});
-
-app.post('/webhook/concluir-gravacao', async (req, res) => {
-  const payload = unwrapBody(req.body, ['gravacao', 'recording']);
-  const registroId = bodyRegistroId(req.body, ['gravacao', 'recording']) || payload.registro_id || payload.id || crypto.randomUUID();
-  const dataGravacao = dateOnly(payload.data_gravacao || req.body.data_gravacao || nowIso());
-  const videosGravados = Number.parseInt(payload.videos_gravados || payload.quantidade_videos || req.body.videos_gravados || 0, 10);
-
-  if (!Number.isFinite(videosGravados) || videosGravados < 1) {
-    fail('Informe quantos vídeos foram gravados (mínimo 1).');
-  }
-
-  const result = await withTransaction(async (db) => {
-    const existingResult = await db.query('SELECT registro_id, data FROM gravacoes WHERE registro_id = $1 LIMIT 1', [registroId]);
-    const existing = existingResult.rows[0]
-      ? { ...(existingResult.rows[0].data || {}), id: registroId, registro_id: registroId }
-      : {};
-    const clienteId = String(payload.cliente_id || existing.cliente_id || req.body.cliente_id || '').trim();
-    const responsavelId = String(payload.responsavel_id || existing.responsavel_id || req.body.responsavel_id || '').trim();
-
-    if (!clienteId) fail('Selecione o cliente da gravação.');
-
-    const concluida = await upsertGravacao({
-      ...existing,
-      ...payload,
-      id: registroId,
-      registro_id: registroId,
-      cliente_id: clienteId,
-      responsavel_id: responsavelId,
-      data_gravacao: dataGravacao,
-      videos_gravados: videosGravados,
-      status: 'Concluída',
-      concluida_em: nowIso(),
-      updated_at: nowIso()
-    }, db);
-
-    let evento = null;
-    if (concluida.evento_id) {
-      const eventResult = await db.query('SELECT registro_id, data FROM eventos WHERE registro_id = $1 LIMIT 1', [concluida.evento_id]);
-      if (eventResult.rows[0]) {
-        const previousEvent = { ...(eventResult.rows[0].data || {}), id: concluida.evento_id, registro_id: concluida.evento_id };
-        evento = await upsertEvento({
-          ...previousEvent,
-          status: 'Realizado',
-          updated_at: nowIso()
-        }, db);
-      }
-    }
-
-    const futureScheduled = await db.query(`
-      SELECT registro_id, data
-      FROM gravacoes
-      WHERE cliente_id = $1
-        AND status = 'Agendada'
-        AND data_gravacao >= $2
-        AND registro_id <> $3
-      ORDER BY data_gravacao ASC, hora ASC
-      LIMIT 1
-    `, [clienteId, dataGravacao, registroId]);
-
-    let proximaGravacao = futureScheduled.rows[0]
-      ? { ...(futureScheduled.rows[0].data || {}), id: futureScheduled.rows[0].registro_id, registro_id: futureScheduled.rows[0].registro_id }
-      : null;
-
-    if (!proximaGravacao) {
-      const proximaData = addDaysToDateString(dataGravacao, videosGravados * 7);
-      const proximaId = `gravacao-prevista-${clienteId}-${proximaData}`;
-
-      await db.query(`
-        DELETE FROM gravacoes
-        WHERE cliente_id = $1
-          AND status = 'Prevista'
-          AND registro_id <> $2
-      `, [clienteId, proximaId]);
-
-      proximaGravacao = await upsertGravacao({
-        id: proximaId,
-        registro_id: proximaId,
-        cliente_id: clienteId,
-        responsavel_id: responsavelId,
-        data_gravacao: proximaData,
-        hora: '',
-        videos_gravados: 0,
-        videos_base: videosGravados,
-        data_ultima_gravacao: dataGravacao,
-        ultima_gravacao_id: registroId,
-        status: 'Prevista',
-        evento_id: '',
-        avisos_enviados: [],
-        observacoes: '',
-        created_at: nowIso(),
-        updated_at: nowIso()
-      }, db);
-    }
-
-    return { concluida, proximaGravacao, evento };
-  });
-
-  broadcastRealtime('gravacoes', 'completed', result.concluida.registro_id);
-  if (result.evento) broadcastRealtime('eventos', 'updated', result.evento.registro_id);
-  res.json(ok({
-    action: 'completed',
-    registro_id: result.concluida.registro_id,
-    data: result.concluida,
-    proxima_gravacao: result.proximaGravacao,
-    evento: result.evento
-  }));
-});
-
-app.post('/webhook/deletar-gravacao', async (req, res) => {
-  const registroId = bodyRegistroId(req.body, ['gravacao', 'recording']);
-  if (!registroId) fail('registro_id obrigatório para excluir gravação');
-
-  const result = await withTransaction(async (db) => {
-    const found = await db.query('SELECT evento_id, data FROM gravacoes WHERE registro_id = $1 LIMIT 1', [registroId]);
-    const eventoId = String(found.rows[0]?.evento_id || found.rows[0]?.data?.evento_id || '');
-    await db.query('DELETE FROM gravacoes WHERE registro_id = $1', [registroId]);
-    if (eventoId) await db.query('DELETE FROM eventos WHERE registro_id = $1', [eventoId]);
-    return { eventoId };
-  });
-
-  broadcastRealtime('gravacoes', 'deleted', registroId);
-  if (result.eventoId) broadcastRealtime('eventos', 'deleted', result.eventoId);
-  res.json(ok({ action: 'deleted', registro_id: registroId, evento_id: result.eventoId }));
-});
-
-app.post('/webhook/avisos-gravacoes', async (_req, res) => {
-  const today = nowIso().slice(0, 10);
-  const [recordings, clients, collaborators] = await Promise.all([
-    listTable('gravacoes'),
-    listTable('clientes'),
-    listTable('colaboradores')
-  ]);
-  const clientMap = new Map(clients.map(client => [String(client.registro_id || client.id || ''), client]));
-  const collaboratorMap = new Map(collaborators.map(collaborator => [String(collaborator.registro_id || collaborator.id || ''), collaborator]));
-  const scheduledClients = new Set(
-    recordings
-      .filter(item => item.status === 'Agendada' && String(item.data_gravacao || '') >= today)
-      .map(item => String(item.cliente_id || ''))
-  );
-
-  const completedByClient = new Map();
-  recordings
-    .filter(item => item.status === 'Concluída' && item.data_gravacao)
-    .sort((a, b) => String(b.data_gravacao).localeCompare(String(a.data_gravacao)))
-    .forEach(item => {
-      const clientId = String(item.cliente_id || '');
-      if (clientId && !completedByClient.has(clientId)) completedByClient.set(clientId, item);
-    });
-
-  const avisos = recordings
-    .filter(item => item.status === 'Prevista' && item.data_gravacao)
-    .map(item => {
-      const clienteId = String(item.cliente_id || '');
-      const cliente = clientMap.get(clienteId);
-      const diasRestantes = daysBetweenDateStrings(item.data_gravacao, today);
-      const enviados = normalizeRecordingReminders(item.avisos_enviados);
-      const ultima = completedByClient.get(clienteId);
-      const responsavelId = String(item.responsavel_id || cliente?.responsavel_id || '');
-      const responsavel = collaboratorMap.get(responsavelId);
-      const diasDesdeUltima = ultima?.data_gravacao
-        ? Math.max(0, -Number(daysBetweenDateStrings(ultima.data_gravacao, today) || 0))
-        : 0;
-      const videosRestantes = ultima
-        ? Math.max(0, Number(ultima.videos_gravados || 0) - Math.floor(diasDesdeUltima / 7))
-        : 0;
-      const limiarAviso = [7, 10, 15].find(limiar =>
-        diasRestantes !== null &&
-        diasRestantes >= 0 &&
-        diasRestantes <= limiar &&
-        !enviados.includes(limiar)
-      );
-
-      return {
-        aviso_id: `${item.registro_id}:${diasRestantes}`,
-        gravacao_id: item.registro_id,
-        registro_id: item.registro_id,
-        cliente_id: clienteId,
-        cliente_nome: cliente?.nome_cliente || cliente?.nome || 'Cliente sem nome',
-        responsavel_id: responsavelId,
-        responsavel_nome: responsavel?.nome || 'Equipe LEME',
-        responsavel_telefone: responsavel?.telefone || responsavel?.whatsapp || '',
-        dias_restantes: diasRestantes,
-        limiar_aviso: limiarAviso || null,
-        data_prevista: item.data_gravacao,
-        ultima_gravacao: ultima?.data_gravacao || item.data_ultima_gravacao || '',
-        videos_gravados_ultima: Number(ultima?.videos_gravados || item.videos_base || 0),
-        videos_restantes_estimados: videosRestantes,
-        avisos_enviados: enviados
-      };
-    })
-    .filter(item => {
-      const cliente = clientMap.get(item.cliente_id);
-      return cliente &&
-        String(cliente.status || 'Ativo') === 'Ativo' &&
-        !scheduledClients.has(item.cliente_id) &&
-        item.limiar_aviso !== null;
-    })
-    .sort((a, b) => a.dias_restantes - b.dias_restantes || a.cliente_nome.localeCompare(b.cliente_nome, 'pt-BR'));
-
-  res.json(ok({
-    data_referencia: today,
-    total: avisos.length,
-    avisos
-  }));
-});
-
-app.post('/webhook/marcar-aviso-gravacao', async (req, res) => {
-  const registroId = String(req.body.gravacao_id || req.body.registro_id || req.body.id || '').trim();
-  const dias = Number(req.body.limiar_aviso || req.body.dias_restantes || req.body.dias || req.body.threshold);
-  if (!registroId) fail('gravacao_id obrigatório');
-  if (![15, 10, 7].includes(dias)) fail('O aviso deve ser de 15, 10 ou 7 dias.');
-
-  const found = await query('SELECT registro_id, data, avisos_enviados FROM gravacoes WHERE registro_id = $1 LIMIT 1', [registroId]);
-  if (!found.rows[0]) fail('Gravação não encontrada.', 404);
-
-  const existing = {
-    ...(found.rows[0].data || {}),
-    id: registroId,
-    registro_id: registroId
-  };
-  const avisosEnviados = normalizeRecordingReminders(existing.avisos_enviados || found.rows[0].avisos_enviados);
-  [15, 10, 7]
-    .filter(limiar => limiar >= dias)
-    .forEach(limiar => {
-      if (!avisosEnviados.includes(limiar)) avisosEnviados.push(limiar);
-    });
-  const record = await upsertGravacao({
-    ...existing,
-    avisos_enviados: avisosEnviados,
-    ultimo_aviso_enviado_em: nowIso(),
-    updated_at: nowIso()
-  });
-
-  broadcastRealtime('gravacoes', 'reminder_sent', registroId);
-  res.json(ok({ action: 'reminder_sent', registro_id: registroId, dias_restantes: dias, data: record }));
+  res.json(ok({ action: 'deleted', registro_id: registroId }));
 });
 
 app.post('/webhook/salvar-trafego-pago', async (req, res) => {
@@ -2445,269 +1839,6 @@ app.post('/webhook/deletar-prompt', async (req, res) => {
 
 
 
-
-app.post('/webhook/registrar-pagamento-cliente', async (req, res) => {
-  const clienteId = String(req.body.cliente_id || req.body.client_id || req.body.client?.registro_id || req.body.client?.id || req.body.cliente?.registro_id || req.body.cliente?.id || '').trim();
-  const mesReferencia = String(req.body.mes_referencia || req.body.month || req.body.monthKey || '').trim() || nowIso().slice(0, 7);
-  if (!clienteId) fail('cliente_id obrigatório para registrar pagamento');
-
-  const result = await withTransaction(async (db) => {
-    await ensureFinanceDefaultBoxes(db);
-
-    const clientResult = await db.query('SELECT registro_id, data FROM clientes WHERE registro_id = $1 LIMIT 1', [clienteId]);
-    const row = clientResult.rows[0];
-    if (!row) fail('Cliente não encontrado', 404);
-
-    const cliente = { ...(row.data || {}), id: row.registro_id, registro_id: row.registro_id };
-    const valorMensal = parseMoneyServer(cliente.valor_mensal || cliente.mensalidade || cliente.valor || cliente.valor_pagamento || req.body.valor_mensal || 0);
-    if (!valorMensal) fail('Informe o valor mensal do cliente antes de registrar o pagamento.');
-
-    const valorTrafego = parseMoneyServer(cliente.valor_trafego || cliente.trafego_pago || cliente.verba_trafego || 0);
-    const dataPagamento = String(req.body.data_pagamento || req.body.payment_date || nowIso().slice(0, 10)).slice(0, 10);
-    const dataVencimento = String(req.body.data_vencimento || req.body.due_date || '').slice(0, 10);
-    const pagamentoAtrasado = req.body.pagamento_atrasado === true || req.body.late_payment === true || String(req.body.pagamento_atrasado || '').toLowerCase() === 'true';
-    const observacaoPagamento = String(req.body.observacao_pagamento || req.body.observacao || '').trim();
-    const movimentos = [];
-
-    movimentos.push({
-      id: `pagamento_cliente__${mesReferencia}__${clienteId}`,
-      registro_id: `pagamento_cliente__${mesReferencia}__${clienteId}`,
-      box_id: 'finance_box_saldo',
-      cliente_id: clienteId,
-      tipo: 'ajuste',
-      valor: 0,
-      descricao: `Pagamento registrado - ${cliente.nome_cliente || 'Cliente'}`,
-      mes_referencia: mesReferencia,
-      data_movimento: dataPagamento,
-      data_pagamento: dataPagamento,
-      data_vencimento: dataVencimento,
-      pagamento_atrasado: pagamentoAtrasado,
-      observacao_pagamento: observacaoPagamento,
-      origem: 'pagamento_cliente_marker',
-      status: pagamentoAtrasado ? 'Confirmado - atrasado' : 'Confirmado'
-    });
-
-    let allocated = 0;
-    const colaboradorSplits = getClientCollaboratorSplitsServer(cliente);
-    const collaboratorIds = Object.keys(colaboradorSplits).filter(id => parseMoneyServer(colaboradorSplits[id]) > 0);
-    const collaboratorMap = new Map();
-
-    if (collaboratorIds.length) {
-      const collaboratorRows = await db.query('SELECT registro_id, nome, data FROM colaboradores WHERE registro_id = ANY($1::text[])', [collaboratorIds]);
-      collaboratorRows.rows.forEach(col => collaboratorMap.set(String(col.registro_id), { ...(col.data || {}), id: col.registro_id, registro_id: col.registro_id, nome: col.nome || col.data?.nome }));
-    }
-
-    for (const collaboratorId of collaboratorIds) {
-      const valor = parseMoneyServer(colaboradorSplits[collaboratorId]);
-      if (valor <= 0) continue;
-      const colaborador = collaboratorMap.get(String(collaboratorId)) || { nome: 'Colaborador' };
-      const repasseBox = {
-        id: `finance_box_repasse_colaborador_${collaboratorId}`,
-        registro_id: `finance_box_repasse_colaborador_${collaboratorId}`,
-        nome: `Repasse - ${colaborador.nome || 'Colaborador'}`,
-        categoria: 'colaborador',
-        tipo: 'repasse_colaborador',
-        cliente_id: '',
-        colaborador_id: collaboratorId,
-        percentual: 0,
-        meta_valor: 0,
-        status: 'Ativo',
-        ordem: 60
-      };
-      await txUpsertFinanceBox(db, repasseBox);
-      allocated += valor;
-      movimentos.push({
-        id: `entrada_repasse_colaborador__${mesReferencia}__${clienteId}__${collaboratorId}`,
-        registro_id: `entrada_repasse_colaborador__${mesReferencia}__${clienteId}__${collaboratorId}`,
-        box_id: repasseBox.registro_id,
-        cliente_id: clienteId,
-        colaborador_id: collaboratorId,
-        tipo: 'entrada',
-        valor,
-        descricao: `Repasse ${colaborador.nome || 'Colaborador'} - ${cliente.nome_cliente || 'Cliente'}`,
-        mes_referencia: mesReferencia,
-        data_movimento: dataPagamento,
-        data_pagamento: dataPagamento,
-        data_vencimento: dataVencimento,
-        pagamento_atrasado: pagamentoAtrasado,
-        observacao_pagamento: observacaoPagamento,
-        origem: 'pagamento_cliente',
-        status: pagamentoAtrasado ? 'Confirmado - atrasado' : 'Confirmado'
-      });
-    }
-
-    if (valorTrafego > 0) {
-      const trafficBox = {
-        id: `finance_box_trafego_cliente_${clienteId}`,
-        registro_id: `finance_box_trafego_cliente_${clienteId}`,
-        nome: `Tráfego - ${cliente.nome_cliente || 'Cliente'}`,
-        categoria: 'cliente',
-        tipo: 'trafego_cliente',
-        cliente_id: clienteId,
-        percentual: 0,
-        meta_valor: valorTrafego,
-        status: 'Ativo',
-        ordem: 100
-      };
-      await txUpsertFinanceBox(db, trafficBox);
-      allocated += valorTrafego;
-      movimentos.push({
-        id: `entrada_trafego_cliente__${mesReferencia}__${clienteId}`,
-        registro_id: `entrada_trafego_cliente__${mesReferencia}__${clienteId}`,
-        box_id: trafficBox.registro_id,
-        cliente_id: clienteId,
-        tipo: 'entrada',
-        valor: valorTrafego,
-        descricao: `Reserva de tráfego do cliente - ${cliente.nome_cliente || 'Cliente'}`,
-        mes_referencia: mesReferencia,
-        data_movimento: dataPagamento,
-        data_pagamento: dataPagamento,
-        data_vencimento: dataVencimento,
-        pagamento_atrasado: pagamentoAtrasado,
-        observacao_pagamento: observacaoPagamento,
-        origem: 'pagamento_cliente',
-        status: pagamentoAtrasado ? 'Confirmado - atrasado' : 'Confirmado'
-      });
-    }
-
-    if (allocated > valorMensal) {
-      fail(`A soma de repasses dos colaboradores + tráfego (${allocated.toFixed(2)}) ultrapassa o valor mensal do cliente (${valorMensal.toFixed(2)}).`);
-    }
-
-    const restanteBase = Math.max(0, valorMensal - allocated);
-    const internalRows = await db.query(`SELECT registro_id, data FROM finance_boxes
-      WHERE COALESCE(data->>'categoria', categoria) = 'interno'
-        AND COALESCE(data->>'status', status, 'Ativo') = 'Ativo'
-      ORDER BY ordem ASC, nome ASC`);
-
-    let internalAllocated = 0;
-    for (const boxRow of internalRows.rows) {
-      const box = { ...(boxRow.data || {}), id: boxRow.registro_id, registro_id: boxRow.registro_id };
-      if (['mensalidades', 'saldo', 'salarios'].includes(String(box.tipo || ''))) continue;
-      const percentual = Number(box.percentual || 0);
-      if (percentual <= 0) continue;
-      const available = Math.max(0, restanteBase - internalAllocated);
-      if (!available) break;
-      const valorCalculado = Math.max(0, restanteBase * percentual / 100);
-      const valor = Math.min(available, valorCalculado);
-      if (!valor) continue;
-      internalAllocated += valor;
-      movimentos.push({
-        id: `entrada_percentual__${mesReferencia}__${clienteId}__${box.registro_id}`,
-        registro_id: `entrada_percentual__${mesReferencia}__${clienteId}__${box.registro_id}`,
-        box_id: box.registro_id,
-        cliente_id: clienteId,
-        tipo: 'entrada',
-        valor,
-        descricao: `${box.nome || 'Caixinha'} - ${cliente.nome_cliente || 'Cliente'} (${percentual}% do restante)`,
-        mes_referencia: mesReferencia,
-        data_movimento: dataPagamento,
-        data_pagamento: dataPagamento,
-        data_vencimento: dataVencimento,
-        pagamento_atrasado: pagamentoAtrasado,
-        observacao_pagamento: observacaoPagamento,
-        origem: 'pagamento_cliente',
-        status: pagamentoAtrasado ? 'Confirmado - atrasado' : 'Confirmado'
-      });
-    }
-
-    const restanteSaldo = Math.max(0, restanteBase - internalAllocated);
-    if (restanteSaldo > 0) {
-      movimentos.push({
-        id: `entrada_saldo__${mesReferencia}__${clienteId}`,
-        registro_id: `entrada_saldo__${mesReferencia}__${clienteId}`,
-        box_id: 'finance_box_saldo',
-        cliente_id: clienteId,
-        tipo: 'entrada',
-        valor: restanteSaldo,
-        descricao: `Saldo livre restante - ${cliente.nome_cliente || 'Cliente'}`,
-        mes_referencia: mesReferencia,
-        data_movimento: dataPagamento,
-        data_pagamento: dataPagamento,
-        data_vencimento: dataVencimento,
-        pagamento_atrasado: pagamentoAtrasado,
-        observacao_pagamento: observacaoPagamento,
-        origem: 'pagamento_cliente',
-        status: pagamentoAtrasado ? 'Confirmado - atrasado' : 'Confirmado'
-      });
-    }
-
-    const saved = [];
-    for (const movement of movimentos) saved.push(await txUpsertFinanceMovement(db, movement));
-    return {
-      cliente,
-      movements: saved,
-      valor_mensal: valorMensal,
-      valor_trafego: valorTrafego,
-      repasses_colaboradores: colaboradorSplits,
-      total_repasses_colaboradores: allocated - valorTrafego,
-      base_caixinhas_internas: restanteBase,
-      saldo_restante: restanteSaldo,
-      data_pagamento: dataPagamento,
-      data_vencimento: dataVencimento,
-      pagamento_atrasado: pagamentoAtrasado
-    };
-  });
-
-  broadcastRealtime('finance_boxes', 'upserted', clienteId);
-  broadcastRealtime('finance_movements', 'payment_registered', clienteId);
-  res.json(ok({ action: 'payment_registered', ...result }));
-});
-
-app.post('/webhook/desfazer-pagamento-cliente', async (req, res) => {
-  const clienteId = String(req.body.cliente_id || req.body.client_id || req.body.client?.registro_id || req.body.client?.id || '').trim();
-  const mesReferencia = String(req.body.mes_referencia || req.body.month || req.body.monthKey || '').trim() || nowIso().slice(0, 7);
-  if (!clienteId) fail('cliente_id obrigatório para desfazer pagamento');
-
-  const deleted = await withTransaction(async (db) => {
-    const result = await db.query(`DELETE FROM finance_movements
-      WHERE mes_referencia = $1
-        AND cliente_id = $2
-        AND origem IN ('pagamento_cliente', 'pagamento_cliente_marker')
-      RETURNING registro_id`, [mesReferencia, clienteId]);
-    return result.rows.map(row => row.registro_id).filter(Boolean);
-  });
-
-  broadcastRealtime('finance_movements', 'payment_removed', clienteId);
-  res.json(ok({ action: 'payment_removed', deleted_count: deleted.length, registro_ids: deleted }));
-});
-
-app.post('/webhook/salvar-caixinha', async (req, res) => {
-  const record = await upsertFinanceBox(req.body.caixinha || req.body.box || req.body.finance_box || req.body);
-  broadcastRealtime('finance_boxes', 'upserted', record.registro_id);
-  res.json(ok({ action: 'upserted', registro_id: record.registro_id, data: record }));
-});
-app.post('/webhook/deletar-caixinha', async (req, res) => {
-  const registroId = String(req.body.registro_id || req.body.caixinha?.registro_id || req.body.caixinha?.id || req.body.id || '');
-  if (!registroId) fail('registro_id obrigatório para excluir caixinha');
-  if (PROTECTED_FINANCE_BOX_IDS.has(registroId)) {
-    return res.status(409).json(ok({ ok: false, error: 'Esta é uma caixinha padrão do sistema. Ela não pode ser excluída, apenas editada.' }));
-  }
-  const linked = await query(`SELECT COUNT(*)::int AS movimentos FROM finance_movements WHERE box_id = $1 OR data->>'box_id' = $1`, [registroId]);
-  const count = linked.rows?.[0]?.movimentos || 0;
-  if (count > 0 && req.body.delete_movements !== true) {
-    return res.status(409).json(ok({ ok: false, error: 'Esta caixinha possui movimentações. Confirme a exclusão junto com as movimentações.', linked: { movimentos: count }, can_delete_with_movements: true }));
-  }
-  if (count > 0) {
-    await query(`DELETE FROM finance_movements WHERE box_id = $1 OR data->>'box_id' = $1`, [registroId]);
-    broadcastRealtime('finance_movements', 'bulk_deleted', registroId);
-  }
-  await query('DELETE FROM finance_boxes WHERE registro_id = $1', [registroId]);
-  broadcastRealtime('finance_boxes', 'deleted', registroId);
-  res.json(ok({ action: 'deleted', registro_id: registroId, deleted_movements: count }));
-});
-app.post('/webhook/salvar-movimentacao-financeira', async (req, res) => {
-  const record = await upsertFinanceMovement(req.body.movimentacao || req.body.movement || req.body.finance_movement || req.body);
-  broadcastRealtime('finance_movements', 'upserted', record.registro_id);
-  res.json(ok({ action: 'upserted', registro_id: record.registro_id, data: record }));
-});
-app.post('/webhook/deletar-movimentacao-financeira', async (req, res) => {
-  const registroId = String(req.body.registro_id || req.body.movimentacao?.registro_id || req.body.movimentacao?.id || req.body.id || '');
-  if (!registroId) fail('registro_id obrigatório para excluir movimentação');
-  await query('DELETE FROM finance_movements WHERE registro_id = $1', [registroId]);
-  broadcastRealtime('finance_movements', 'deleted', registroId);
-  res.json(ok({ action: 'deleted', registro_id: registroId }));
-});
 
 app.post('/webhook/crm-criar-prospect', async (req, res) => {
   const record = await upsertCrmProspect(req.body.prospect || req.body.crm_prospect || req.body);
@@ -3562,14 +2693,6 @@ async function localRadarBuildMonthlySnapshot(clientId,scan,competence,{refresh=
   return saved.rows[0];
 }
 
-async function localRadarSaveIntelligence({clientId,competence,keyword='',snapshotId=null,status='pending',analysis={},actions=[],error=''}){
-  await ensureLocalRadarTables();
-  const id='radar_intel_'+crypto.randomUUID();
-  const saved=await query("INSERT INTO local_radar_monthly_intelligence (id,client_id,competence,keyword,snapshot_id,status,analysis,actions,error,generated_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,CASE WHEN $6='completed' THEN now() ELSE NULL END,now()) ON CONFLICT (client_id,competence,keyword) DO UPDATE SET snapshot_id=$5,status=$6,analysis=$7::jsonb,actions=$8::jsonb,error=$9,generated_at=CASE WHEN $6='completed' THEN now() ELSE local_radar_monthly_intelligence.generated_at END,updated_at=now() RETURNING *",[
-    id,clientId,competence,keyword,snapshotId,status,JSON.stringify(analysis||{}),JSON.stringify(Array.isArray(actions)?actions:[]),String(error||'')
-  ]);
-  return saved.rows[0];
-}
 
 function localRadarParseN8nResponse(text){
   try{return JSON.parse(String(text||'{}'));}catch{return {};}
@@ -4132,26 +3255,6 @@ app.get('/api/local-radar/intelligence',async(req,res)=>{
   const selected=history.find(item=>item.competence===requested)||history[0]||null;
   res.json(ok({selected,history:history.map(item=>({competence:item.competence,keyword:item.keyword,status:item.status||'pending',generated_at:item.generated_at,intelligence_generated_at:item.intelligence_generated_at}))}));
 });
-app.patch('/api/local-radar/intelligence/:id/actions/:actionId',async(req,res)=>{
-  await ensureLocalRadarTables();
-  const id=String(req.params.id||''),actionId=String(req.params.actionId||''),status=String(asJson(req.body).status||'pending');
-  if(!['pending','in_progress','completed','dismissed'].includes(status)) fail('Status de ação inválido.');
-  const found=(await query('SELECT * FROM local_radar_monthly_intelligence WHERE id=$1 LIMIT 1',[id])).rows[0];
-  if(!found) fail('Inteligência mensal não encontrada.',404);
-  const actions=(Array.isArray(found.actions)?found.actions:[]).map((action,index)=>String(action.id||index)===actionId?{...action,status,updated_at:nowIso()}:action);
-  const updated=(await query('UPDATE local_radar_monthly_intelligence SET actions=$2::jsonb,updated_at=now() WHERE id=$1 RETURNING *',[id,JSON.stringify(actions)])).rows[0];
-  res.json(ok({intelligence:updated}));
-});
-app.post('/api/local-radar/intelligence/regenerate',async(req,res)=>{
-  await ensureLocalRadarTables();
-  const body=asJson(req.body),clientId=String(body.client_id||''),competence=localRadarResolveCompetence(body.competence||localRadarClosedCompetenceKey());
-  if(!clientId) fail('Selecione um cliente.');
-  const found=(await query('SELECT r.*,s.center_lat,s.center_lng,s.grid_size,s.radius_km,s.keyword,s.place_id,s.target_name,s.summary,s.points,s.competitors,s.created_at AS scan_created_at FROM local_radar_reports r JOIN local_radar_scans s ON s.id=r.scan_id WHERE r.client_id=$1 AND r.month_key=$2 ORDER BY r.created_at DESC LIMIT 1',[clientId,competence])).rows[0];
-  if(!found) fail('Não há relatório consolidado para esta competência.',404);
-  const scan=await localRadarCanonicalizeScan({...found,id:found.scan_id,created_at:found.scan_created_at,center:{lat:found.center_lat,lng:found.center_lng}});
-  const report={id:found.id,client_id:found.client_id,scan_id:found.scan_id,month_key:competence,title:found.title,data:found.data||{}};
-  res.json(ok({delivery:await sendLocalRadarMonthlyReportToN8n(report,scan,{executionMode:'monthly_automatic',runAi:true,competence})}));
-});
 app.get('/api/local-radar/config/:clientId',async(req,res)=>res.json(ok({config:await radarGetConfig(String(req.params.clientId||''))})));
 app.put('/api/local-radar/config/:clientId',async(req,res)=>res.json(ok({config:await radarSaveConfig(String(req.params.clientId||''),asJson(req.body))})));
 app.post('/api/local-radar/resolve-location',async(req,res)=>{const b=asJson(req.body);res.json(ok({location:await radarGeocode(String(b.address||''),String(b.city||''))}));});
@@ -4302,114 +3405,8 @@ async function localRadarCanonicalizeScan(scan){
   return {...scan,target_name:clientName||localRadarCanonicalText(scan.target_name||'Cliente'),competitors};
 }
 
-async function localRadarProfileSnapshot(placeId){
-  const pid=radarPlaceId(placeId);
-  if(!pid||!LOCAL_RADAR_GOOGLE_KEY) return null;
-  try{
-    const response=await fetch('https://places.googleapis.com/v1/places/'+encodeURIComponent(pid),{
-      headers:{
-        'X-Goog-Api-Key':LOCAL_RADAR_GOOGLE_KEY,
-        'X-Goog-FieldMask':'id,displayName,formattedAddress,location,googleMapsUri,googleMapsLinks,websiteUri,rating,userRatingCount,reviews,photos,editorialSummary,regularOpeningHours,currentOpeningHours,nationalPhoneNumber,internationalPhoneNumber,primaryType,primaryTypeDisplayName,googleMapsTypeLabel,types,businessStatus'
-      }
-    });
-    const json=await response.json().catch(()=>({}));
-    if(!response.ok){
-      console.warn('Local Radar profile snapshot:',response.status,json?.error?.message||'');
-      return null;
-    }
-    return {
-      place_id:radarPlaceId(json.id),
-      name:localRadarCanonicalText(json.displayName?.text||''),
-      address:localRadarCanonicalText(json.formattedAddress||''),
-      location:{lat:json.location?.latitude??null,lng:json.location?.longitude??null},
-      google_maps_url:json.googleMapsUri||('https://www.google.com/maps/search/?api=1&query_place_id='+encodeURIComponent(pid)),
-      google_maps_links:json.googleMapsLinks||{},
-      website_url:json.websiteUri||'',
-      phone:json.nationalPhoneNumber||'',
-      international_phone:json.internationalPhoneNumber||'',
-      business_status:json.businessStatus||'',
-      primary_type:json.primaryType||'',
-      primary_category:localRadarCanonicalText(json.primaryTypeDisplayName?.text||''),
-      google_maps_category:localRadarCanonicalText(json.googleMapsTypeLabel?.text||''),
-      types:Array.isArray(json.types)?json.types:[],
-      rating:json.rating??null,
-      review_count:json.userRatingCount??null,
-      editorial_summary:localRadarCanonicalText(json.editorialSummary?.text||''),
-      opening_hours:Array.isArray(json.regularOpeningHours?.weekdayDescriptions)?json.regularOpeningHours.weekdayDescriptions:[],
-      open_now:json.currentOpeningHours?.openNow??null,
-      photo_count:Array.isArray(json.photos)?json.photos.length:0,
-      photo_resources:Array.isArray(json.photos)?json.photos.slice(0,6).map(photo=>String(photo?.name||'')).filter(Boolean):[],
-      reviews:Array.isArray(json.reviews)?json.reviews.slice(0,5).map(review=>({
-        rating:review.rating??null,
-        relative_time:review.relativePublishTimeDescription||'',
-        published_at:review.publishTime||'',
-        text:localRadarCanonicalText(review.text?.text||''),
-        author:localRadarCanonicalText(review.authorAttribution?.displayName||''),
-        google_maps_url:review.googleMapsUri||''
-      })):[]
-    };
-  }catch(error){
-    console.warn('Local Radar profile snapshot:',error.message);
-    return null;
-  }
-}
 
-async function localRadarProfilePhotoSamples(resources){
-  if(!LOCAL_RADAR_GOOGLE_KEY||!Array.isArray(resources)) return [];
-  const selected=resources
-    .map(value=>String(value||'').trim())
-    .filter(value=>/^places\/[^/]+\/photos\/[^/]+$/.test(value))
-    .slice(0,6);
-  const samples=[];
-  for(let index=0;index<selected.length;index++){
-    try{
-      const metaUrl='https://places.googleapis.com/v1/'+selected[index]+'/media?maxWidthPx=640&skipHttpRedirect=true';
-      const metaResponse=await fetch(metaUrl,{headers:{'X-Goog-Api-Key':LOCAL_RADAR_GOOGLE_KEY}});
-      const meta=await metaResponse.json().catch(()=>({}));
-      if(!metaResponse.ok||!meta.photoUri) continue;
-      const imageResponse=await fetch(meta.photoUri);
-      if(!imageResponse.ok) continue;
-      const mimeType=String(imageResponse.headers.get('content-type')||'image/jpeg').split(';')[0].trim();
-      if(!mimeType.startsWith('image/')) continue;
-      const image=Buffer.from(await imageResponse.arrayBuffer());
-      if(!image.length||image.length>2*1024*1024) continue;
-      const extension=mimeType.includes('png')?'png':mimeType.includes('webp')?'webp':'jpg';
-      samples.push({
-        data:image.toString('base64'),
-        mime_type:mimeType,
-        file_name:'perfil-google-'+String(index+1)+'.'+extension
-      });
-    }catch(error){
-      console.warn('Local Radar profile photo:',error.message);
-    }
-  }
-  return samples;
-}
 
-async function localRadarCompetitorSnapshots(competitors,targetPlaceId){
-  const target=radarPlaceId(targetPlaceId);
-  const selected=(Array.isArray(competitors)?competitors:[])
-    .filter(item=>!item?.isTarget&&radarPlaceId(item?.placeId)!==target)
-    .slice(0,5);
-  return (await radarMapLimit(selected,2,async competitor=>{
-    const snapshot=await localRadarProfileSnapshot(competitor.placeId);
-    if(!snapshot) return null;
-    delete snapshot.photo_resources;
-    return {
-      ranking_grid:{
-        place_id:radarPlaceId(competitor.placeId),
-        nome:localRadarCanonicalText(competitor.name||snapshot.name||''),
-        posicao_media:competitor.averagePosition??null,
-        melhor_posicao:competitor.bestPosition??null,
-        pior_posicao:competitor.worstPosition??null,
-        aparicoes:competitor.appearances??null,
-        presenca_percentual:competitor.appearancesPercent??null,
-        top_10_percentual:competitor.top10Percent??null
-      },
-      perfil_google:snapshot
-    };
-  })).filter(Boolean);
-}
 
 app.get('/api/local-radar/scans',async(req,res)=>{
   await ensureLocalRadarTables();
@@ -4945,7 +3942,7 @@ app.delete('/api/local-radar/reports/:reportId',async(req,res)=>{
 async function sendLocalRadarMonthlyReportToN8n(report,scan,options={}){
   if(!LOCAL_RADAR_N8N_WEBHOOK_URL) return {ok:false,skipped:true,error:'Webhook n8n não configurado.'};
   const executionMode=String(options.executionMode||'manual').trim().toLowerCase();
-  const runAi=executionMode==='monthly_automatic'&&options.runAi===true;
+  const automatic=executionMode==='monthly_automatic';
   const client=await getClientRow(report.client_id||scan.client_id);
   const canonicalScan=await localRadarCanonicalizeScan(scan);
   const clientName=localRadarCanonicalText(client.nome_cliente||canonicalScan.target_name||'Cliente');
@@ -4955,21 +3952,10 @@ async function sendLocalRadarMonthlyReportToN8n(report,scan,options={}){
     : [];
   const competence=localRadarResolveCompetence(options.competence||report.month_key);
   const monthLabel=localRadarMonthYearLabel(competence,canonicalScan.created_at||canonicalScan.createdAt);
-  const monthlySnapshot=await localRadarBuildMonthlySnapshot(report.client_id||canonicalScan.client_id,canonicalScan,competence,{refresh:runAi});
+  const monthlySnapshot=await localRadarBuildMonthlySnapshot(report.client_id||canonicalScan.client_id,canonicalScan,competence,{refresh:automatic});
   const performance=monthlySnapshot.gbp||{};
   const pdf=await buildLocalRadarPdf(canonicalScan,client,null,performance,monthlySnapshot);
-  let profilePhotos=[];
-  let profileSnapshot=null;
-  let competitorSnapshots=[];
-  if(runAi){
-    const rawProfileSnapshot=await localRadarProfileSnapshot(canonicalScan.place_id);
-    profilePhotos=await localRadarProfilePhotoSamples(rawProfileSnapshot?.photo_resources||[]);
-    profileSnapshot=rawProfileSnapshot?{...rawProfileSnapshot}:null;
-    if(profileSnapshot) delete profileSnapshot.photo_resources;
-    competitorSnapshots=await localRadarCompetitorSnapshots(canonicalScan.competitors,canonicalScan.place_id);
-    await localRadarSaveIntelligence({clientId:report.client_id||canonicalScan.client_id,competence,keyword:canonicalScan.keyword||'',snapshotId:monthlySnapshot.id,status:'processing'});
-  }
-  const googleMapsUrl=profileSnapshot?.google_maps_url||(
+  const googleMapsUrl=(
     canonicalScan.place_id
       ? 'https://www.google.com/maps/search/?api=1&query_place_id='+encodeURIComponent(canonicalScan.place_id)
       : ''
@@ -4993,22 +3979,19 @@ async function sendLocalRadarMonthlyReportToN8n(report,scan,options={}){
       ...(process.env.N8N_LEME_SECRET?{'X-LEME-N8N-KEY':String(process.env.N8N_LEME_SECRET)}:{})
     },
     body:JSON.stringify({
-      event:runAi?'local_radar_monthly_report':'local_radar_manual_report',
+      event:automatic?'local_radar_monthly_report':'local_radar_manual_report',
       execution_mode:executionMode,
-      run_ai:runAi,
+      run_ai:false,
       report_id:report.id,
       scan_id:canonicalScan.id,
       client_id:report.client_id||canonicalScan.client_id,
       client_name:clientName,
       specialty:localRadarCanonicalText(client.especialidade||''),
       city:localRadarCanonicalText(client.cidade||''),
-      address:localRadarCanonicalText(report.data?.scan?.address||profileSnapshot?.address||''),
+      address:localRadarCanonicalText(report.data?.scan?.address||''),
       keyword:canonicalScan.keyword||'',
       profile_place_id:canonicalScan.place_id||'',
       profile_google_maps_url:googleMapsUrl,
-      profile_snapshot:profileSnapshot,
-      profile_photos:profilePhotos,
-      competitor_snapshots:competitorSnapshots,
       gbp_performance:performance,
       scan_summary:summary,
       grid_size:Number(canonicalScan.grid_size||0),
@@ -5037,17 +4020,9 @@ async function sendLocalRadarMonthlyReportToN8n(report,scan,options={}){
   });
   const text=await response.text().catch(()=>'');
   if(!response.ok){
-    if(runAi)await localRadarSaveIntelligence({clientId:report.client_id||canonicalScan.client_id,competence,keyword:canonicalScan.keyword||'',snapshotId:monthlySnapshot.id,status:'failed',error:'n8n respondeu '+response.status});
     throw new Error('n8n Local Radar respondeu '+response.status+(text?': '+text.slice(0,300):''));
   }
   const parsed=localRadarParseN8nResponse(text);
-  if(runAi){
-    const intelligence=parsed.intelligence||parsed.data?.intelligence||{};
-    await localRadarSaveIntelligence({
-      clientId:report.client_id||canonicalScan.client_id,competence,keyword:canonicalScan.keyword||'',snapshotId:monthlySnapshot.id,
-      status:Object.keys(intelligence).length?'completed':'failed',analysis:intelligence,actions:intelligence.actions||[],error:Object.keys(intelligence).length?'':'O fluxo concluiu sem devolver inteligência estruturada.'
-    });
-  }
   return {ok:true,status:response.status,response:parsed};
 }
 
@@ -5061,7 +4036,7 @@ app.post('/api/local-radar/reports/:reportId/send-whatsapp',async(req,res)=>{
   if(!scanFound.rows[0]) fail('Rodada do relatório não encontrada.',404);
   const row=scanFound.rows[0];
   const scan=await localRadarCanonicalizeScan({...row,center:{lat:row.center_lat,lng:row.center_lng}});
-  res.json(ok({delivery:await sendLocalRadarMonthlyReportToN8n(report,scan,{executionMode:'manual_whatsapp',runAi:false})}));
+  res.json(ok({delivery:await sendLocalRadarMonthlyReportToN8n(report,scan,{executionMode:'manual_whatsapp'})}));
 });
 
 app.post('/api/local-radar/monthly/run/:clientId',async(req,res)=>{
@@ -5070,7 +4045,7 @@ app.post('/api/local-radar/monthly/run/:clientId',async(req,res)=>{
   const monthKey=localRadarClosedCompetenceKey();
   const report=await radarCreateReport(clientId,scan,monthKey);
   let delivery=null;
-  try{delivery=await sendLocalRadarMonthlyReportToN8n(report,scan,{executionMode:'manual_monthly_run',runAi:false});}catch(error){delivery={ok:false,error:error.message};}
+  try{delivery=await sendLocalRadarMonthlyReportToN8n(report,scan,{executionMode:'manual_monthly_run'});}catch(error){delivery={ok:false,error:error.message};}
   res.json(ok({scan,report,delivery}));
 });
 
@@ -5082,7 +4057,7 @@ async function runLocalRadarMonthlyAutomation(){
     const local=saoPauloParts(),monthKey=localRadarClosedCompetenceKey();
     const deliver=async(clientId,report,scan)=>{
       try{
-        await sendLocalRadarMonthlyReportToN8n(report,scan,{executionMode:'monthly_automatic',runAi:true});
+        await sendLocalRadarMonthlyReportToN8n(report,scan,{executionMode:'monthly_automatic'});
         await query("UPDATE local_radar_reports SET delivery_status='sent',delivery_attempts=delivery_attempts+1 WHERE id=$1",[report.id]);
         console.log('Local Radar mensal enviado ao WhatsApp:',clientId,monthKey);
       }catch(deliveryError){
@@ -5259,11 +4234,6 @@ async function seedIfEmpty() {
     await upsertColaborador({ registro_id: 'luis', id: 'luis', nome: 'Luis', usuario: 'Luis', senha: initialPassword, cargo: 'Direção / Produção', cor: '#4d95c6', status: 'Ativo' });
   }
 
-  const financeCount = await query('SELECT COUNT(*)::int AS count FROM finance_boxes');
-  if (financeCount.rows[0].count === 0) {
-    for (const box of financeDefaultBoxes()) await upsertFinanceBox(box);
-  }
-
   const promptCount = await query('SELECT COUNT(*)::int AS count FROM prompt_templates');
   if (promptCount.rows[0].count === 0) {
     await upsertPromptTemplate({
@@ -5301,4 +4271,4 @@ await repairCrudWrapperRows();
 await repairPlaintextPasswords();
 await repairPlaintextClientSecrets();
 await seedIfEmpty();
-app.listen(PORT, () => console.log(`Sistema LEME v112.67.0 rodando na porta ${PORT} com LEME Studio`));
+app.listen(PORT, () => console.log(`Sistema LEME v112.68.0 rodando na porta ${PORT} com LEME Studio`));

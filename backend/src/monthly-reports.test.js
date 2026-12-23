@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { reportDecision, reportWindow, sectionState, splitSections } from './monthly-reports.js';
+import { reportDecision, reportFileName, reportWindow, sectionState, sendAllState, splitSections } from './monthly-reports.js';
 
 const config = { enabled: true, report_day: 6, report_time: '10:00' };
 const s = (...states) => Object.fromEntries(['instagram', 'google_business', 'local_radar', 'site_analytics'].map((key, i) => [key, { state: states[i], reason: 'motivo' }]));
@@ -33,4 +33,18 @@ test('situação da fonte', () => {
   assert.equal(sectionState({ selected: true, available: true, connected: false }), 'ready');
   assert.equal(sectionState({ selected: true, available: false, connected: false, status: 'failed' }), 'not_connected');
   assert.equal(sectionState({ selected: true, available: false, connected: true, status: 'failed' }), 'failed');
+});
+
+test('enviar todos não repete quem já recebeu nem quem ficou em dúvida', () => {
+  assert.equal(sendAllState({ canSend: true, delivery: null }), 'send');
+  assert.equal(sendAllState({ canSend: true, delivery: { status: 'failed', error_code: 'pdf_failed' } }), 'send');
+  assert.equal(sendAllState({ canSend: true, alreadySent: true, delivery: { status: 'failed' } }), 'sent');
+  assert.equal(sendAllState({ canSend: true, delivery: { status: 'processing' } }), 'busy');
+  assert.equal(sendAllState({ canSend: true, delivery: { status: 'failed', error_code: 'timeout' } }), 'check');
+  assert.equal(sendAllState({ canSend: false, delivery: null }), 'empty');
+});
+
+test('nome do PDF baixado não leva acento nem símbolo', () => {
+  assert.equal(reportFileName('Dra. Anna Vitória / "Teste"', '2026-11'), 'Relatorio Completo - Dra Anna Vitoria Teste - 2026-11.pdf');
+  assert.equal(reportFileName('', '2026-11'), 'Relatorio Completo - Cliente - 2026-11.pdf');
 });

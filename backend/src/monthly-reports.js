@@ -55,6 +55,20 @@ export function sectionState({ selected, available, connected, status }) {
   return status === 'failed' ? 'failed' : 'waiting';
 }
 
+// O que o botão "Enviar todos" faz com cada cliente. Nunca repete quem já recebeu nem quem ficou em dúvida.
+export function sendAllState({ canSend, alreadySent, delivery }) {
+  if (alreadySent) return 'sent';
+  if (['pending', 'processing'].includes(delivery?.status)) return 'busy';
+  if (['whatsapp_uncertain', 'timeout'].includes(delivery?.error_code)) return 'check';
+  return canSend ? 'send' : 'empty';
+}
+
+// Nome do arquivo baixado, sem acento nem símbolo que o Windows recuse.
+export function reportFileName(name = '', competence = '') {
+  const clean = String(name).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9 -]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return `Relatorio Completo - ${clean || 'Cliente'} - ${competence}.pdf`;
+}
+
 // O N8N às vezes devolve o erro embrulhado, como 409 - "{\"ok\":false,\"error\":\"...\"}". Mostra só o texto.
 export function readableError(message = '') {
   const text = String(message || '');
@@ -510,6 +524,70 @@ export function registerMonthlyReports(app, deps) {
     return { delivery, queued: true };
   }
 
+  // ---------------------------------------------------------------- baixar sem enviar
+  // O N8N monta o mesmo PDF do WhatsApp e devolve aqui. Nada é enviado, salvo no Drive ou marcado como entregue.
+  const downloads = new Map();
+  async function downloadReport(clientId, competence) {
+    const range = reportRange(competence), source = await availability(clientId, range.competence, await reportConfig(clientId));
+    if (!source.ready.length) fail('Ainda não há dados deste mês para montar o relatório.', 409);
+    if ([...downloads.values()].some(item => item.client_id === clientId && item.competence === range.competence)) fail('Este PDF já está sendo preparado. Aguarde um instante.', 409);
+    const id = 'download-' + crypto.randomUUID();
+    const refused = new Promise((_resolve, reject) => {
+      downloads.set(id, { id, client_id: clientId, competence: range.competence, start_date: range.startDate, end_date: range.endDate, trigger_type: 'download', status: 'processing', reject });
+    });
+    refused.catch(() => {});
+    const url = String(process.env.N8N_INTEGRATED_REPORT_WEBHOOK || DEFAULT_REPORT_WEBHOOK).trim().replace(/\/+$/, '') + '-pdf';
+    const generate = async () => {
+      let response;
+      try {
+        response = await fetchWithTimeout(url, { method: 'POST', headers: n8nHeaders(), body: JSON.stringify({
+          action: 'download_integrated_report', delivery_id: id, client_id: clientId, competence: range.competence, trigger: 'download'
+        }) }, 120000);
+      } catch { fail('O N8N não respondeu a tempo. Tente baixar de novo em um minuto.', 502); }
+      const file = Buffer.from(await response.arrayBuffer());
+      if (response.ok && file.subarray(0, 5).toString('latin1') === '%PDF-') return file;
+      console.warn('Relatório mensal: download, N8N respondeu', response.status);
+      // O motivo de verdade chega pelo aviso de falha do fluxo; dá um instante para ele chegar.
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      fail('O N8N não devolveu o PDF. Tente de novo em um minuto.', 502);
+    };
+    try {
+      const file = await Promise.race([generate(), refused]);
+      return { file, name: reportFileName(source.client.nome_cliente, range.competence) };
+    } finally { downloads.delete(id); }
+  }
+
+  // ---------------------------------------------------------------- enviar todos
+  // Um cliente por vez, para o N8N não montar vários PDFs ao mesmo tempo.
+  let sendingAll = null;
+  async function sendAll(competence, clientIds, requestedBy) {
+    const range = reportRange(competence);
+    if (sendingAll) fail('Os relatórios já estão saindo. Acompanhe pela lista.', 409);
+    const chosen = new Set(clientIds.map(String)), overview = await clientsOverview(range);
+    const waiting = new Set(overview.filter(client => chosen.has(client.id) && client.send_all === 'send').map(client => client.id));
+    if (sendingAll) fail('Os relatórios já estão saindo. Acompanhe pela lista.', 409);
+    if (!waiting.size) fail('Nenhum relatório novo para enviar neste mês.', 409);
+    const started = waiting.size;
+    sendingAll = { competence: range.competence, waiting };
+    (async () => {
+      for (const clientId of [...waiting]) {
+        try {
+          const now = await query("SELECT 1 FROM integrated_report_deliveries WHERE client_id=$1 AND competence=$2 AND status='sent' LIMIT 1", [clientId, range.competence]);
+          if (now.rows[0]) continue;
+          const { delivery, queued } = await requestDelivery(clientId, range.competence, { allowPartial: true, requestedBy });
+          waiting.delete(clientId);
+          for (let tries = 0; !queued && tries < 36; tries++) {
+            await new Promise(resolve => setTimeout(resolve, 5000));
+            const row = (await query('SELECT status FROM integrated_report_deliveries WHERE id=$1', [delivery.id])).rows[0];
+            if (!row || ['sent', 'failed'].includes(row.status)) break;
+          }
+        } catch (error) { console.error('Relatório mensal, enviar todos:', clientId, error.message); }
+        finally { waiting.delete(clientId); }
+      }
+    })().finally(() => { sendingAll = null; });
+    return started;
+  }
+
   // ---------------------------------------------------------------- rotas das telas
   app.get('/api/clients/:clientId/integrated-report', async (req, res) => {
     const clientId = String(req.params.clientId || ''); await getClientRow(clientId);
@@ -541,6 +619,7 @@ export function registerMonthlyReports(app, deps) {
 
   app.post('/api/clients/:clientId/integrated-report/request', async (req, res) => {
     const clientId = String(req.params.clientId || ''), body = asJson(req.body); await getClientRow(clientId);
+    if (sendingAll?.waiting.has(clientId)) fail('Este relatório já está na fila de envio.', 409);
     const { delivery, queued } = await requestDelivery(clientId, String(body.competence || ''), {
       allowPartial: booleanValue(body.allow_partial, false), requestedBy: String(req.auth?.usuario || req.auth?.colaborador_id || 'sistema')
     });
@@ -548,6 +627,22 @@ export function registerMonthlyReports(app, deps) {
       queued, message: queued ? 'O N8N não respondeu agora. O relatório ficou na fila e sai em até 15 minutos.' : 'Relatório completo sendo gerado e enviado.',
       delivery: deliveryPublic(delivery)
     }));
+  });
+
+  app.get('/api/clients/:clientId/integrated-report/pdf', async (req, res) => {
+    const clientId = String(req.params.clientId || ''); await getClientRow(clientId);
+    const { file, name } = await downloadReport(clientId, String(req.query.competence || ''));
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(file);
+  });
+
+  app.post('/api/integrated-reports/send-all', async (req, res) => {
+    const body = asJson(req.body), ids = Array.isArray(body.client_ids) ? body.client_ids.slice(0, 200) : [];
+    if (!ids.length) fail('Escolha os clientes que vão receber.');
+    const started = await sendAll(String(body.competence || ''), ids, String(req.auth?.usuario || req.auth?.colaborador_id || 'sistema'));
+    res.status(202).json(ok({ started }));
   });
 
   app.post('/api/clients/:clientId/integrated-report/collect', async (req, res) => {
@@ -567,12 +662,17 @@ export function registerMonthlyReports(app, deps) {
   async function clientsOverview(range) {
     const clients = [];
     const latest = await query('SELECT DISTINCT ON (client_id) * FROM integrated_report_deliveries WHERE competence=$1 ORDER BY client_id, created_at DESC', [range.competence]);
+    const sent = await query("SELECT DISTINCT client_id FROM integrated_report_deliveries WHERE competence=$1 AND status='sent'", [range.competence]);
+    const already = new Set(sent.rows.map(row => row.client_id));
     const deliveries = new Map(latest.rows.map(row => [row.client_id, deliveryPublic(row)]));
     for (const row of await activeClients()) {
       const config = await reportConfig(row.registro_id), source = await availability(row.registro_id, range.competence, config);
+      const canSend = source.ready.length > 0, delivery = deliveries.get(row.registro_id) || null;
+      const queued = sendingAll?.competence === range.competence && sendingAll.waiting.has(row.registro_id);
       clients.push({
         id: row.registro_id, name: row.nome_cliente, config, sections: source.sections, missing: source.missing,
-        can_send: source.ready.length > 0, ready: source.ready.length > 0 && !source.missing.length, delivery: deliveries.get(row.registro_id) || null
+        can_send: canSend, ready: canSend && !source.missing.length, delivery, queued,
+        already_sent: already.has(row.registro_id), send_all: queued ? 'busy' : sendAllState({ canSend, alreadySent: already.has(row.registro_id), delivery })
       });
     }
     return clients;
@@ -676,6 +776,11 @@ export function registerMonthlyReports(app, deps) {
 
   app.get('/api/automations/integrated-reports/report-context', async (req, res) => {
     const deliveryId = String(req.query.delivery_id || '');
+    if (deliveryId.startsWith('download-')) {
+      const request = downloads.get(deliveryId);
+      if (!request) fail('Este pedido de download já terminou.', 404);
+      return res.json(ok(await reportContext(request)));
+    }
     const found = /^[0-9a-f-]{36}$/i.test(deliveryId) ? await query('SELECT * FROM integrated_report_deliveries WHERE id=$1 LIMIT 1', [deliveryId]) : { rows: [] };
     if (!found.rows[0]) fail('Execução do relatório integrado não encontrada.', 404);
     if (found.rows[0].status === 'sent') fail('Este relatório já foi enviado.', 409);
@@ -691,6 +796,11 @@ export function registerMonthlyReports(app, deps) {
 
   app.post('/api/automations/integrated-reports/report-status', async (req, res) => {
     const body = asJson(req.body);
+    if (String(body.delivery_id || '').startsWith('download-')) {
+      const request = downloads.get(String(body.delivery_id));
+      if (request && body.status === 'failed') request.reject(Object.assign(new Error('Não foi possível montar o PDF. ' + readableError(body.error_message)), { status: 502 }));
+      return res.json(ok({ download: true }));
+    }
     const delivery = await updateDelivery(String(body.delivery_id || ''), {
       status: body.status, n8n_execution_id: body.n8n_execution_id, error_code: body.error_code, error_message: body.error_message,
       file_reference: body.file_reference, drive_file_id: body.drive_file_id
