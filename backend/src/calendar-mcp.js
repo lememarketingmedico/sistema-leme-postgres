@@ -16,6 +16,8 @@ const MCP_RESOURCE_URL = `${PUBLIC_ORIGIN}/mcp/calendar`;
 const OAUTH_ISSUER = PUBLIC_ORIGIN;
 const OAUTH_SCOPES = ['calendar:read', 'calendar:write'];
 export const GOOGLE_MCP_URL = `${PUBLIC_ORIGIN}/mcp/google-business`;
+export const PSD_MCP_URL = `${PUBLIC_ORIGIN}/mcp/psd`;
+export const MCP_ORIGIN = PUBLIC_ORIGIN;
 const SCREEN_TYPE = 'text/html;profile=mcp-app';
 // Cada endereço tem as próprias permissões: a autorização de um não abre o outro.
 const RESOURCES = {
@@ -30,6 +32,12 @@ const RESOURCES = {
     page: 'Conectar LEME Google Business', title: 'Conectar o Google Business ao ChatGPT', intro: 'O ChatGPT poderá analisar os perfis do Google dos clientes. Ele só publica respostas e postagens que você aprovar.',
     permissions: ['Ler perfil, avaliações, postagens, fotos e insights', 'Ler as análises do Local Radar e rodar uma nova', 'Comparar com concorrentes, usando dados públicos do Google', 'Guardar sugestões de respostas e postagens e gerar o PDF para o cliente', 'Publicar no Google as respostas e postagens que você marcar como aprovadas'],
     notice: 'Excluir, trocar foto ou mudar dados do perfil continua só no Sistema LEME. Senhas, financeiro, CRM e contatos internos permanecem inacessíveis.'
+  },
+  [PSD_MCP_URL]: {
+    app: 'Claude', scopes: ['psd-models:read', 'psd-models:write'], metadata: '/.well-known/oauth-protected-resource/mcp/psd', denied: 'Conecte sua conta do Sistema LEME para cuidar dos modelos de PSD.',
+    page: 'Conectar LEME PSD', title: 'Conectar os modelos de PSD ao Claude', intro: 'O Claude poderá ler os PSDs que você enviar e cadastrar, ajustar e excluir os modelos do LEME Studio.',
+    permissions: ['Ver clientes, modelos, fontes e imagens do Studio', 'Ler os PSDs enviados por você', 'Cadastrar e atualizar modelos, imagens e fontes', 'Excluir modelos e imagens quando você pedir'],
+    notice: 'Calendários, publicações, senhas, financeiro, CRM e contatos permanecem inacessíveis. Modelos alterados ou excluídos ficam guardados para desfazer.'
   }
 };
 
@@ -171,7 +179,8 @@ function pkceChallenge(value) {
 
 function scopesFrom(value, resource) {
   // O ChatGPT pode pedir a lista inteira do servidor; só vale o que é deste endereço.
-  const scopes = [...new Set(String(value || '').split(/\s+/))].filter(scope => RESOURCES[resource].scopes.includes(scope));
+  // Sem pedido de permissão, vale a lista do endereço, que a tela de autorização mostra.
+  const scopes = [...new Set((String(value || '').trim() || RESOURCES[resource].scopes.join(' ')).split(/\s+/))].filter(scope => RESOURCES[resource].scopes.includes(scope));
   if (!scopes.length) throw new Error('Escopo OAuth inválido.');
   return scopes;
 }
@@ -185,6 +194,19 @@ function safeChatGptRedirect(value) {
     return false;
   }
 }
+
+// Retorno oficial do Claude e, no Claude Code, o endereço do próprio computador.
+export function safeClaudeRedirect(value) {
+  try {
+    const url = new URL(String(value || ''));
+    if (url.username || url.password || url.hash) return false;
+    return ['https://claude.ai/api/mcp/auth_callback', 'https://claude.com/api/mcp/auth_callback'].includes(url.href) ||
+      (url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname) && url.pathname === '/callback' && !url.search);
+  } catch {
+    return false;
+  }
+}
+const safeRedirect = (value, resource) => RESOURCES[resource].app === 'Claude' ? safeClaudeRedirect(value) : safeChatGptRedirect(value);
 
 function oauthChallenge(resource) {
   return `Bearer resource_metadata="${PUBLIC_ORIGIN}${RESOURCES[resource].metadata}", scope="${RESOURCES[resource].scopes.join(' ')}"`;
@@ -203,9 +225,9 @@ function rpcError(id, code, message, data) {
   return { jsonrpc: '2.0', id: id ?? null, error: { code, message, ...(data ? { data } : {}) } };
 }
 
-function contentResult(data, message = '') {
+function contentResult(data, message = '', textOnly = false) {
   // _meta vai só para a tela aberta na conversa; o modelo não lê.
-  if (data?._meta) { const { _meta, ...rest } = data; return { ...contentResult(rest, message), _meta }; }
+  if (data?._meta) { const { _meta, ...rest } = data; return { ...contentResult(rest, message, textOnly), _meta }; }
   const images=[];
   if(Array.isArray(data?.inline_images)) {
     const {inline_images,...rest}=data;data=rest;
@@ -218,7 +240,8 @@ function contentResult(data, message = '') {
   })};
   return {
     content: [{ type: 'text', text: message || JSON.stringify(data, null, 2) },...images],
-    structuredContent: data
+    // Alguns clientes escondem as imagens quando recebem os dados estruturados.
+    ...(textOnly ? {} : { structuredContent: data })
   };
 }
 
@@ -351,7 +374,7 @@ export function registerCalendarMcp(app, deps) {
       WHERE token_hash=$1 AND resource=$2 AND revoked_at IS NULL AND expires_at>now() LIMIT 1`, [keyHash(token), resource]);
     if (oauth.rows[0]) {
       const row = oauth.rows[0];
-      return { id: `oauth:${row.id}`, label: 'ChatGPT Web', type: 'oauth', scopes: row.scopes || [], colaborador_id: row.colaborador_id, usuario: row.usuario };
+      return { id: `oauth:${row.id}`, label: RESOURCES[resource].app || 'ChatGPT Web', type: 'oauth', scopes: row.scopes || [], colaborador_id: row.colaborador_id, usuario: row.usuario };
     }
     // A chave manual antiga é só dos calendários.
     if (resource !== MCP_RESOURCE_URL) return null;
@@ -549,14 +572,15 @@ export function registerCalendarMcp(app, deps) {
   app.post('/oauth/register', async (req, res) => {
     await ensureTables();
     const redirectUris = Array.isArray(req.body?.redirect_uris) ? [...new Set(req.body.redirect_uris.map(String))] : [];
-    if (!redirectUris.length || redirectUris.some(uri => !safeChatGptRedirect(uri))) {
-      return res.status(400).json({ error: 'invalid_redirect_uri', error_description: 'Somente callbacks oficiais do ChatGPT são aceitos.' });
+    if (!redirectUris.length || !(redirectUris.every(safeChatGptRedirect) || redirectUris.every(safeClaudeRedirect))) {
+      return res.status(400).json({ error: 'invalid_redirect_uri', error_description: 'Somente callbacks oficiais do ChatGPT e do Claude são aceitos.' });
     }
-    if (req.body?.token_endpoint_auth_method && req.body.token_endpoint_auth_method !== 'none') {
+    const claude = safeClaudeRedirect(redirectUris[0]);
+    if (!claude && req.body?.token_endpoint_auth_method && req.body.token_endpoint_auth_method !== 'none') {
       return res.status(400).json({ error: 'invalid_client_metadata', error_description: 'Este servidor usa cliente público com PKCE.' });
     }
-    const clientId = `leme_chatgpt_${crypto.randomBytes(24).toString('base64url')}`;
-    const clientName = String(req.body?.client_name || 'ChatGPT').slice(0, 120);
+    const clientId = `leme_${claude ? 'claude' : 'chatgpt'}_${crypto.randomBytes(24).toString('base64url')}`;
+    const clientName = String(req.body?.client_name || (claude ? 'Claude' : 'ChatGPT')).slice(0, 120);
     await query('INSERT INTO calendar_mcp_oauth_clients(client_id,client_name,redirect_uris) VALUES($1,$2,$3::jsonb)', [clientId, clientName, JSON.stringify(redirectUris)]);
     res.status(201).json({
       client_id: clientId,
@@ -578,7 +602,7 @@ export function registerCalendarMcp(app, deps) {
     if (input.code_challenge_method !== 'S256' || !challenge) throw new Error('PKCE S256 é obrigatório.');
     if (!Object.hasOwn(RESOURCES, resource)) throw new Error('Recurso OAuth inválido.');
     const client = await query('SELECT redirect_uris FROM calendar_mcp_oauth_clients WHERE client_id=$1 LIMIT 1', [clientId]);
-    if (!client.rows[0] || !(client.rows[0].redirect_uris || []).includes(redirectUri) || !safeChatGptRedirect(redirectUri)) {
+    if (!client.rows[0] || !(client.rows[0].redirect_uris || []).includes(redirectUri) || !safeRedirect(redirectUri, resource)) {
       throw new Error('Cliente ou callback OAuth inválido.');
     }
     const scopes = scopesFrom(input.scope, resource);
@@ -651,7 +675,9 @@ export function registerCalendarMcp(app, deps) {
     res.set('Cache-Control', 'no-store');
     const grantType = String(req.body?.grant_type || '');
     const clientId = String(req.body?.client_id || '');
-    const resource = String(req.body?.resource || '');
+    // O código e a renovação já nascem presos a um endereço; quem não o repete aqui usa o mesmo.
+    const [table, secret] = grantType === 'authorization_code' ? ['codes WHERE code_hash', req.body?.code] : ['refresh_tokens WHERE token_hash', req.body?.refresh_token];
+    const resource = String(req.body?.resource || '') || (await query(`SELECT resource FROM calendar_mcp_oauth_${table}=$1 LIMIT 1`, [keyHash(secret)])).rows[0]?.resource || '';
     if (!Object.hasOwn(RESOURCES, resource)) return res.status(400).json({ error: 'invalid_target', error_description: 'Recurso OAuth inválido.' });
     if (grantType === 'authorization_code') {
       const code = await query(`SELECT * FROM calendar_mcp_oauth_codes
@@ -698,7 +724,7 @@ export function registerCalendarMcp(app, deps) {
     res.json({ ok: true, revoked: result.rowCount });
   });
 
-  function mountMcp({ path, resource, serverInfo, instructions, tools, callTool, screens = [] }) {
+  function mountMcp({ path, resource, serverInfo, instructions, tools, callTool, screens = [], textOnly = false }) {
   app.options(path, (_req, res) => res.status(204).end());
   app.all(path, async (req, res) => {
     if (req.method !== 'POST') return res.status(405).set('Allow', 'POST, OPTIONS').json(rpcError(null, -32000, 'Use POST para este endpoint MCP.'));
@@ -737,7 +763,7 @@ export function registerCalendarMcp(app, deps) {
       try {
         const data = await callTool(toolName, message.params?.arguments || {}, key);
         await audit(key.id, toolName, true, { count: data?.count ?? data?.queued_count ?? null });
-        return res.json(jsonRpc(message.id, contentResult(data)));
+        return res.json(jsonRpc(message.id, contentResult(data, '', textOnly)));
       } catch (error) {
         await audit(key.id, toolName, false, { error: String(error.message || error).slice(0, 300) });
         return res.json(jsonRpc(message.id, {

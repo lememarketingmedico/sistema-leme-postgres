@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import {ensureStudioPngAssets,listStudioPngAssets,normalizeStudioImageLayers,studioPngKeys} from './studio-png.js';
-import {requestedFontNames,studioFontReadiness,maxClientFonts} from './studio-fonts.js';
+import {linkTemplateFonts,requestedFontNames,studioFontReadiness} from './studio-fonts.js';
 import { psdFormat, fingerprintSql, effectiveStatusSql, editorialView, validateCloudLayout, cloudOverview, canUse } from './studio-cloud.js';
 
 export const STUDIO_JOB_STATUSES = [
@@ -54,7 +54,7 @@ export const STUDIO_MCP_TOOLS = [
   },
   {
     name: 'list_visual_references',
-    description: 'Consulta referências e modelos visuais de uma identidade. JSON de layout aprovado fica em composition_metadata.layout_template; use seu id como composition_model_id em cada prancheta. Pode incluir prévias de imagem pequenas.',
+    description: 'Consulta referências e modelos visuais de uma identidade. JSON de layout aprovado fica em composition_metadata.layout_template; use seu id como composition_model_id em cada prancheta. Escolha o modelo de cada publicação por when_to_use (assunto e tipo de post) e varie: recent_use mostra quantas publicações recentes já usaram cada um; não repita o mesmo em publicações seguidas se outro também servir. Pode incluir prévias de imagem pequenas.',
     annotations: { readOnlyHint: true },
     inputSchema: {
       type: 'object', required: ['client_id'],
@@ -72,7 +72,7 @@ export const STUDIO_MCP_TOOLS = [
   },
   {
     name: 'enqueue_psd_jobs',
-    description: 'Enfileira PSDs em nuvem. instructions: contract_version "1.0", artboards:[{name,role,width,height,background:{color,gradient:{start,end,angle,scale,opacity}},text_layers:[{name,content,font_postscript,x,y,size,color,max_width,line_height,space_after,alignment,z}],graphic_elements:[{name,type,x,y,width,height,color,gradient,z}],photo_placeholders:[]}]. Se houver modelo JSON aprovado, respeite min_size e max_lines e informe composition_model_id e os nomes e conteúdos exatos das camadas. Não quebre linhas visualmente no corpo: use um Enter apenas entre parágrafos reais. Se o modelo prevê uma camada de tópicos, envie todos os itens nela, um por parágrafo, sem linhas vazias. Para carrossel completo, repita o id em cada prancheta na ordem do modelo. Coordenadas relativas; y do texto é topo. Formas rectangle, ellipse, line. Respeite slide_count. Não aceita código. force_new_version é só para regeneração explícita.',
+    description: 'Enfileira PSDs em nuvem. instructions: contract_version "1.0", artboards:[{name,role,width,height,background:{color,gradient:{start,end,angle,scale,opacity}},text_layers:[{name,content,font_postscript,x,y,size,color,max_width,line_height,space_after,alignment,z}],graphic_elements:[{name,type,x,y,width,height,color,gradient,z}],photo_placeholders:[]}]. Se houver modelo JSON aprovado, respeite min_size e max_lines e informe composition_model_id e os nomes e conteúdos exatos das camadas. Não quebre linhas visualmente no corpo: use um Enter apenas entre parágrafos reais. Se o modelo prevê uma camada de tópicos, envie todos os itens nela, um por parágrafo, sem linhas vazias. Um modelo Carrossel serve para qualquer número de slides: repita o id em cada prancheta; a 1ª usa a capa, a última o fechamento e as do meio repetem o miolo em ordem. Use template_artboard (1, 2...) para escolher a prancheta do modelo em um slide. Preencha os nomes das camadas da prancheta usada. Coordenadas relativas; y do texto é topo. Formas rectangle, ellipse, line. Respeite slide_count. Não aceita código. force_new_version é só para regeneração explícita.',
     annotations: { readOnlyHint: false, destructiveHint: false },
     inputSchema: {
       type: 'object', required: ['jobs'],
@@ -291,10 +291,25 @@ export function instantiateStudioTemplate(board, model, modelId){
     return {...t,content,highlights:t.highlights.filter(h=>content.includes(h.text))};
   })};
 }
+// Um carrossel serve para qualquer número de slides: capa, miolo que se repete e fechamento.
+export function carouselArtboard(total,index,count){
+  if(total===count)return index;
+  if(index===0)return 0;
+  if(index===count-1)return total-1;
+  const middle=Math.max(1,total-2);
+  return Math.min(total-1,1+(index-1)%middle);
+}
+// Quantas publicações recentes usaram cada modelo, para o ChatGPT variar.
+export async function templateUsage(query,clientId){
+  const {rows}=await query(`SELECT a->>'composition_model_id' AS id,count(DISTINCT j.publication_id)::int AS posts,to_char(max(j.publication_date),'YYYY-MM-DD') AS last_post
+    FROM studio_jobs j CROSS JOIN LATERAL jsonb_array_elements(j.instructions->'artboards') a
+    WHERE j.client_id=$1 AND j.created_at>now()-interval '60 days' AND COALESCE(a->>'composition_model_id','')<>'' GROUP BY 1`,[clientId]);
+  return new Map(rows.map(r=>[r.id,{posts:r.posts,last_post:r.last_post}]));
+}
 export async function resolveStudioTemplates(query, identityId, format, input){
   if(input?.contract_version!=='1.0')throw Error('contract_version deve ser 1.0.');
   const boards=asArray(input.artboards);
-  const {rows}=await query(`SELECT id,category,composition_metadata->'layout_template' AS template FROM studio_visual_references
+  const {rows}=await query(`SELECT id,name,category,composition_metadata->'layout_template' AS template FROM studio_visual_references
     WHERE identity_id=$1 AND mime_type='application/json' AND mcp_approved=true ORDER BY created_at DESC`,[identityId]);
   if(!rows.length){
     if(boards.some(b=>b?.composition_model_id))throw Error('Modelo JSON não aprovado, inexistente ou pertencente a outro cliente.');
@@ -305,13 +320,15 @@ export async function resolveStudioTemplates(query, identityId, format, input){
   return {...input,artboards:boards.map((b,i)=>{
     const role=post?'post_unico':(i===0?'capa':(['desenvolvimento','destaque','fechamento'].includes(b.role)?b.role:'desenvolvimento'));
     const explicit=cleanText(b.composition_model_id,160);
-    const applicable=rows.filter(r=>r.category===roles[role]||(!post&&r.category==='Carrossel'&&r.template?.artboards?.length===boards.length));
+    const applicable=rows.filter(r=>r.category===roles[role]||(!post&&r.category==='Carrossel'&&(r.template?.artboards?.length===boards.length||r.id===explicit)));
     const selected=explicit?applicable.find(r=>r.id===explicit):applicable.length===1?applicable[0]:null;
     if(explicit&&!selected)throw Error('Modelo JSON não aprovado, incompatível ou pertencente a outro cliente.');
-    if(!selected&&applicable.length>1)throw Error('Há vários modelos disponíveis. Informe composition_model_id.');
-    if(!selected&&rows.some(r=>post?r.category==='Post único':r.category==='Carrossel'))throw Error('Selecione um modelo de carrossel com a quantidade correta de pranchetas.');
+    if(!selected&&applicable.length>1)throw Error('Há vários modelos disponíveis: '+applicable.map(r=>`${r.name} (${r.id})`).join('; ')+'. Escolha pela descrição e informe composition_model_id.');
+    if(!selected&&rows.some(r=>post?r.category==='Post único':r.category==='Carrossel'))throw Error('Informe composition_model_id com um modelo de carrossel. Ele serve para qualquer número de slides.');
     if(!selected)return b;
-    const model=selected.template.artboards[selected.category==='Carrossel'?i:0];
+    const total=selected.template.artboards.length, wanted=b.template_artboard;
+    if(wanted!=null&&(!Number.isInteger(wanted)||wanted<1||wanted>total))throw Error('template_artboard deve ser uma prancheta do modelo, de 1 a '+total+'.');
+    const model=selected.template.artboards[wanted!=null?wanted-1:selected.category==='Carrossel'?carouselArtboard(total,i,boards.length):0];
     if(!model)throw Error('Modelo sem prancheta correspondente.');
     return instantiateStudioTemplate(b,model,selected.id);
   })};
@@ -585,7 +602,10 @@ export async function callStudioMcpTool(query, name, args = {}, key = {}) {
   }
   if (name === 'list_visual_references') {
     const identity = await getIdentity(query, cleanText(args.client_id, 160), args.include_previews === true, cleanText(args.category, 80),true);
-    if (!identity) throw new Error('Identidade visual não encontrada.'); return { handled: true, data: { client_id: identity.client_id, references: identity.references, count: identity.references.length } };
+    if (!identity) throw new Error('Identidade visual não encontrada.');
+    const usage = await templateUsage(query, identity.client_id);
+    const references = identity.references.map(ref => ref.composition_metadata.layout_template ? { ...ref, when_to_use: ref.description, recent_use: usage.get(ref.id) || { posts: 0 } } : ref);
+    return { handled: true, data: { client_id: identity.client_id, references, count: references.length } };
   }
   if (name === 'list_studio_workstations') { const workstations = await listWorkstations(query, { responsible_id: args.responsible_id, online_only: args.online_only === true }); return { handled: true, data: { workstations, count: workstations.length } }; }
   if (name === 'enqueue_psd_jobs') return { handled: true, data: await enqueueStudioJobs(query, args.jobs, `mcp:${key.id || 'unknown'}`) };
@@ -663,11 +683,7 @@ export function registerLemeStudio(app, deps) {
       if(!vi||vi.status!=='Ativa')fail('Ative a identidade do cliente antes de importar modelos.',409);
       await tx.query(`INSERT INTO studio_visual_references(id,identity_id,category,name,mime_type,file_name,file_size,file_content,composition_metadata,mcp_approved)
         VALUES($1,$2,$3,$4,'application/json',$5,$6,$7,$8::jsonb,true)`,[refId,vi.id,category,fileName.replace(/\.json$/i,''),fileName,Buffer.byteLength(raw),Buffer.from(raw),JSON.stringify({layout_template:template})]);
-      const names=requestedFontNames({instructions:template});
-      const fonts=await studioFontReadiness(tx.query.bind(tx),clientId,names);
-      const linked=(await tx.query('SELECT count(*)::int AS total FROM studio_client_font_links WHERE client_id=$1',[clientId])).rows[0].total;
-      const toLink=fonts.filter(f=>f.status==='unlinked').slice(0,Math.max(0,maxClientFonts-linked)).map(f=>f.postscript);
-      if(toLink.length)await tx.query('INSERT INTO studio_client_font_links(client_id,postscript) SELECT $1,unnest($2::text[]) ON CONFLICT DO NOTHING',[clientId,toLink]);
+      await linkTemplateFonts(tx.query.bind(tx),clientId,requestedFontNames({instructions:template}));
       await tx.query('COMMIT');
     }catch(e){await tx.query('ROLLBACK');throw e;}finally{tx.release();}
     broadcastRealtime('studio_visual_references','created',refId,{identity_id:vi.id});

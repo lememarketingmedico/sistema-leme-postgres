@@ -13,6 +13,13 @@ export async function studioFontReadiness(query,clientId,names){
  return names.map(postscript=>({postscript,status:bundledStudioFonts.includes(postscript)?'bundled':
   available.get(postscript)?'linked':available.has(postscript)?'unlinked':'missing'}));
 }
+// Vincula ao cliente as fontes do modelo que já estão na biblioteca.
+export async function linkTemplateFonts(query,clientId,names){
+ const fonts=await studioFontReadiness(query,clientId,names);
+ const linked=(await query('SELECT count(*)::int AS total FROM studio_client_font_links WHERE client_id=$1',[clientId])).rows[0].total;
+ const toLink=fonts.filter(f=>f.status==='unlinked').slice(0,Math.max(0,maxClientFonts-linked)).map(f=>f.postscript);
+ if(toLink.length)await query('INSERT INTO studio_client_font_links(client_id,postscript) SELECT $1,unnest($2::text[]) ON CONFLICT DO NOTHING',[clientId,toLink]);
+}
 export function parseStudioFont(entry){
  const file=String(entry?.data||'');
  if(!file||file.length>Math.ceil(maxFontBytes/3)*4||file.length%4||!/^[A-Za-z0-9+/]+={0,2}$/.test(file))throw Error('Fonte inválida ou maior que 2 MB.');

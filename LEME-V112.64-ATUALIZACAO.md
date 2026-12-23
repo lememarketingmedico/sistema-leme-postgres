@@ -161,3 +161,14 @@ As tabelas são criadas ao iniciar. Nenhuma variável nova é obrigatória. `N8N
 - **Dias do mês vizinho**: o número fica apagado, mas a demanda continua legível.
 - **Celular**: colunas mais largas, para o formato e o status caberem inteiros.
 - Só aparência (`visual/leme-visual.css`). Clicar, arrastar e selecionar continuam iguais.
+
+## V112.79 — Modelos de PSD cadastrados pelo Claude
+
+- **Conexão nova, só para modelos**: `https://sistema.lememarketingmedico.com.br/mcp/psd` (LEME PSD), para conectar no Claude. Tem permissão própria e não enxerga calendário, senhas, financeiro nem CRM. A conexão do ChatGPT continua igual.
+- **PSD pronto vira modelo**: o Claude lê camadas, textos, fontes e cores do PSD, recorta logo e texturas em PNG, monta o JSON, confere a prévia com textos curtos e longos e cadastra.
+- **Vários modelos por cliente**, cada um com “quando usar”. O ChatGPT escolhe pela descrição e vê quantas publicações recentes já usaram cada modelo, para variar.
+- **Carrossel** agora serve para qualquer número de slides: capa, miolo que se repete e fechamento. `template_artboard` escolhe a prancheta de um slide.
+- **Desfazer**: alterar ou excluir um modelo guarda a versão anterior. Imagem excluída não volta.
+- Arquivos entram por endereço temporário de uso único (`/studio-upload/…`, 20 minutos). O PSD enviado fica guardado por 30 dias.
+- **LEME Studio**: a lista de modelos mostra “quando usar” e o botão **Ver modelo**.
+- Arquivos: `backend/src/psd-models-mcp.js` e `studio-worker/model-tools.cjs`. O serviço `gerador-psd` não precisa de novo deploy.

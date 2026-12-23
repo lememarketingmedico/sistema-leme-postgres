@@ -300,7 +300,7 @@ function pngLayer(el,offset,W,H,images,embedded){
  }
  return layer;
 }
-function render(contract,images=new Map()){
+function render(contract,images=new Map(),onPreview){
  assert(contract.contract_version==='1.0','Versão inválida');
  let x=0,totalLayers=0,totalPixels=0;const layers=contract.artboards;
  assert(layers.length>=1&&layers.length<=12,'Limite de pranchetas');
@@ -380,6 +380,7 @@ function render(contract,images=new Map()){
   const board={name:b.name,opened:true,artboard:{rect:{left:x,top:0,right:x+W,bottom:H},color:rgb('#FFFFFF'),backgroundType:1},children};
   x+=W+64;return board;
  });
+ onPreview?.(preview);
  const buffer=embedSrgb(writePsdBuffer({width,height,canvas:preview,artboards:{count:boards.length,autoExpandEnabled:true,autoNestEnabled:true,autoPositionEnabled:true},children:boards,
   ...(embedded.size?{linkedFiles:[...embedded.values()]}:{})},{invalidateTextLayers:true}));
  assert(buffer.length<=64*1024*1024,'PSD muito grande');
@@ -414,7 +415,7 @@ function render(contract,images=new Map()){
  }
  return buffer;
 }
-module.exports={render,loadPngs};
+module.exports={render,loadPngs,fonts};
 if(require.main===module)(async()=>{
  const contract=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
  fs.writeFileSync(process.argv[3],render(contract,await loadPngs(contract)),{flag:'wx',mode:0o600});

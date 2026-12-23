@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { query, runMigrations, pool } from './db.js';
 import { registerSocialFeed } from './social-feed.js';
 import { registerCommentMonitoring } from './social-comments.js';
-import { registerCalendarMcp } from './calendar-mcp.js';
+import { registerCalendarMcp, MCP_ORIGIN, PSD_MCP_URL } from './calendar-mcp.js';
 import { registerLemeStudio, enqueueStudioJobs } from './leme-studio.js';
 import { registerStudioCloud } from './studio-cloud.js';
 import { registerLemeChat, askOpenAi } from './leme-chat.js';
@@ -23,6 +23,7 @@ import { registerMonthlyReports } from './monthly-reports.js';
 import { explainGoogleError } from './google-errors.js';
 import { originalText, registerGoogleBusiness } from './google-business.js';
 import { registerGoogleBusinessMcp } from './google-business-mcp.js';
+import { registerPsdModelsMcp } from './psd-models-mcp.js';
 import { registerFastSync } from './fast-sync.js';
 import { createPageAssets } from './page-assets.js';
 
@@ -1173,7 +1174,7 @@ app.get('/api/system-health', async (_req, res) => {
   `);
   const sessions = await query(`SELECT COUNT(*)::int AS ativas FROM user_sessions WHERE revoked_at IS NULL AND expires_at > now()`);
   res.json(ok({
-    version: '112.78.0',
+    version: '112.79.0',
     banco: dbSize.rows[0],
     tabelas: tables.rows,
     sessoes_ativas: sessions.rows[0]?.ativas || 0,
@@ -4041,6 +4042,7 @@ registerLemeStudio(app, {
   broadcastRealtime
 });
 registerStudioCloud(app,{query,pool,ok,fail,enqueue:enqueueStudioJobs});
+registerPsdModelsMcp({ app, mountMcp, query, pool, origin: MCP_ORIGIN, resource: PSD_MCP_URL, broadcastRealtime });
 
 
 const pageAssets = createPageAssets(ROOT_DIR, { reuse: process.env.NODE_ENV === 'production' });
@@ -4183,4 +4185,4 @@ await repairCrudWrapperRows();
 await repairPlaintextPasswords();
 await repairPlaintextClientSecrets();
 await seedIfEmpty();
-app.listen(PORT, () => console.log(`Sistema LEME v112.78.0 rodando na porta ${PORT} com LEME Studio`));
+app.listen(PORT, () => console.log(`Sistema LEME v112.79.0 rodando na porta ${PORT} com LEME Studio`));
