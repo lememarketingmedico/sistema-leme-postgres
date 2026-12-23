@@ -37,3 +37,8 @@ As tabelas são criadas ao iniciar. Nenhuma variável nova é obrigatória. `N8N
 
 - Conexão vencida do Google deixa de aparecer como "Bad Request": **Relatórios do mês** avisa e mostra o botão **Conectar Google**. Ao reconectar, o sistema busca os números que faltaram e tenta ligar os perfis pelo cadastro do Local Radar.
 - Chat da IA: a página não desce mais além do campo de pergunta.
+
+## V112.66
+
+- O motivo de cada recusa do Google aparece na tela (API desativada e em qual projeto, cota zerada, falta de permissão, conta sem perfis, credencial errada), em **Relatórios do mês** e em **GBP LEME > Insights**.
+- A situação da conta é conferida pedindo a lista de perfis, e não só pela existência da conexão.

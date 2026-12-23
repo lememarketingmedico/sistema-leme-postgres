@@ -19,6 +19,7 @@ import { registerLemeStudio, enqueueStudioJobs } from './leme-studio.js';
 import { registerStudioCloud } from './studio-cloud.js';
 import { registerLemeChat } from './leme-chat.js';
 import { registerMonthlyReports } from './monthly-reports.js';
+import { explainGoogleError } from './google-errors.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1448,7 +1449,7 @@ app.get('/api/system-health', async (_req, res) => {
   `);
   const sessions = await query(`SELECT COUNT(*)::int AS ativas FROM user_sessions WHERE revoked_at IS NULL AND expires_at > now()`);
   res.json(ok({
-    version: '112.65.0',
+    version: '112.66.0',
     banco: dbSize.rows[0],
     tabelas: tables.rows,
     sessoes_ativas: sessions.rows[0]?.ativas || 0,
@@ -2973,11 +2974,13 @@ async function googleBusinessJson(url,options={}){
   const response=await fetch(url,options);
   const body=await response.json().catch(()=>({}));
   if(!response.ok){
-    const message=body?.error?.message || body?.error_description || body?.error || 'Erro ao consultar o Google Business Profile.';
-    const error=new Error(String(message));
-    error.status=response.status===401?401:502;
+    const explained=explainGoogleError({url:String(url),status:response.status,body});
+    const error=new Error(explained.message);
+    error.googleKind=explained.kind;
+    // Nunca 401: o navegador entenderia como sessão do sistema expirada.
+    error.status=502;
     error.googleStatus=response.status;
-    error.googleCode=typeof body?.error==='string'?body.error:String(body?.error?.status||'');
+    error.googleCode=explained.code;
     throw error;
   }
   return body;
@@ -2994,14 +2997,35 @@ function googleBusinessReconnectError(message='A conexão com a conta Google ven
   return Object.assign(new Error(message),{status:409,code:'google_reconnect'});
 }
 let googleBusinessExpiredUntil=0;
+let googleBusinessCheck=null;
 
 async function googleBusinessConnectionState(){
   if(!googleBusinessConfigured()) return {state:'not_configured'};
   const connection=await googleBusinessConnection();
   if(!connection?.refresh_token_encrypted) return {state:'disconnected'};
   const account_email=connection.account_email||'';
-  try{ await googleBusinessAccessToken(); return {state:'connected',account_email}; }
-  catch(error){ return error.code==='google_reconnect'?{state:'expired',account_email}:{state:'connected',account_email,warning:error.message}; }
+  const stamp=String(connection.updated_at?.getTime?.()||'');
+  if(googleBusinessCheck?.stamp===stamp&&googleBusinessCheck.until>Date.now()) return {...googleBusinessCheck.result,account_email};
+  let result;
+  try{
+    await googleBusinessAccessToken();
+    const scope=String((await googleBusinessConnection())?.scope||'');
+    if(scope&&!scope.includes(GBP_OAUTH_SCOPE)) result={state:'scope',message:'A conta foi conectada sem a permissão de gerenciar os perfis de empresa. Conecte de novo e aceite essa permissão.'};
+    else{
+      // Não basta estar conectada: confirma que o Google entrega os perfis.
+      const {accounts,locations}=await googleBusinessListLocations();
+      result=locations.length?{state:'connected',profiles:locations.length}
+        :{state:'no_profiles',profiles:0,message:'A conta está conectada, mas o Google não mostra nenhum perfil de empresa nela ('+accounts.length+' conta(s) encontrada(s)). Confira se é a conta que administra os clientes.'};
+    }
+  }catch(error){
+    const kind=error.code==='google_reconnect'?'expired':error.googleKind==='scope'?'scope':'error';
+    result={state:kind,message:error.message};
+  }
+  console.log('Google Business, conferência:',result.state,result.message||result.profiles);
+  // A renovação do acesso muda updated_at; guarda o carimbo de depois dela.
+  const after=await googleBusinessConnection();
+  googleBusinessCheck={stamp:String(after?.updated_at?.getTime?.()||''),until:Date.now()+(result.state==='connected'?15:2)*60*1000,result};
+  return {...result,account_email};
 }
 
 async function googleBusinessAccessToken(){
@@ -3248,9 +3272,9 @@ async function googleBusinessPerformanceForClient(clientId,monthKey='',fallbackD
         config.gbp_location_title=match.title||'';
         await query('UPDATE local_radar_configs SET gbp_account_name=$2,gbp_location_name=$3,gbp_location_title=$4,updated_at=now() WHERE client_id=$1',[clientId,config.gbp_account_name,config.gbp_location_name,config.gbp_location_title]);
       }
-    }catch(error){console.warn('Google Business auto vínculo:',error.message);}
+    }catch(error){console.warn('Google Business auto vínculo:',error.message);config.link_error=error.message;}
   }
-  if(!config.gbp_location_name) return {available:false,reason:'Perfil do Google Business ainda não vinculado ao cliente.'};
+  if(!config.gbp_location_name) return {available:false,reason:config.link_error||'Perfil do Google Business ainda não vinculado ao cliente.'};
   const range=googleBusinessMonthRange(monthKey,fallbackDate);
   try{
     return await googleBusinessFetchPerformance({clientId,locationName:config.gbp_location_name,locationTitle:config.gbp_location_title,startDate:range.start_date,endDate:range.end_date,persist:true});
@@ -3566,13 +3590,14 @@ async function googleBusinessOAuthCallbackHandler(req,res){
       const user=await googleBusinessJson('https://openidconnect.googleapis.com/v1/userinfo',{headers:{Authorization:'Bearer '+tokenData.access_token}});
       email=String(user.email||'');
     }catch{}
+    if(tokenData.scope&&!String(tokenData.scope).includes(GBP_OAUTH_SCOPE)) throw new Error('A permissão de gerenciar os perfis de empresa não foi aceita. Conecte de novo e aceite essa permissão.');
     const previous=await googleBusinessConnection();
     const refreshToken=String(tokenData.refresh_token||'') || (previous?decryptIntegrationSecret(previous.refresh_token_encrypted||''):'');
     if(!refreshToken) throw new Error('O Google não devolveu acesso offline. Remova o acesso anterior e conecte novamente.');
     await query("INSERT INTO local_radar_google_connections (id,account_email,access_token_encrypted,refresh_token_encrypted,token_expires_at,scope,connected_by,created_at,updated_at) VALUES ('leme-google-business',$1,$2,$3,$4,$5,$6,now(),now()) ON CONFLICT (id) DO UPDATE SET account_email=$1,access_token_encrypted=$2,refresh_token_encrypted=$3,token_expires_at=$4,scope=$5,connected_by=$6,updated_at=now()",[
       email,encryptIntegrationSecret(tokenData.access_token||''),encryptIntegrationSecret(refreshToken),new Date(Date.now()+Number(tokenData.expires_in||3600)*1000).toISOString(),String(tokenData.scope||GBP_OAUTH_SCOPE),String(found.rows[0].created_by||'')
     ]);
-    googleBusinessExpiredUntil=0;
+    googleBusinessExpiredUntil=0;googleBusinessCheck=null;
     // Busca na hora o que ficou faltando enquanto a conta estava desconectada.
     monthlyReports.collectGoogle().catch(console.error);
     res.redirect(302,String(found.rows[0].return_url||'/')+(String(found.rows[0].return_url||'/').includes('?')?'&':'?')+'google_business=connected');
@@ -4020,11 +4045,12 @@ app.get('/api/local-radar/map-config', async (_req,res)=>{
   res.json(ok({configured:Boolean(frontendKey),frontend_key:frontendKey}));
 });
 app.get('/api/local-radar/google/status',async(_req,res)=>{
-  const connection=await googleBusinessConnection(),{state}=await googleBusinessConnectionState();
+  const connection=await googleBusinessConnection(),{state,message}=await googleBusinessConnectionState();
   res.json(ok({
     configured:googleBusinessConfigured(),
-    connected:state==='connected',
-    expired:state==='expired',
+    connected:!['not_configured','disconnected','expired','scope'].includes(state),
+    expired:['expired','scope'].includes(state),
+    problem:message||'',
     account_email:connection?.account_email||'',
     updated_at:connection?.updated_at||null
   }));
@@ -5268,4 +5294,4 @@ await repairCrudWrapperRows();
 await repairPlaintextPasswords();
 await repairPlaintextClientSecrets();
 await seedIfEmpty();
-app.listen(PORT, () => console.log(`Sistema LEME v112.65.0 rodando na porta ${PORT} com LEME Studio`));
+app.listen(PORT, () => console.log(`Sistema LEME v112.66.0 rodando na porta ${PORT} com LEME Studio`));

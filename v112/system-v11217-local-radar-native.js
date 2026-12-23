@@ -915,9 +915,12 @@
       cache.googleStatus=status;
     }
     if(cache.googleStatus?.connected&&(force||!cache.googleLocationsLoaded)){
-      const data=await api('/api/local-radar/google/locations');
-      cache.googleLocations=data.locations||[];
-      cache.googleLocationsLoaded=true;
+      try{
+        const data=await api('/api/local-radar/google/locations');
+        cache.googleLocations=data.locations||[];
+        cache.googleLocationsLoaded=true;
+        cache.googleStatus.problem=cache.googleLocations.length?'':(cache.googleStatus.problem||'O Google não mostra nenhum perfil nesta conta.');
+      }catch(err){ cache.googleLocations=[];cache.googleStatus.problem=err.message; }
     }
     return cache.googleStatus;
   }
@@ -995,6 +998,7 @@
       ${intelligencePanel()}
       <section class="lr-config-panel">
         <div class="lr-section-head"><div><span class="lr-eyebrow">Conta conectada</span><h3>Insights dos clientes</h3><p>${e(status.account_email||'Conta Google autorizada')} · os dados entram no PDF do mapa e na auditoria mensal de IA.</p></div><div class="lr-inline-actions"><button class="btn secondary small" onclick="localRadarRefreshGoogleProfiles()">Atualizar perfis</button><button class="btn ghost small" onclick="localRadarDisconnectGoogle()">Desconectar</button></div></div>
+        ${status.problem?`<div class="monthly-report-alert" role="alert"><div><strong>O Google não entregou os perfis</strong><p>${e(status.problem)}</p></div><button class="btn" onclick="localRadarConnectGoogle()">Conectar de novo</button></div>`:''}
         <div class="lr-form-grid">
           <label class="wide">Cliente LEME<select class="select" id="lr_gbp_client" onchange="localRadarInsightsClientChanged(this.value)">${cache.clients.map(client=>`<option value="${a(client.id)}" ${String(client.id)===selectedId?'selected':''}>${e(client.name)}</option>`).join('')}</select></label>
           <label class="wide">Perfil gerenciado no Google<select class="select" id="lr_gbp_location">${cache.googleLocations.map(location=>`<option value="${a(location.location_name)}" data-account="${a(location.account_name)}" data-title="${a(location.title)}" ${String(location.location_name)===mapped?'selected':''}>${e(location.title)}${location.address?.locality?' · '+e(location.address.locality):''}</option>`).join('')}</select></label>

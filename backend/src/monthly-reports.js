@@ -577,7 +577,7 @@ export function registerMonthlyReports(app, deps) {
       client.auto_send = !current || day > window.end ? 'past' : day < window.start ? 'scheduled' : 'open';
     }
     const google = await googleBusinessConnectionState();
-    res.json(ok({ competence: range.competence, clients, google: { state: google.state, account_email: google.account_email || '' } }));
+    res.json(ok({ competence: range.competence, clients, google: { state: google.state, message: google.message || '', account_email: google.account_email || '' } }));
   });
 
   app.post('/api/integrated-reports/collect-missing', async (req, res) => {

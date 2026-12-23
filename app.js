@@ -7483,12 +7483,17 @@ async function reconnectMonthlyReportsGoogle(button) {
 }
 
 function renderMonthlyReportsGoogleAlert(google) {
-  if (!['expired', 'disconnected'].includes(google?.state)) return '';
-  const expired = google.state === 'expired';
+  const titles = {
+    expired: 'A conexão com o Google venceu', disconnected: 'A conta Google não está conectada', scope: 'Faltou uma permissão na conexão com o Google',
+    no_profiles: 'O Google não mostra nenhum perfil nesta conta', error: 'O Google recusou a consulta', not_configured: 'O Google não está configurado no EasyPanel'
+  };
+  if (!titles[google?.state]) return '';
+  const reconnect = ['expired', 'disconnected', 'scope', 'no_profiles'].includes(google.state);
   return `<div class="monthly-report-alert" role="alert">
-    <div><strong>${expired ? 'A conexão com o Google venceu' : 'A conta Google não está conectada'}</strong>
-    <p>Sem ela, os números do Google não entram no relatório de nenhum cliente. ${expired && google.account_email ? `Entre com ${escapeHtml(google.account_email)}. ` : ''}Depois de conectar, o sistema busca sozinho o que faltou.</p></div>
-    <button class="btn" onclick="reconnectMonthlyReportsGoogle(this)">Conectar Google</button>
+    <div><strong>${titles[google.state]}</strong>
+    ${google.message ? `<p>${escapeHtml(google.message)}</p>` : ''}
+    <p>${google.account_email ? `Conta: ${escapeHtml(google.account_email)}. ` : ''}Até resolver, os números do Google ficam fora dos relatórios.${reconnect ? ' Depois de conectar, o sistema busca sozinho o que faltou.' : ''}</p></div>
+    ${reconnect ? '<button class="btn" onclick="reconnectMonthlyReportsGoogle(this)">Conectar Google</button>' : ''}
   </div>`;
 }
 
@@ -7508,7 +7513,11 @@ function monthlyReportSummary(client) {
   if (delivery?.status === 'failed') return { css: 'failed', text: 'O envio falhou', detail: delivery.error_message };
   if (!client.config?.enabled) return { css: 'disabled', text: 'Envio automático desligado', detail: '' };
   if (client.ready) return { css: 'ready', text: 'Pronto para enviar', detail: client.auto_send === 'past' ? 'O prazo automático já passou. Abra para enviar.' : client.auto_send === 'open' ? 'Sai em até 15 minutos' : `Sai no dia ${client.config.report_day}` };
-  if ((client.missing || []).length) return { css: 'waiting', text: 'Esperando dados', detail: `Falta ${client.missing.map(item => item.label).join(', ')}` };
+  if ((client.missing || []).length) {
+    // Mostra o motivo da falha na própria tela, sem precisar abrir cliente por cliente.
+    const reasons = Object.values(client.sections || {}).filter(item => item.state === 'failed' && item.reason).map(item => `${item.label}: ${item.reason}`);
+    return { css: 'waiting', text: 'Esperando dados', detail: [`Falta ${client.missing.map(item => item.label).join(', ')}.`, ...reasons].join(' ') };
+  }
   return { css: 'disabled', text: 'Nada conectado', detail: 'Sem acesso a nenhuma fonte' };
 }
 
