@@ -76,7 +76,7 @@ const DEFAULT_N8N_WEBHOOKS = {
 
 
 const DAILY_PUBLICATIONS_DRIVE_URL = 'https://drive.google.com/drive/u/2/folders/1ypIAwFY7GYHCly8bUNANcOcecVNlryeh';
-const WORDPRESS_PERMALINKS_UPDATE_WEBHOOK_URL = 'https://n8n.adati.app.br/webhook/leme-atualizar-links-permanentes';
+const WORDPRESS_PERMALINKS_UPDATE_WEBHOOK_URL = '/webhook/atualizar-links-permanentes';
 const LEME_CLIENT_ID = 'leme-interno';
 
 const LEME_ART_CONFIG = {
@@ -739,18 +739,16 @@ function getCollaborators() {
   let data = load(STORAGE_KEYS.collaborators, null);
   if (!data) {
     data = [
-      { id: uid(), nome: 'Matheus', usuario: 'Matheus', senha: 'Leme123', cor: '#163f63', cargo: 'Direção / Produção', status: 'Ativo' },
-      { id: uid(), nome: 'Luis', usuario: 'Luis', senha: 'Leme123', cor: '#4d95c6', cargo: 'Direção / Estratégia', status: 'Ativo' }
+      { id: uid(), nome: 'Matheus', usuario: 'Matheus', cor: '#163f63', cargo: 'Direção / Produção', status: 'Ativo' },
+      { id: uid(), nome: 'Luis', usuario: 'Luis', cor: '#4d95c6', cargo: 'Direção / Estratégia', status: 'Ativo' }
     ];
     save(STORAGE_KEYS.collaborators, data);
   }
-  data = data.map(c => {
-    const nome = c.nome || '';
-    const isMatheus = nome.toLowerCase() === 'matheus';
+  // A senha nunca fica guardada no navegador nem é reenviada ao salvar outros dados.
+  data = data.map(({ senha, ...c }) => {
     return {
       ...c,
-      usuario: c.usuario || nome,
-      senha: c.senha || (isMatheus ? 'Leme123' : 'Leme123'),
+      usuario: c.usuario || c.nome || '',
       status: c.status || 'Ativo'
     };
   });
@@ -3538,14 +3536,22 @@ async function login() {
   const usuario = val('login_usuario');
   const senha = val('login_senha');
   if (!usuario || !senha) return toast('Informe usuário e senha.');
+  const novaSenhaField = document.getElementById('login_nova_senha_campo');
+  const novaSenha = novaSenhaField && !novaSenhaField.hidden ? val('login_nova_senha') : '';
 
   try {
     const response = await fetch('/api/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ usuario, senha })
+      body: JSON.stringify({ usuario, senha, ...(novaSenha ? { nova_senha: novaSenha } : {}) })
     });
     const data = await response.json().catch(() => ({}));
+
+    if (data?.code === 'trocar_senha' && novaSenhaField) {
+      novaSenhaField.hidden = false;
+      document.getElementById('login_nova_senha')?.focus();
+      return toast(data.error);
+    }
 
     if (!response.ok || data?.ok === false) {
       return toast(data?.error || 'Usuário ou senha inválidos.');
@@ -3613,6 +3619,12 @@ function renderLoginPage() {
             <div class="password-field">
               <input class="input" type="password" id="login_senha" onkeydown="if(event.key==='Enter') login()">
               <button type="button" onclick="togglePasswordVisibility('login_senha', this)">Ver</button>
+            </div>
+          </label>
+          <label class="full" id="login_nova_senha_campo" hidden>Nova senha (pelo menos 8 caracteres)
+            <div class="password-field">
+              <input class="input" type="password" id="login_nova_senha" autocomplete="new-password" onkeydown="if(event.key==='Enter') login()">
+              <button type="button" onclick="togglePasswordVisibility('login_nova_senha', this)">Ver</button>
             </div>
           </label>
         </div>
@@ -4085,13 +4097,7 @@ async function triggerWordPressPermalinksUpdate(button) {
   toast('Acionando a atualização dos links permanentes...');
 
   try {
-    await fetch(WORDPRESS_PERMALINKS_UPDATE_WEBHOOK_URL, {
-      method: 'GET',
-      mode: 'no-cors',
-      cache: 'no-store',
-      credentials: 'omit',
-      referrerPolicy: 'no-referrer'
-    });
+    await fetchApiJson(WORDPRESS_PERMALINKS_UPDATE_WEBHOOK_URL, { method: 'POST', cache: 'no-store' });
 
     toast('Fluxo acionado. O n8n continuará a atualização dos clientes.');
   } catch (error) {
@@ -12992,7 +12998,7 @@ function renderCollaboratorModal() {
         <label>Usuário de acesso <input class="input" id="col_usuario" value="${escapeAttr(editing?.usuario || editing?.nome || '')}"></label>
         <label>Senha de acesso
           <div class="password-field">
-            <input class="input" type="password" id="col_senha" value="" placeholder="${editing ? 'Deixe vazio para manter a senha atual' : 'Padrão: Leme123'}">
+            <input class="input" type="password" id="col_senha" value="" placeholder="${editing ? 'Deixe vazio para manter a senha atual' : 'Pelo menos 8 caracteres'}">
             <button type="button" onclick="togglePasswordVisibility('col_senha', this)">Ver</button>
           </div>
         </label>
@@ -13029,6 +13035,7 @@ async function createCollaborator() {
   const data = collectCollaborator();
 
   if (!data.nome) return toast('Informe o nome do colaborador.');
+  if (String(data.senha || '').length < 8) return toast('Defina uma senha com pelo menos 8 caracteres.');
 
   const id = uid();
   const now = new Date().toISOString();
@@ -13037,7 +13044,6 @@ async function createCollaborator() {
     id,
     registro_id: id,
     ...data,
-    senha: data.senha || 'Leme123',
     created_at: now,
     updated_at: now
   };

@@ -6,6 +6,8 @@ import morgan from 'morgan';
 import multer from 'multer';
 import crypto from 'node:crypto';
 import path from 'node:path';
+import http from 'node:http';
+import https from 'node:https';
 import fs from 'node:fs/promises';
 import PDFDocument from 'pdfkit';
 import { fileURLToPath } from 'node:url';
@@ -40,6 +42,13 @@ const DEFAULT_N8N_CHAT_WEBHOOK_URL = 'https://n8n.adati.app.br/webhook/chat-ia-l
 const DEFAULT_N8N_ANALYTICS_REPORT_WEBHOOK = 'https://n8n.adati.app.br/webhook/leme-analytics-report';
 const DEFAULT_N8N_INTEGRATED_REPORT_WEBHOOK = 'https://n8n.adati.app.br/webhook/leme-relatorio-integrado';
 const DEFAULT_N8N_CALENDAR_GENERATION_WEBHOOK = 'https://n8n.adati.app.br/webhook/leme-criar-calendario-mensal';
+// Antes o navegador chamava estes três direto. Agora passam pelo servidor, que exige login.
+const DEFAULT_N8N_PERMALINKS_WEBHOOK = 'https://n8n.adati.app.br/webhook/leme-atualizar-links-permanentes';
+const DEFAULT_N8N_LEME_CALENDAR_WEBHOOK = 'https://n8n.adati.app.br/webhook/criar-calendario-leme';
+const DEFAULT_N8N_ART_DRIVE_WEBHOOK = 'https://n8n.adati.app.br/webhook/leme-enviar-arte-drive';
+// Senha que vinha escrita no código e ficou pública. Não vale mais como senha de ninguém.
+const PUBLIC_DEFAULT_PASSWORD = 'Leme123';
+const MIN_PASSWORD_LENGTH = 8;
 const SYSTEM_TIME_ZONE = 'America/Sao_Paulo';
 const ANALYTICS_API_PREFIX = '/wp-json/leme/v1/analytics';
 
@@ -69,7 +78,14 @@ app.use(helmet({ contentSecurityPolicy: false }));
 app.use(cors({ origin: process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split(',') : true }));
 app.use(express.json({ limit: '25mb' }));
 app.use(express.urlencoded({ extended: true, limit: '25mb' }));
+// Tokens e chaves enviados no endereço não podem ficar gravados nos logs.
+morgan.token('url', req => String(req.originalUrl || req.url || '').replace(/([?&](?:token|api_key|code|state)=)[^&]*/gi, '$1***'));
 app.use(morgan(process.env.NODE_ENV === 'production' ? 'combined' : 'dev'));
+// Arquivos enviados abrem como imagem ou vídeo, nunca como página com código.
+app.use('/media', (_req, res, next) => {
+  res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'");
+  next();
+});
 
 app.use(rateLimit({ windowMs: 60_000, max: 600, keyPrefix: 'all' }));
 
@@ -77,6 +93,7 @@ app.post('/api/login', rateLimit({ windowMs: 10 * 60_000, max: 15, keyPrefix: 'l
   const usuario = normalizeLogin(req.body.usuario || req.body.user || req.body.email || '');
   const senha = String(req.body.senha || req.body.password || '');
   if (!usuario || !senha) return res.status(400).json({ ok: false, error: 'Informe usuário e senha.' });
+  if (loginBlocked(usuario)) return res.status(429).json({ ok: false, error: 'Muitas tentativas para este usuário. Aguarde 15 minutos e tente novamente.' });
 
   const found = await query(
     `SELECT registro_id, nome, usuario, senha, senha_hash, status, data
@@ -88,6 +105,7 @@ app.post('/api/login', rateLimit({ windowMs: 10 * 60_000, max: 15, keyPrefix: 'l
 
   const row = found.rows[0];
   if (!row || String(row.status || row.data?.status || 'Ativo') !== 'Ativo') {
+    loginFailed(usuario);
     return res.status(401).json({ ok: false, error: 'Usuário ou senha inválidos.' });
   }
 
@@ -95,9 +113,22 @@ app.post('/api/login', rateLimit({ windowMs: 10 * 60_000, max: 15, keyPrefix: 'l
   const storedHash = data.senha_hash || data.password_hash || row.senha_hash || '';
   const storedPlain = data.senha || row.senha || '';
   const valid = verifyPassword(senha, storedHash || storedPlain);
-  if (!valid) return res.status(401).json({ ok: false, error: 'Usuário ou senha inválidos.' });
+  if (!valid) {
+    loginFailed(usuario);
+    return res.status(401).json({ ok: false, error: 'Usuário ou senha inválidos.' });
+  }
+  loginFailures.delete(usuario);
 
-  if (!storedHash && storedPlain) {
+  // Quem ainda usa a senha padrão só entra depois de escolher outra, na própria tela de login.
+  if (senha === PUBLIC_DEFAULT_PASSWORD) {
+    const novaSenha = String(req.body.nova_senha || '');
+    if (!novaSenha) return res.status(403).json({ ok: false, code: 'trocar_senha', error: 'Sua senha é a padrão e precisa ser trocada. Escolha uma nova para entrar.' });
+    if (novaSenha.length < MIN_PASSWORD_LENGTH || novaSenha === PUBLIC_DEFAULT_PASSWORD) {
+      return res.status(400).json({ ok: false, code: 'trocar_senha', error: `Escolha uma senha nova com pelo menos ${MIN_PASSWORD_LENGTH} caracteres.` });
+    }
+    await upsertColaborador({ ...data, id: row.registro_id, registro_id: row.registro_id, senha: novaSenha });
+    await endCollaboratorSessions(row.registro_id);
+  } else if (!storedHash && storedPlain) {
     await upsertColaborador({ ...data, id: row.registro_id, registro_id: row.registro_id, senha });
   }
 
@@ -134,6 +165,13 @@ app.use(['/api', '/webhook'], (req, res, next) => {
     next();
   })).catch(next);
   return Promise.resolve(requireAuth(req, res, next)).catch(next);
+});
+
+// A chave do N8N lê e grava a operação, mas não cria usuários nem emite outras chaves.
+app.use(['/webhook/criar-colaborador', '/webhook/atualizar-colaborador', '/webhook/deletar-colaborador',
+  '/api/calendar-mcp', '/api/local-radar/google/auth-url', '/api/local-radar/google/disconnect'], (req, res, next) => {
+  if (req.auth?.type === 'session') return next();
+  return res.status(403).json({ ok: false, error: 'Esta ação exige o login de um colaborador.' });
 });
 
 registerSocialFeed(app,{
@@ -212,7 +250,11 @@ function integrationEncryptionKeys() {
     process.env.CLIENT_INTEGRATION_ENCRYPTION_KEY,
     process.env.TOKEN_ENCRYPTION_SECRET,
     process.env.N8N_LEME_SECRET,
-    process.env.N8N_API_KEY
+    process.env.N8N_API_KEY,
+    // Só para LER o que foi salvo com chaves já trocadas. Não dão acesso ao sistema.
+    ...String(process.env.OLD_ENCRYPTION_KEYS || '').split(','),
+    process.env.N8N_LEME_SECRET_ANTERIOR,
+    process.env.N8N_API_KEY_ANTERIOR
   ].map((value) => String(value || '').trim()).filter(Boolean);
   const unique = [...new Set(materials)];
   if (!unique.length) fail('Configure CLIENT_INTEGRATION_ENCRYPTION_KEY no backend.', 503);
@@ -523,6 +565,13 @@ function maskRecordSecrets(record, fields = CLIENT_SECRET_FIELDS) {
   return clean;
 }
 
+// Senhas da própria LEME: aparecem para quem fez login, nunca para a chave do N8N.
+const LEME_SECRET_FIELDS = ['instagram_senha','facebook_senha','google_senha','wordpress_senha','registrobr_senha','easypanel_senha','canva_senha','n8n_senha','github_token'];
+async function listLemeProfile(req) {
+  const rows = await listTable('leme_profile');
+  return req.auth?.type === 'session' ? rows : rows.map(row => maskRecordSecrets(row, LEME_SECRET_FIELDS));
+}
+
 function sanitizeRows(table, rows) {
   const data = rowsData(rows);
   if (table === 'colaboradores') return data.map(sanitizeColaborador);
@@ -530,10 +579,11 @@ function sanitizeRows(table, rows) {
   return data;
 }
 
+// Durante a troca de chave, a anterior continua valendo enquanto a variável *_ANTERIOR existir.
 function isN8nApiKey(req) {
-  const configured = String(process.env.N8N_API_KEY || '').trim();
   const received = String(req.headers['x-api-key'] || req.query?.api_key || '').trim();
-  return Boolean(configured && received && configured === received);
+  return [process.env.N8N_API_KEY, process.env.N8N_API_KEY_ANTERIOR]
+    .some(configured => safeSecretEqual(received, String(configured || '').trim()));
 }
 
 function safeSecretEqual(received = '', configured = '') {
@@ -543,9 +593,9 @@ function safeSecretEqual(received = '', configured = '') {
 }
 
 function isLemeN8nSecret(req) {
-  const configured = String(process.env.N8N_LEME_SECRET || '').trim();
   const received = String(req.headers['x-leme-n8n-key'] || '').trim();
-  return safeSecretEqual(received, configured);
+  return [process.env.N8N_LEME_SECRET, process.env.N8N_LEME_SECRET_ANTERIOR]
+    .some(configured => safeSecretEqual(received, String(configured || '').trim()));
 }
 
 async function requireAuth(req, res, next) {
@@ -567,8 +617,10 @@ async function requireAuth(req, res, next) {
 
   const tokenHash = sessionTokenHash(token);
   const found = await query(
-    `SELECT token_hash, colaborador_id, usuario FROM user_sessions
-     WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > now()
+    `SELECT s.token_hash, s.colaborador_id, s.usuario FROM user_sessions s
+     JOIN colaboradores c ON c.registro_id = s.colaborador_id
+     WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now()
+       AND COALESCE(NULLIF(c.status, ''), NULLIF(c.data->>'status', ''), 'Ativo') = 'Ativo'
      LIMIT 1`,
     [tokenHash]
   );
@@ -580,7 +632,36 @@ async function requireAuth(req, res, next) {
   return next();
 }
 
+// Limite por usuário: o limite por IP sozinho pode ser contornado trocando o IP informado.
+const LOGIN_WINDOW_MS = 15 * 60_000;
+const LOGIN_MAX_FAILURES = 20;
+const loginFailures = new Map();
+function loginBlocked(usuario) {
+  const item = loginFailures.get(usuario);
+  return Boolean(item && Date.now() - item.start < LOGIN_WINDOW_MS && item.count >= LOGIN_MAX_FAILURES);
+}
+function loginFailed(usuario) {
+  const item = loginFailures.get(usuario);
+  if (!item || Date.now() - item.start >= LOGIN_WINDOW_MS) loginFailures.set(usuario, { start: Date.now(), count: 1 });
+  else item.count += 1;
+}
+
+async function endCollaboratorSessions(colaboradorId, { keepTokenHash = '', connectors = false } = {}) {
+  await query('UPDATE user_sessions SET revoked_at = now() WHERE colaborador_id = $1 AND token_hash <> $2 AND revoked_at IS NULL', [colaboradorId, keepTokenHash]);
+  if (!connectors) return;
+  for (const table of ['calendar_mcp_oauth_access_tokens', 'calendar_mcp_oauth_refresh_tokens']) {
+    // A tabela só existe depois do primeiro uso do conector.
+    await query(`UPDATE ${table} SET revoked_at = now() WHERE colaborador_id = $1 AND revoked_at IS NULL`, [colaboradorId])
+      .catch(error => { if (error.code !== '42P01') throw error; });
+  }
+}
+
 const requestBuckets = new Map();
+setInterval(() => {
+  const now = Date.now();
+  for (const [key, bucket] of requestBuckets) if (now - bucket.start > 15 * 60_000) requestBuckets.delete(key);
+  for (const [key, item] of loginFailures) if (now - item.start > LOGIN_WINDOW_MS) loginFailures.delete(key);
+}, 5 * 60_000).unref();
 function rateLimit({ windowMs = 60000, max = 300, keyPrefix = 'general' } = {}) {
   return (req, res, next) => {
     const now = Date.now();
@@ -605,6 +686,8 @@ async function upsertColaborador(input) {
   const existingData = existing.rows?.[0]?.data || {};
   const existingHash = existingData.senha_hash || existingData.password_hash || existing.rows?.[0]?.senha_hash || '';
   const existingPlain = existingData.senha || existing.rows?.[0]?.senha || '';
+  // Telas antigas reenviavam a senha padrão ao salvar qualquer dado: isso não pode trocar a senha de ninguém.
+  for (const field of ['senha', 'password']) if (record[field] === PUBLIC_DEFAULT_PASSWORD) delete record[field];
   let senhaHash = record.senha_hash || record.password_hash || existingHash || '';
   if (record.senha || record.password) senhaHash = passwordHash(record.senha || record.password);
   if (!senhaHash && existingPlain) senhaHash = passwordHash(existingPlain);
@@ -658,6 +741,11 @@ async function upsertCliente(input) {
 async function upsertLemeProfile(input) {
   const record = { ...asJson(input) };
   const registroId = 'leme';
+  const masked = LEME_SECRET_FIELDS.filter(field => isSecretMask(record[field]));
+  if (masked.length) {
+    const previous = (await query('SELECT data FROM leme_profile WHERE registro_id = $1', [registroId])).rows[0]?.data || {};
+    for (const field of masked) record[field] = previous[field] || '';
+  }
   record.id = registroId;
   record.registro_id = registroId;
   record.nome = record.nome || 'LEME';
@@ -1312,7 +1400,7 @@ app.get('/api/realtime', (req, res) => {
 
 app.post('/webhook/listar-colaboradores', async (_req, res) => res.json(ok({ data: await listTable('colaboradores') })));
 app.post('/webhook/listar-clientes', async (_req, res) => res.json(ok({ data: await listTable('clientes') })));
-app.post('/webhook/listar-informacoes-leme', async (_req, res) => res.json(ok({ data: await listTable('leme_profile') })));
+app.post('/webhook/listar-informacoes-leme', async (req, res) => res.json(ok({ data: await listLemeProfile(req) })));
 app.post('/webhook/listar-publicacoes', async (_req, res) => res.json(ok({ data: await listTable('publicacoes') })));
 app.post('/webhook/listar-eventos', async (_req, res) => res.json(ok({ data: await listTable('eventos') })));
 app.post('/webhook/listar-gravacoes', async (_req, res) => res.json(ok({ data: await listTable('gravacoes') })));
@@ -1333,7 +1421,7 @@ app.get('/api/sync', async (req, res) => res.json(ok({
   },
   colaboradores: await listTable('colaboradores'),
   clientes: await listTable('clientes'),
-  leme_profile: await listTable('leme_profile'),
+  leme_profile: await listLemeProfile(req),
   publicacoes: await listTable('publicacoes'),
   eventos: await listTable('eventos'),
   gravacoes: await listTable('gravacoes'),
@@ -1707,8 +1795,19 @@ app.post('/api/automations/site-analytics/report-status', async (req, res) => {
   res.json(ok({ delivery: deliveryPublic(delivery) }));
 });
 
+function checkNewPassword(payload = {}, required = false) {
+  const senha = String(payload.senha || payload.password || '');
+  const informed = Boolean(senha && senha !== PUBLIC_DEFAULT_PASSWORD);
+  if (required && !informed) fail('Defina uma senha para o novo colaborador.');
+  if (informed && senha.length < MIN_PASSWORD_LENGTH) fail(`A senha precisa ter pelo menos ${MIN_PASSWORD_LENGTH} caracteres.`);
+  return informed;
+}
+
 app.post('/webhook/criar-colaborador', async (req, res) => {
-  const record = await upsertColaborador(unwrapBody(req.body, ['colaborador', 'collaborator']));
+  const payload = unwrapBody(req.body, ['colaborador', 'collaborator']);
+  checkNewPassword(payload, true);
+  const { senha_hash, password_hash, ...safePayload } = payload;
+  const record = await upsertColaborador(safePayload);
   broadcastRealtime('colaboradores', 'created', record.registro_id);
   res.json(ok({ action: 'created', registro_id: record.registro_id, data: record }));
 });
@@ -1716,7 +1815,13 @@ app.post('/webhook/atualizar-colaborador', async (req, res) => {
   const payload = unwrapBody(req.body, ['colaborador', 'collaborator']);
   const registroId = bodyRegistroId(req.body, ['colaborador', 'collaborator']) || payload.registro_id || payload.id;
   if (!registroId) fail('registro_id obrigatório para atualizar colaborador');
-  const record = await upsertColaborador({ ...payload, id: registroId, registro_id: registroId });
+  const passwordChanged = checkNewPassword(payload);
+  // O hash da senha nunca vem de fora.
+  const { senha_hash, password_hash, ...safePayload } = payload;
+  const record = await upsertColaborador({ ...safePayload, id: registroId, registro_id: registroId });
+  const inactive = String(record.status || 'Ativo') !== 'Ativo';
+  if (inactive) await endCollaboratorSessions(registroId, { connectors: true });
+  else if (passwordChanged) await endCollaboratorSessions(registroId, { keepTokenHash: sessionTokenHash(extractSessionToken(req)) });
   broadcastRealtime('colaboradores', 'updated', record.registro_id);
   res.json(ok({ action: 'updated', registro_id: record.registro_id, data: record }));
 });
@@ -1741,6 +1846,7 @@ app.post('/webhook/deletar-colaborador', async (req, res) => {
   }
 
   await query('DELETE FROM colaboradores WHERE registro_id = $1', [registroId]);
+  await endCollaboratorSessions(registroId, { connectors: true });
   broadcastRealtime('colaboradores', 'deleted', registroId);
   res.json(ok({ action: 'deleted', registro_id: registroId }));
 });
@@ -1792,7 +1898,8 @@ app.post('/webhook/salvar-informacoes-leme', async (req, res) => {
   const payload = unwrapBody(req.body, ['leme', 'perfil', 'profile']);
   const record = await upsertLemeProfile(payload);
   broadcastRealtime('leme_profile', 'updated', record.registro_id);
-  res.json(ok({ action: 'saved', registro_id: record.registro_id, data: record }));
+  const data = req.auth?.type === 'session' ? record : maskRecordSecrets(record, LEME_SECRET_FIELDS);
+  res.json(ok({ action: 'saved', registro_id: record.registro_id, data }));
 });
 app.post('/webhook/deletar-cliente', async (req, res) => {
   const registroId = bodyRegistroId(req.body, ['cliente', 'client']);
@@ -2737,8 +2844,60 @@ app.post('/webhook/crm-upload-anexo', upload.single('file'), async (req, res) =>
   res.json(await forwardToN8n('crm-upload', payload, 'N8N_CRM_UPLOAD_WEBHOOK_URL'));
 });
 
+// Repassa ao N8N exatamente o que o navegador mandava, agora com login e com a chave da LEME no cabeçalho.
+function relayToN8n(url, { method = 'POST', headers = {}, body = null, stream = null, timeoutMs = 300_000 } = {}) {
+  const target = new URL(url);
+  const secret = String(process.env.N8N_LEME_SECRET || '').trim();
+  return new Promise((resolve, reject) => {
+    const request = (target.protocol === 'http:' ? http : https).request(target, {
+      method, headers: { ...headers, ...(secret ? { 'X-LEME-N8N-KEY': secret } : {}) }
+    }, response => {
+      const chunks = [];
+      response.on('data', chunk => chunks.push(chunk));
+      response.on('error', reject);
+      response.on('end', () => {
+        let data = {};
+        try { data = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { /* resposta sem JSON */ }
+        resolve({ status: response.statusCode || 502, data });
+      });
+    });
+    request.setTimeout(timeoutMs, () => request.destroy(Object.assign(new Error('O n8n demorou demais para responder.'), { timedOut: true })));
+    request.on('error', reject);
+    if (stream) {
+      stream.on('aborted', () => request.destroy(new Error('Envio cancelado.')));
+      stream.pipe(request);
+    } else request.end(body || undefined);
+  });
+}
+function sendN8nResult(res, { status, data }) {
+  const success = status >= 200 && status < 300 && data?.ok !== false;
+  if (success) return res.json(Array.isArray(data) ? data : { ok: true, ...data });
+  return res.status(502).json({ ok: false, error: data?.error || data?.message || `O n8n respondeu ${status}.` });
+}
+const n8nUnavailable = error => { console.error('Falha ao chamar o n8n:', error.message); fail(error.timedOut ? error.message : 'Não foi possível falar com o n8n. Tente novamente.', 502); };
+
+app.post('/webhook/atualizar-links-permanentes', async (_req, res) => {
+  const url = process.env.N8N_PERMALINKS_WEBHOOK_URL || DEFAULT_N8N_PERMALINKS_WEBHOOK;
+  // O fluxo pode levar minutos. Depois de recebido, ele segue sozinho no n8n.
+  const result = await relayToN8n(url, { method: 'GET', timeoutMs: 20_000 })
+    .catch(error => error.timedOut ? { status: 202, data: {} } : n8nUnavailable(error));
+  return sendN8nResult(res, result);
+});
+app.post('/webhook/criar-calendario-leme', async (req, res) => {
+  const url = process.env.N8N_LEME_CALENDAR_WEBHOOK_URL || DEFAULT_N8N_LEME_CALENDAR_WEBHOOK;
+  const body = Buffer.from(JSON.stringify(req.body || {}));
+  return sendN8nResult(res, await relayToN8n(url, { headers: { 'Content-Type': 'application/json', 'Content-Length': body.length }, body }).catch(n8nUnavailable));
+});
+app.post('/webhook/enviar-arte-drive', async (req, res) => {
+  if (!req.is('multipart/form-data')) fail('Envie a arte como arquivo.');
+  const url = process.env.N8N_ART_DRIVE_WEBHOOK_URL || DEFAULT_N8N_ART_DRIVE_WEBHOOK;
+  const headers = { 'Content-Type': req.headers['content-type'] };
+  if (req.headers['content-length']) headers['Content-Length'] = req.headers['content-length'];
+  return sendN8nResult(res, await relayToN8n(url, { headers, stream: req }).catch(n8nUnavailable));
+});
+
 app.post('/api/jobs/proxima-semana-em-andamento', async (req, res) => {
-  if (process.env.N8N_API_KEY && req.headers['x-api-key'] !== process.env.N8N_API_KEY) return res.status(401).json({ ok: false, error: 'x-api-key inválida.' });
+  if (process.env.N8N_API_KEY && !isN8nApiKey(req)) return res.status(401).json({ ok: false, error: 'x-api-key inválida.' });
   const today = new Date();
   const day = today.getDay();
   const daysUntilSunday = day === 0 ? 7 : 7 - day;
@@ -5199,7 +5358,20 @@ app.get('/leme-build-11270/:asset(app.js|studio-cloud-ui.js|styles.css|carousel-
   res.setHeader('Cache-Control','no-store, no-cache, must-revalidate');
   res.sendFile(path.join(ROOT_DIR,req.params.asset==='carousel-calendar.js'?'v110/carousel-calendar.js':req.params.asset));
 });
-app.use(express.static(ROOT_DIR, staticNoCache));
+// Só o que as telas usam é público. Código do servidor, fluxos do n8n e documentos ficam fechados.
+const PUBLIC_FOLDERS = /^\/(?:assets|visual|v110|v111|v112)\/[^\0]*\.(?:js|css|png|jpe?g|webp|gif|svg|ico|otf|ttf|woff2?)$/i;
+const PUBLIC_ROOT_FILES = /^\/(?:app\.js|crm\.js|studio-cloud-ui\.js|[\w-]+\.(?:css|png|jpe?g|webp|svg|ico))$/i;
+const serveStatic = express.static(ROOT_DIR, staticNoCache);
+app.use((req, res, next) => {
+  if (!['GET', 'HEAD'].includes(req.method)) return next();
+  let pathname = '';
+  try { pathname = path.posix.normalize(decodeURIComponent(req.path)); } catch { return res.status(400).end(); }
+  if (pathname.includes('\\')) return res.status(404).type('text').send('Não encontrado.');
+  if (PUBLIC_FOLDERS.test(pathname) || PUBLIC_ROOT_FILES.test(pathname)) return serveStatic(req, res, next);
+  // Endereço de arquivo que não é público não pode cair na página inicial como se existisse.
+  if (/\.[a-z0-9]{1,8}$/i.test(pathname) && !/^\/(?:api|webhook)\//i.test(pathname)) return res.status(404).type('text').send('Não encontrado.');
+  return next();
+});
 
 app.get('*', async (req, res) => {
   if (req.path.startsWith('/api/') || req.path.startsWith('/webhook/')) {
@@ -5211,7 +5383,9 @@ app.get('*', async (req, res) => {
 
 app.use((err, _req, res, _next) => {
   console.error(err);
-  res.status(err.status || 500).json({ ok: false, error: err.message || 'Erro interno' });
+  // Erros do banco revelam nomes de tabelas e colunas: o detalhe fica só no log.
+  const databaseError = !err.status && err.severity && /^[0-9A-Z]{5}$/.test(String(err.code || ''));
+  res.status(err.status || 500).json({ ok: false, error: databaseError ? 'Erro interno ao acessar o banco de dados.' : (err.message || 'Erro interno') });
 });
 
 

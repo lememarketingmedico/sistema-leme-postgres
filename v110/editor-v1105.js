@@ -1,5 +1,5 @@
 (() => {
-  const LEME_CALENDAR_N8N_URL = 'https://n8n.adati.app.br/webhook/criar-calendario-leme';
+  const LEME_CALENDAR_N8N_URL = '/webhook/criar-calendario-leme';
   const LEME_DRIVE_STORAGE_KEY = 'lemeflow_leme_drive_v1';
 
   function readLemeDrive() {
@@ -96,7 +96,7 @@
     try {
       const response = await fetch(LEME_CALENDAR_N8N_URL, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: lemeAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(payload)
       });
       const result = await response.json().catch(() => ({}));

@@ -1,6 +1,6 @@
 (() => {
   const VERSION = '112.9';
-  const DRIVE_WEBHOOK_URL = String(window.LEME_ART_DRIVE_WEBHOOK_URL || 'https://n8n.adati.app.br/webhook/leme-enviar-arte-drive');
+  const DRIVE_WEBHOOK_URL = '/webhook/enviar-arte-drive';
   let driveBusy = false;
 
   const text = value => value == null ? '' : String(value);
@@ -196,8 +196,8 @@
 
     const response = await fetch(DRIVE_WEBHOOK_URL, {
       method: 'POST',
+      headers: lemeAuthHeaders(),
       body,
-      mode: 'cors',
       cache: 'no-store'
     });
     const data = await response.json().catch(() => ({}));

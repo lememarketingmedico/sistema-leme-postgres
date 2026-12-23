@@ -152,6 +152,7 @@ body.dark-theme {
 button, input, textarea, select { font: inherit; }
 a { color: inherit; }
 .hidden { display: none !important; }
+#login_nova_senha_campo[hidden] { display: none !important; }
 
 .app-shell {
   min-height: 100vh;
