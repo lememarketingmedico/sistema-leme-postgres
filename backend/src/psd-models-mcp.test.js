@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
 import { fillTexts, PSD_MODEL_TOOLS, renderProblem, runModelTool } from './psd-models-mcp.js';
 import { safeClaudeRedirect } from './calendar-mcp.js';
@@ -42,4 +43,19 @@ test('excluir e gravar exigem a permissão de escrita', () => {
 test('arquivo que não serve explica o motivo', async () => {
   const bytes = Buffer.alloc(40); bytes.write('8BPS'); bytes.writeUInt16BE(1, 4); bytes.writeUInt16BE(8, 22); bytes.writeUInt16BE(4, 24);
   await assert.rejects(runModelTool('inspect', {}, { 'file.psd': bytes }), /Salve o PSD em RGB/);
+});
+test('lê a letra esticada no painel Caractere e a medida da etiqueta', async () => {
+  const require = createRequire(import.meta.url), { createCanvas } = require('@napi-rs/canvas'), { initializeCanvas, writePsdBuffer } = require('ag-psd');
+  initializeCanvas(createCanvas);
+  const canvas = createCanvas(200, 60), ctx = canvas.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(10, 5, 180, 50);
+  const units = value => ({ units: 'Pixels', value });
+  const layer = (name, style) => ({ name, left: 100, top: 300, canvas, text: { text: 'Oi', transform: [1, 0, 0, 1, 100, 340], style: { font: { name: 'Fiona-Regular' }, fontSize: 100, autoLeading: false, leading: 80, fillColor: { r: 255, g: 255, b: 255 }, ...style } } });
+  const psd = writePsdBuffer({ width: 400, height: 500, children: [layer('Igual', { horizontalScale: 1.5, verticalScale: 1.5 }), layer('Larga', { horizontalScale: 1.5 }), layer('Normal', {}),
+    { name: 'Etiqueta', left: 20, top: 20, canvas, vectorFill: { type: 'color', color: { r: 33, g: 49, b: 83 } }, vectorMask: { paths: [] },
+      vectorOrigination: { keyDescriptorList: [{ keyOriginType: 1, keyOriginResolution: 72, keyOriginShapeBoundingBox: { left: units(20), top: units(21), right: units(220), bottom: units(81) } }] } }] });
+  const [same, wide, normal, tag] = (await runModelTool('inspect', {}, { 'file.psd': psd })).output.artboards[0].layers;
+  assert.equal(same.text.size, 150); assert.equal(same.text.line_height, 80); assert.equal(same.text.horizontal_stretch, undefined);
+  assert.equal(wide.text.size, 100); assert.equal(wide.text.horizontal_stretch, 1.5);
+  assert.equal(normal.text.size, 100); assert.deepEqual([normal.x, normal.y, normal.width, normal.height], [110, 305, 180, 50]);
+  assert.deepEqual(tag.shape.box, [20, 21, 200, 60]);
 });

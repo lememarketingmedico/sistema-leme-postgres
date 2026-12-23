@@ -40,6 +40,7 @@ text_layers: {name, content (exemplo real), font_postscript, size, color, x, y (
 - fixed:true para o que nunca muda (CRM, RQE, assinatura). min_size e max_lines dão folga a textos maiores; sem eles o limite é 80% do tamanho e as linhas do exemplo.
 - Alinhado ao centro, x e max_width formam a faixa: x = centro - max_width/2. Use a largura que a arte permite, não só a do texto de exemplo.
 - No PSD, y do texto é o "y" da camada. Se read_psd trouxer measured_size, prefira esse tamanho.
+- line_height menor que 80% do tamanho é aberto até 80% pelo gerador; dê height para isso. horizontal_stretch, faux_bold e faux_italic não são copiados: avise a pessoa.
 - Camada com mais de um estilo (styles): use highlights para cor diferente; para fonte diferente, separe em duas camadas.
 
 graphic_elements: {name, type rectangle|ellipse|line, x, y, width, height, color, gradient?, radius?, opacity?, blend_mode? normal|multiply, z, fit_text?}

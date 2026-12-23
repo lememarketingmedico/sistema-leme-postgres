@@ -105,27 +105,32 @@ function shapeOf(l){
  const f=l.vectorFill,out={kind:type||'forma livre'};
  if(f.type==='color')out.color=hex(f.color);
  else if(f.colorStops)out.gradient={type:f.style||'linear',angle:f.angle||0,scale:f.scale??1,stops:f.colorStops.map(s=>({at:Math.round(s.location*100),color:hex(s.color)}))};
- if(box&&(l.vectorOrigination.keyDescriptorList.length===1))out.box=[box.left,box.top,box.right-box.left,box.bottom-box.top].map(v=>v?.value);
+ if(box&&(l.vectorOrigination.keyDescriptorList.length===1)){const [l,t,r,b]=[box.left,box.top,box.right,box.bottom].map(v=>v?.value??0);out.box=[l,t,r-l,b-t].map(Math.round);}
  if(o?.keyOriginRRectRadii)out.radius=Math.round(o.keyOriginRRectRadii.topLeft?.value||0);
  if(l.vectorStroke?.strokeEnabled)out.stroke={width:l.vectorStroke.lineWidth?.value,color:l.vectorStroke.content?.color?hex(l.vectorStroke.content.color):undefined};
  return out;
 }
 function textOf(l,drawn){
  const t=l.text,runs=t.styleRuns?.length?t.styleRuns:null,first={...t.style,...runs?.[0]?.style},p={...t.paragraphStyle,...t.paragraphStyleRuns?.[0]?.style},m=t.transform||[1,0,0,1,0,0];
- const scale=Math.hypot(m[2],m[3])||1,size=(first.fontSize||12)*scale,font=first.font?.name||'';
+ const scale=Math.hypot(m[2],m[3])||1,
+  // O painel Caractere pode esticar a letra: o tamanho que se vê é o da fonte vezes a escala vertical.
+  size=(first.fontSize||12)*scale*(first.verticalScale||1),stretch=(first.horizontalScale||1)/(first.verticalScale||1),font=first.font?.name||'';
  const content=t.text.replace(/\r\n?|\u0003/g,'\n').replace(/\n+$/,'');
  const out={text:content,font_postscript:font,size:Math.round(size*10)/10,color:hex(first.fillColor),alignment:/center/.test(p.justification||'')?'center':/right/.test(p.justification||'')?'right':'left',
-  line_height:Math.round((first.autoLeading===false&&first.leading?first.leading*scale:size*(p.autoLeading||1.2))*10)/10,box:t.shapeType==='box'};
+  line_height:Math.round((first.autoLeading===false&&first.leading?first.leading*scale:(first.fontSize||12)*scale*(p.autoLeading||1.2))*10)/10,box:t.shapeType==='box'};
  if(first.tracking>0)out.tracking=Math.round(first.tracking);
  if(first.fontCaps===2)out.caps=true;
+ if(first.fauxBold)out.faux_bold=true;
+ if(first.fauxItalic)out.faux_italic=true;
+ if(Math.abs(stretch-1)>.02)out.horizontal_stretch=Math.round(stretch*100)/100;
  if(p.spaceAfter>0)out.space_after=Math.round(p.spaceAfter*scale*10)/10;
- if(runs?.length>1){let at=0;const parts=runs.map(r=>{const s=t.text.slice(at,at+r.length);at+=r.length;return {text:s.replace(/\r/g,' ').trim(),color:hex(r.style.fillColor||first.fillColor),font:r.style.font?.name||font,size:Math.round((r.style.fontSize||first.fontSize||12)*scale)};}).filter(x=>x.text);
+ if(runs?.length>1){let at=0;const parts=runs.map(r=>{const s=t.text.slice(at,at+r.length);at+=r.length;return {text:s.replace(/\r/g,' ').trim(),color:hex(r.style.fillColor||first.fillColor),font:r.style.font?.name||font,size:Math.round((r.style.fontSize||first.fontSize||12)*scale*(r.style.verticalScale||first.verticalScale||1))};}).filter(x=>x.text);
   if(new Set(parts.map(x=>x.color+x.font+x.size)).size>1)out.styles=parts;}
  // Com a fonte na biblioteca, confere o tamanho pela largura que o Photoshop desenhou.
  const family=fonts.get(font);
  if(family&&l.canvas&&!out.box){const [,ctx]=canvas(1,1);ctx.font=`${size}px "${family}"`;if(out.tracking)ctx.letterSpacing=size*out.tracking/1000+'px';
   const wide=Math.max(...(out.caps?content.toUpperCase():content).split('\n').map(s=>{const k=ctx.measureText(s.trim());return (k.actualBoundingBoxRight||0)+(k.actualBoundingBoxLeft||0);}));
-  if(wide>0){const real=Math.round(size*(drawn||l.right-l.left)/wide*10)/10;if(Math.abs(real-size)>size*.04)out.measured_size=real;}}
+  if(wide>0){const real=Math.round(size*(drawn||l.right-l.left)/wide/stretch*10)/10;if(Math.abs(real-size)>size*.04)out.measured_size=real;}}
  return out;
 }
 const NOT_COPIED={innerShadow:'sombra interna',outerGlow:'brilho externo',innerGlow:'brilho interno',bevel:'chanfro',satin:'acetinado',stroke:'traçado (efeito)',patternOverlay:'estampa'};

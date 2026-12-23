@@ -168,6 +168,7 @@ As tabelas são criadas ao iniciar. Nenhuma variável nova é obrigatória. `N8N
 - **PSD pronto vira modelo**: o Claude lê camadas, textos, fontes e cores do PSD, recorta logo e texturas em PNG, monta o JSON, confere a prévia com textos curtos e longos e cadastra.
 - **Vários modelos por cliente**, cada um com “quando usar”. O ChatGPT escolhe pela descrição e vê quantas publicações recentes já usaram cada modelo, para variar.
 - **Carrossel** agora serve para qualquer número de slides: capa, miolo que se repete e fechamento. `template_artboard` escolhe a prancheta de um slide.
+- **Leitura do PSD** (112.79.1): reconhece letra esticada no painel Caractere e mede a etiqueta.
 - **Desfazer**: alterar ou excluir um modelo guarda a versão anterior. Imagem excluída não volta.
 - Arquivos entram por endereço temporário de uso único (`/studio-upload/…`, 20 minutos). O PSD enviado fica guardado por 30 dias.
 - **LEME Studio**: a lista de modelos mostra “quando usar” e o botão **Ver modelo**.
