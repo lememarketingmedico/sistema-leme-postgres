@@ -138,3 +138,12 @@ As tabelas são criadas ao iniciar. Nenhuma variável nova é obrigatória. `N8N
   - termos buscados que subiram, caíram ou sumiram, e a mudança de posição de cada concorrente.
 - O botão **Analisar no ChatGPT** já pede essa comparação.
 - Ferramenta nova: clique em **Refresh** no plugin. Não precisa autorizar de novo.
+
+## V112.76 — Sistema leve no celular e PDF interno
+
+- **Publicações do dia**: marcar muda a tela na hora e nenhum botão fica bloqueado. Vários toques seguidos vão juntos ao servidor (`POST /api/publicacoes/status`), que grava só o status. Sem internet, tenta de novo e, se não der, volta como estava e avisa.
+- **Abertura e atualização**: a tela diz ao servidor a versão que tem e recebe só o que mudou (`POST /api/sincronizar`). Clientes e publicações ficam abertos na memória do navegador e são gravados com a tela parada.
+- **Arquivos**: saem comprimidos e ficam guardados no navegador até mudarem. O endereço leva a marca do conteúdo (`page-assets.js`), então versão nova aparece sozinha. O aviso em tempo real não é comprimido.
+- As rotas `/webhook/listar-*` e `/webhook/atualizar-publicacao` continuam iguais para o N8N.
+- **Google Business**: foto do cliente na lista e no topo da página.
+- **Analisar no ChatGPT** agora gera também o PDF interno (`create_internal_analysis_pdf`): conclusão, ações em ordem, meta, antes e agora, mês a mês, mapa, concorrentes e pendências. Os números vêm do sistema e o ChatGPT escreve só a leitura. Precisa de Refresh no plugin.

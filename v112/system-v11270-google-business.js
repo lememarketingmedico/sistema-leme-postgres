@@ -130,7 +130,9 @@ Analise o Google Business de ${name}: como ele evoluiu e como podemos melhorar.
 4. Ao lado, mostre o que foi feito em cada mês e o que parece ter ajudado.
 5. Compare com os concorrentes: quem subiu e quem caiu.
 6. Liste as ações em ordem de impacto e uma meta em número para o próximo mês.
-7. No fim, liste o que está pendente e pergunte por onde quero começar.`,
+7. Liste o que está pendente.
+8. Gere o PDF interno da Leme com essa análise e me dê o link. Ele é só para a nossa equipe: direto, com os comparativos e as decisões primeiro.
+9. No fim, pergunte por onde quero começar.`,
     replies: name => `${PLUGIN}
 
 Quero responder as avaliações sem resposta de ${name}.
@@ -369,14 +371,19 @@ Não publique nada antes de eu aprovar.`
     const target = box(gb.tab), needsLink = !item.linked && gb.tab !== 'radar';
     if (!needsLink && !target.loaded && !target.loading) setTimeout(() => load(gb.tab), 0);
     const count = item.unanswered ? ` <b>${item.unanswered}</b>` : '';
-    return `<header class="gbp-client-head"><div><h2>${e(item.name)}</h2><p>${item.linked ? `No Google: ${e(item.title)}` : 'Perfil do Google ainda não ligado'}</p></div>${needsLink ? '' : `<div class="gbp-actions">${item.linked ? chatButton('analyze', 'Analisar no ChatGPT') : ''}<button class="btn secondary small" data-gbp="refresh" ${target.loading ? 'disabled' : ''}>${target.loading ? 'Atualizando...' : 'Atualizar'}</button></div>`}</header>
+    return `<header class="gbp-client-head">${photo(item, 'md')}<div><h2>${e(item.name)}</h2><p>${item.linked ? `No Google: ${e(item.title)}` : 'Perfil do Google ainda não ligado'}</p></div>${needsLink ? '' : `<div class="gbp-actions">${item.linked ? chatButton('analyze', 'Analisar no ChatGPT') : ''}<button class="btn secondary small" data-gbp="refresh" ${target.loading ? 'disabled' : ''}>${target.loading ? 'Atualizando...' : 'Atualizar'}</button></div>`}</header>
       <div class="tabs gbp-tabs">${TABS.map(([key, label]) => `<button class="${gb.tab === key ? 'active' : ''}" aria-pressed="${gb.tab === key}" data-gbp="tab" data-value="${key}">${label}${key === 'reviews' ? count : ''}</button>`).join('')}</div>
       <div class="gbp-content">${needsLink ? linkPanel() : VIEWS[gb.tab]()}</div>`;
+  }
+  // A mesma foto da página de clientes. Quem não tem foto aparece com a inicial.
+  function photo(item, size = 'sm') {
+    const record = getClients().find(row => String(row.registro_id || row.id) === item.id);
+    return clientLogo(record || { nome_cliente: item.name }, size).replace(/ alt="[^"]*"/, ' alt=""');
   }
   function clientList() {
     const term = normalize(gb.search);
     return gb.overview.clients.filter(item => !term || normalize(item.name).includes(term)).map(item => `<button class="${item.id === gb.clientId ? 'active' : ''}" ${item.id === gb.clientId ? 'aria-current="true"' : ''} data-gbp="client" data-id="${a(item.id)}">
-      <span><strong>${e(item.name)}</strong><small>${!item.linked ? 'Perfil não ligado' : item.average ? `★ ${item.average.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} · ${number(item.total)} avaliações` : item.error ? 'Google não entregou' : item.synced_at ? 'Sem avaliações' : 'Ainda não conferido'}</small></span>
+      ${photo(item)}<span><strong>${e(item.name)}</strong><small>${!item.linked ? 'Perfil não ligado' : item.average ? `★ ${item.average.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} · ${number(item.total)} avaliações` : item.error ? 'Google não entregou' : item.synced_at ? 'Sem avaliações' : 'Ainda não conferido'}</small></span>
       ${item.unanswered ? `<b class="gbp-count" title="${item.unanswered} sem resposta">${item.unanswered}</b>` : ''}</button>`).join('') || '<p class="gbp-note">Nenhum cliente com esse nome.</p>';
   }
   function content() {

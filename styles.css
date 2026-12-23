@@ -2936,10 +2936,6 @@ body.dark-theme .kanban-drop-zone.drop-target-hover {
   box-shadow: 0 5px 16px rgba(24, 119, 78, .34);
 }
 
-.daily-publication-row.is-saving .published-toggle span {
-  animation: lemeToggleSaving .7s ease-in-out infinite alternate;
-}
-
 .daily-publication-row.is-published .daily-row-toggle span {
   animation: lemeTogglePop .34s ease;
 }
@@ -6475,18 +6471,7 @@ body.dark-theme .prompt-helper-box {
 }
 
 .daily-publication-row {
-  transform: translateZ(0);
-  will-change: transform, opacity, border-color, box-shadow;
-  backface-visibility: hidden;
-}
-
-.daily-publication-row.just-toggled {
-  border-color: rgba(32, 184, 122, .48);
-  box-shadow: 0 14px 30px rgba(32, 184, 122, .11);
-}
-
-.daily-publication-row.is-saving {
-  opacity: .88;
+  touch-action: manipulation;
 }
 
 .daily-toggle-wrap {
@@ -6528,7 +6513,7 @@ body.dark-theme .prompt-helper-box {
   color: #d9534f;
 }
 
-.daily-publication-row.is-saving .daily-save-feedback:not(.is-ok):not(.is-error)::after {
+.daily-save-feedback.is-visible:not(.is-ok):not(.is-error)::after {
   content: '';
   width: 4px;
   height: 4px;

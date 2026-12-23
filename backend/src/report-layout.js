@@ -19,6 +19,7 @@ const CHANNELS = {
   local_radar: { name: 'Local Radar', color: '#12a594', icon: RADAR_ICON },
   site_analytics: { name: 'Site', color: '#6b5bd2', icon: SITE_ICON }
 };
+export { FONT, LOGO, esc, has, num };
 const MONTHS = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);

@@ -1,10 +1,11 @@
 // Google Business no ChatGPT: lê tudo do perfil, roda o Local Radar e compara com concorrentes.
-// Também aponta o que falta fazer e gera o PDF com sugestões de resposta para o cliente aprovar.
+// Também aponta o que falta fazer e gera dois PDFs: as sugestões de resposta, para o cliente aprovar, e a análise interna da equipe.
 // Publica só o que a pessoa aprovou: na lista que abre na conversa ou citando os números no chat.
 import crypto from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { GOOGLE_MCP_URL } from './calendar-mcp.js';
 import { ACCOUNT_PROBLEMS, buildLocalPost, needsReply, replyBody } from './google-business.js';
+import { buildInternalHtml } from './internal-report.js';
 import { buildRepliesHtml } from './report-layout.js';
 
 const text = value => String(value ?? '').trim();
@@ -33,6 +34,7 @@ const withScreen = opening => ({ ui: { resourceUri: SCREEN_URI }, 'openai/output
 // Só a lista chama: o modelo nem vê estas ferramentas.
 const ONLY_SCREEN = { ui: { visibility: ['app'] }, 'openai/widgetAccessible': true, 'openai/visibility': 'private' };
 const SUGGESTIONS = { type: 'array', minItems: 1, maxItems: REPLIES_MAX, items: { type: 'object', required: ['review_id', 'reply'], additionalProperties: false, properties: { review_id: { type: 'string', description: 'id vindo de get_google_business_reviews.' }, reply: { type: 'string', description: 'Resposta pronta, escrita como o próprio perfil.' } } } };
+const LINES = { type: 'array', maxItems: 7, items: { type: 'string', maxLength: 200 } };
 const NUMBERS = { type: 'array', maxItems: 150, items: { type: 'integer', minimum: 1 } };
 
 export const GOOGLE_BUSINESS_TOOLS = [
@@ -42,6 +44,18 @@ export const GOOGLE_BUSINESS_TOOLS = [
   tool('get_google_business_evolution', 'Evolução do cliente ao longo do tempo, a partir dos relatórios já guardados: compara as últimas análises do Local Radar feitas com a mesma busca (posição, mapa e concorrentes), os insights mês a mês, avaliações novas, respostas, postagens e fotos por mês, e os termos buscados que subiram ou caíram. Não roda análise nova nem gera custo.', {
     client: CLIENT, analyses: { type: 'integer', minimum: 2, maximum: 40, description: 'Quantas análises do Local Radar comparar. Padrão: 20.' }
   }),
+  tool('create_internal_analysis_pdf', 'Gera o PDF INTERNO da LEME com a análise do cliente: resumo, ações em ordem, meta, comparação entre antes e agora, mês a mês, mapa, concorrentes e pendências. Os números, tabelas e gráficos vêm do sistema; você envia só a leitura, em frases curtas. É para a equipe, não para o cliente. Devolve um link para baixar. Use depois de analisar.', {
+    client: CLIENT,
+    headline: { type: 'string', maxLength: 170, description: 'A conclusão em uma frase direta, com o número principal.' },
+    better: { ...LINES, description: 'O que melhorou, com o número de antes e o de agora. Uma frase por item.' },
+    worse: { ...LINES, description: 'O que piorou ou ficou parado, com o número. Uma frase por item.' },
+    actions: { type: 'array', minItems: 1, maxItems: 8, description: 'Em ordem de impacto.', items: { type: 'object', required: ['what', 'why', 'impact'], additionalProperties: false, properties: {
+      what: { type: 'string', maxLength: 140, description: 'O que fazer, começando por verbo.' }, why: { type: 'string', maxLength: 240, description: 'O número ou fato que justifica.' }, impact: { type: 'string', enum: ['alto', 'medio', 'baixo'] }
+    } } },
+    goal: { type: 'object', required: ['metric', 'from', 'to'], additionalProperties: false, description: 'Meta do próximo mês.', properties: {
+      metric: { type: 'string', maxLength: 80 }, from: { type: 'string', maxLength: 16, description: 'Número de hoje.' }, to: { type: 'string', maxLength: 16, description: 'Número da meta.' }
+    } }
+  }, { required: ['client', 'headline', 'actions'], readOnly: false }),
   tool('get_google_business_profile', 'Dados do perfil no Google: categorias, descrição, serviços, horários, telefone, site, atributos e a lista do que falta preencher.', { client: CLIENT }),
   tool('get_google_business_reviews', 'Avaliações com id, texto, estrelas, data e resposta, mais o resumo: distribuição de notas, avaliações por mês, taxa e tempo de resposta.', {
     client: CLIENT,
@@ -107,6 +121,7 @@ export const INSTRUCTIONS = `Google Business dos clientes da agência LEME, todo
 Como trabalhar:
 - Análise ou relatório geral: use analyze_google_business, depois get_google_business_evolution e compare_with_competitors. Aprofunde com as outras ferramentas se precisar.
 - Evolução: diga o que cresceu, o que caiu e o que ficou parado, com o número do começo e o de agora. Compare com o mesmo período do ano anterior quando houver, porque a procura muda ao longo do ano. Ao lado, mostre o que foi feito em cada mês. Fazer algo e o número subir depois é um indício, não uma prova: diga assim. Com poucas análises, avise que ainda é cedo para concluir.
+- PDF interno: quando pedirem, ou quando a análise terminar, chame create_internal_analysis_pdf com a sua leitura e entregue o download_url como link clicável. Ele é da equipe da LEME: seja franco, direto e curto, e diga para não mandar ao cliente. Não repita nele números que você não recebeu.
 - Para comparar com o passado, não rode Local Radar novo: use os que já existem.
 - "O que falta fazer" ou "o que está pendente": use get_pending_actions.
 - Sugestões de resposta: leia com get_google_business_reviews, status=without_suggestion e limit=40, escreva uma resposta para cada uma e guarde com save_reply_suggestions. Repita até still_without_suggestion ser 0. No chat, mostre só um resumo e as críticas com a sugestão.
@@ -592,6 +607,26 @@ export function registerGoogleBusinessMcp(deps) {
     return { download_url: new URL(saved.path, GOOGLE_MCP_URL).toString(), file_name: name, suggestions: list.length, still_without_suggestion: Math.max(0, data.unanswered - list.length), link_valid_days: saved.days, next_step: 'Mostre o download_url como link. Quando o cliente responder, abra a lista com open_reply_approval, informando os números aprovados.' };
   }
 
+  // PDF da equipe: a leitura vem da conversa e os números são lidos de novo do sistema.
+  async function internalPdf(client, args, key) {
+    const line = (value, max) => text(value).replace(/\s+/g, ' ').slice(0, max), lines = value => (Array.isArray(value) ? value : []).map(item => line(item, 200)).filter(Boolean).slice(0, 7);
+    const actions = (Array.isArray(args.actions) ? args.actions : []).map(item => ({ what: line(item?.what, 140), why: line(item?.why, 240), impact: ['alto', 'medio', 'baixo'].includes(item?.impact) ? item.impact : 'medio' })).filter(item => item.what).slice(0, 8);
+    const analysis = { headline: line(args.headline, 170), better: lines(args.better), worse: lines(args.worse), actions };
+    if (!analysis.headline || !actions.length) stop('Envie headline e pelo menos uma ação.');
+    if (args.goal) analysis.goal = { metric: line(args.goal.metric, 80), from: line(args.goal.from, 16), to: line(args.goal.to, 16) };
+    if (analysis.goal && !(analysis.goal.metric && analysis.goal.to)) delete analysis.goal;
+    const [data, reviewData, pending, scans] = await Promise.all([evolution(client), part(google.readReviews(client)), part(pendingFor(client)), lastScans(client, 1)]);
+    const rated = scans[0] ? await part(radar.withRatings(scans[0])) : null;
+    const html = buildInternalHtml({
+      clientName: client.name, date: day(now()), analysis, evolution: data, snapshot: { average: reviewData.average, total: reviewData.total, unanswered: reviewData.unanswered },
+      ratings: rated && !rated.unavailable ? radarView(rated).competitors : [], pending: pending.pending || []
+    });
+    const file = await renderPdf(html, client.id, 'interno');
+    const name = `INTERNO - Google Business - ${client.name.replace(/[^\p{L}\p{N} .-]/gu, '').trim() || 'Cliente'} - ${day(now()).replace(/\//g, '-')}.pdf`;
+    const saved = await google.saveDocument(client, name, file, who(key));
+    return { download_url: new URL(saved.path, GOOGLE_MCP_URL).toString(), file_name: name, link_valid_days: saved.days, internal_only: true, ...(data.unavailable_parts ? { unavailable_parts: data.unavailable_parts } : {}), next_step: 'Mostre o download_url como link e lembre que o PDF é interno, não é para o cliente.' };
+  }
+
   // O que a lista mostra. Vale para respostas e para postagens.
   async function approvalView(client, kind) {
     const head = { kind, client: client.name, google_name: client.title || client.name };
@@ -685,14 +720,14 @@ export function registerGoogleBusinessMcp(deps) {
     return {
       profile: profileData, reviews: { ...reviewData, critical_reviews: critical.reviews || [] }, posts: postData.posts ? { ...postData, posts: postData.posts.slice(0, 8) } : postData,
       photos: photoSummary, insights: insightData, local_radar: radarData,
-      next_steps: 'Para ver a evolução nos relatórios anteriores, chame get_google_business_evolution. Para comparar com concorrentes, chame compare_with_competitors. Para ver a qualidade das fotos, get_google_business_photos.'
+      next_steps: 'Para ver a evolução nos relatórios anteriores, chame get_google_business_evolution. Para comparar com concorrentes, chame compare_with_competitors. No fim, gere o PDF da equipe com create_internal_analysis_pdf. Para ver a qualidade das fotos, get_google_business_photos.'
     };
   }
 
   const actions = {
     analyze_google_business: analyze, get_google_business_evolution: evolution, get_google_business_profile: profile, get_google_business_reviews: reviews, get_google_business_posts: posts, get_google_business_photos: photos,
     get_google_business_insights: insights, get_local_radar: radarResult, run_local_radar: runRadar, compare_with_competitors: competitors,
-    get_pending_actions: pendingFor, create_reply_suggestions_pdf: repliesPdf, save_reply_suggestions: saveReplies, save_post_suggestions: savePosts, publish_approved: publishByNumber,
+    get_pending_actions: pendingFor, create_reply_suggestions_pdf: repliesPdf, create_internal_analysis_pdf: internalPdf, save_reply_suggestions: saveReplies, save_post_suggestions: savePosts, publish_approved: publishByNumber,
     open_reply_approval: (client, args, key) => openApproval(client, 'replies', args, key), open_post_approval: (client, args, key) => openApproval(client, 'posts', args, key)
   };
   async function callTool(name, args = {}, key) {
@@ -710,6 +745,6 @@ export function registerGoogleBusinessMcp(deps) {
     return { client: about(client), ...await actions[name](client, args, key) };
   }
 
-  mountMcp({ path: '/mcp/google-business', resource: GOOGLE_MCP_URL, serverInfo: { name: 'leme-google-business', version: '1.1.0' }, instructions: INSTRUCTIONS, tools: GOOGLE_BUSINESS_TOOLS, callTool, screens: [{ uri: SCREEN_URI, family: SCREEN_FAMILY, name: 'Lista de aprovação', html: SCREEN, description: 'Lista em que a pessoa confere, marca e publica respostas ou postagens no Google.' }] });
+  mountMcp({ path: '/mcp/google-business', resource: GOOGLE_MCP_URL, serverInfo: { name: 'leme-google-business', version: '1.2.0' }, instructions: INSTRUCTIONS, tools: GOOGLE_BUSINESS_TOOLS, callTool, screens: [{ uri: SCREEN_URI, family: SCREEN_FAMILY, name: 'Lista de aprovação', html: SCREEN, description: 'Lista em que a pessoa confere, marca e publica respostas ou postagens no Google.' }] });
   return { callTool };
 }

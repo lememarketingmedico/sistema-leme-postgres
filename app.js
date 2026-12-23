@@ -161,7 +161,17 @@ const MONTHS_PT = ['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho'
 const WEEK_DAYS = ['Domingo','Segunda','Terça','Quarta','Quinta','Sexta','Sábado'];
 const WEEK_SHORT = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
 
+// Listas pequenas: vêm inteiras quando a versão muda.
+const SMALL_SYNC_TABLES = {
+  [STORAGE_KEYS.collaborators]: 'colaboradores',
+  [STORAGE_KEYS.lemeProfile]: 'leme_profile',
+  [STORAGE_KEYS.events]: 'eventos',
+  [STORAGE_KEYS.paidTraffic]: 'trafego_pago',
+  [STORAGE_KEYS.promptTemplates]: 'prompt_templates'
+};
 let isSyncingFromN8n = false;
+let queuedSync = null;
+let lastRenderedDay = '';
 let lastN8nAutoSync = 0;
 let n8nAutoSyncInterval = null;
 let realtimeEventSource = null;
@@ -183,14 +193,12 @@ function releasePublicationMutation(id, delay = 2200) {
   }, delay);
 }
 
-function mergeProtectedPublications(remotePosts) {
-  const now = Date.now();
-  for (const [id, item] of publicationMutationCache) if (item.expiresAt <= now) publicationMutationCache.delete(id);
-  if (!publicationMutationCache.size) return remotePosts;
-  const merged = remotePosts.map(post => publicationMutationCache.get(String(post.registro_id || post.id || ''))?.post || post);
-  const ids = new Set(merged.map(post => String(post.registro_id || post.id || '')));
-  for (const [id, item] of publicationMutationCache) if (!ids.has(id)) merged.push(item.post);
-  return merged;
+// Publicação com alteração a caminho do servidor: a versão da tela vale mais que a recebida.
+function isPublicationProtected(id) {
+  if (dailyPublicationPendingIds.has(id)) return true;
+  const item = publicationMutationCache.get(id);
+  if (item && item.expiresAt <= Date.now()) publicationMutationCache.delete(id);
+  return publicationMutationCache.has(id);
 }
 let state = {
   view: 'dashboard',
@@ -698,7 +706,130 @@ function load(key, fallback) {
   if (!raw) return fallback;
   try { return JSON.parse(raw); } catch (e) { return fallback; }
 }
-function save(key, value) { localStorage.setItem(key, JSON.stringify(value)); }
+function save(key, value) {
+  forgetSmallVersion(key);
+  localStorage.setItem(key, JSON.stringify(value));
+}
+
+// Clientes e publicações somam vários MB. Ficam abertos na memória: antes cada consulta relia e regravava
+// tudo no aparelho, e era isso que travava a tela. A gravação acontece depois, com a tela parada.
+const BIG_STORES = { [STORAGE_KEYS.clients]: 'clientes', [STORAGE_KEYS.posts]: 'publicacoes' };
+const SMALL_VERSIONS_KEY = 'lemeflow_sync_versoes_v1';
+const bigStores = new Map();
+let bigStoresOff = false;
+
+const recordId = row => String(row?.registro_id || row?.id || '');
+
+function cloneRecord(row) {
+  const copy = { ...row };
+  for (const key in copy) if (copy[key] && typeof copy[key] === 'object') copy[key] = JSON.parse(JSON.stringify(copy[key]));
+  return copy;
+}
+
+function sameRecord(left, right) {
+  const keys = Object.keys(right);
+  if (keys.length !== Object.keys(left).length) return false;
+  return keys.every(key => left[key] === right[key] ||
+    (left[key] && right[key] && typeof right[key] === 'object' && JSON.stringify(left[key]) === JSON.stringify(right[key])));
+}
+
+function openBigStore(key) {
+  if (bigStores.has(key)) return bigStores.get(key);
+  const raw = localStorage.getItem(key);
+  let rows = null;
+  try { rows = raw ? JSON.parse(raw) : null; } catch {}
+  if (!Array.isArray(rows)) rows = null;
+  const known = load(`${key}_sync`, null);
+  // As marcas só valem para o texto exato com que foram gravadas.
+  const valid = Boolean(rows && known?.tamanho === raw.length);
+  const store = { rows, versao: valid ? known.versao || '' : '', marcas: valid ? known.marcas || {} : {}, conferir: new Set(), durante: null, timer: null };
+  bigStores.set(key, store);
+  return store;
+}
+
+function readBigStore(key) {
+  const { rows } = openBigStore(key);
+  return rows ? rows.map(cloneRecord) : null;
+}
+
+// Mudança feita nesta tela: guarda na hora e anota o que precisa ser conferido com o servidor.
+function writeBigStore(key, list) {
+  const store = openBigStore(key), rows = list.map(cloneRecord);
+  const before = new Map((store.rows || []).map(row => [recordId(row), row]));
+  const note = id => { store.conferir.add(id); store.durante?.add(id); };
+  rows.forEach(row => {
+    const id = recordId(row), old = before.get(id);
+    before.delete(id);
+    if (!old || !sameRecord(old, row)) note(id);
+  });
+  before.forEach((_, id) => note(id));
+  store.rows = rows;
+  scheduleBigStoreSave(key);
+}
+
+function scheduleBigStoreSave(key) {
+  const store = openBigStore(key);
+  clearTimeout(store.timer);
+  store.timer = setTimeout(() => {
+    if (window.requestIdleCallback) requestIdleCallback(() => store.timer && persistBigStore(key), { timeout: 5000 });
+    else persistBigStore(key);
+  }, 3000);
+}
+
+function persistBigStore(key) {
+  const store = bigStores.get(key);
+  if (!store?.rows || bigStoresOff) return;
+  clearTimeout(store.timer);
+  store.timer = null;
+  const put = rows => {
+    const raw = JSON.stringify(rows), marcas = {};
+    rows.forEach(row => { const id = recordId(row); if (store.marcas[id] && !store.conferir.has(id)) marcas[id] = store.marcas[id]; });
+    localStorage.removeItem(`${key}_sync`);
+    localStorage.setItem(key, raw);
+    localStorage.setItem(`${key}_sync`, JSON.stringify({
+      tamanho: raw.length,
+      versao: rows === store.rows && !store.conferir.size ? store.versao : '',
+      marcas
+    }));
+  };
+  try {
+    put(store.rows);
+  } catch {
+    // Sem espaço no navegador: guarda só o período recente. O resto volta do servidor na próxima abertura.
+    const since = formatDate(addDays(new Date(), -60));
+    try { put(store.rows.filter(row => !row.data_publicacao || String(row.data_publicacao) >= since)); }
+    catch (error) { console.warn('Sem espaço para guardar os dados neste navegador.', error); }
+  }
+}
+
+function persistPendingStores() {
+  bigStores.forEach((store, key) => { if (store.timer) persistBigStore(key); });
+}
+
+function resetLocalData() {
+  bigStoresOff = true;
+  localStorage.clear();
+  location.reload();
+}
+
+function forgetSmallVersion(key) {
+  const table = SMALL_SYNC_TABLES[key];
+  if (!table) return;
+  const versions = load(SMALL_VERSIONS_KEY, {});
+  if (!versions[table]) return;
+  delete versions[table];
+  localStorage.setItem(SMALL_VERSIONS_KEY, JSON.stringify(versions));
+}
+
+window.addEventListener('pagehide', persistPendingStores);
+document.addEventListener('visibilitychange', () => { if (document.hidden) persistPendingStores(); });
+// Outra aba gravou dados mais novos: esta relê, a não ser que tenha alteração própria para guardar.
+window.addEventListener('storage', event => {
+  const key = Object.keys(BIG_STORES).find(item => event.key === item || event.key === `${item}_sync`);
+  const store = key && bigStores.get(key);
+  if (store && !store.timer && !store.conferir.size && !store.durante) bigStores.delete(key);
+});
+
 function uid() { return crypto.randomUUID(); }
 
 function getCollaborators() {
@@ -710,21 +841,16 @@ function getCollaborators() {
     ];
     save(STORAGE_KEYS.collaborators, data);
   }
-  // A senha nunca fica guardada no navegador nem é reenviada ao salvar outros dados.
-  data = data.map(({ senha, ...c }) => {
-    return {
-      ...c,
-      usuario: c.usuario || c.nome || '',
-      status: c.status || 'Ativo'
-    };
-  });
-  save(STORAGE_KEYS.collaborators, data);
-  return data;
+  return data.map(prepareCollaborator);
 }
-function setCollaborators(list) { save(STORAGE_KEYS.collaborators, list); }
+// A senha nunca fica guardada no navegador nem é reenviada ao salvar outros dados.
+function prepareCollaborator({ senha, ...c }) {
+  return { ...c, usuario: c.usuario || c.nome || '', status: c.status || 'Ativo' };
+}
+function setCollaborators(list) { save(STORAGE_KEYS.collaborators, list.map(prepareCollaborator)); }
 
 function getClients() {
-  let data = load(STORAGE_KEYS.clients, null);
+  let data = readBigStore(STORAGE_KEYS.clients);
   if (!data) {
     const cols = getCollaborators();
     data = [
@@ -762,16 +888,14 @@ function getClients() {
         created_at: new Date().toISOString(), updated_at: new Date().toISOString()
       }
     ];
-    save(STORAGE_KEYS.clients, data);
-  } else {
-    const cols = getCollaborators();
-    const fallbackId = cols[0]?.id || '';
-    data = data.map(c => ({ ...c, responsavel_id: c.responsavel_id || fallbackId }));
-    save(STORAGE_KEYS.clients, data);
+    setClients(data);
+  } else if (data.some(client => !client.responsavel_id)) {
+    const fallbackId = getCollaborators()[0]?.id || '';
+    data.forEach(client => { client.responsavel_id = client.responsavel_id || fallbackId; });
   }
   return data;
 }
-function setClients(data) { save(STORAGE_KEYS.clients, data); }
+function setClients(data) { writeBigStore(STORAGE_KEYS.clients, data); }
 
 function normalizeWeeklyPostsCount(value, fallback = 3) {
   const count = Number(value);
@@ -849,7 +973,7 @@ function getPublicationClients() {
 }
 
 function getPosts() {
-  let data = load(STORAGE_KEYS.posts, null);
+  let data = readBigStore(STORAGE_KEYS.posts);
   if (!data) {
     const clients = getClients();
     const cols = getCollaborators();
@@ -872,20 +996,15 @@ function getPosts() {
         created_at: new Date().toISOString(), updated_at: new Date().toISOString()
       }
     ];
-    save(STORAGE_KEYS.posts, data);
-  } else {
+    setPosts(data);
+  } else if (data.some(post => !post.responsavel_id)) {
     const clients = getClients();
-    data = data.map(p => {
-      const client = clients.find(c => c.id === p.cliente_id);
-      return { ...p, responsavel_id: p.responsavel_id || client?.responsavel_id || '' };
-    });
-    save(STORAGE_KEYS.posts, data);
+    data.forEach(post => { post.responsavel_id = post.responsavel_id || clients.find(client => client.id === post.cliente_id)?.responsavel_id || ''; });
   }
-  data = data.map(p => ({ ...p, status: normalizeSystemStatus(p.status) }));
-  save(STORAGE_KEYS.posts, data);
+  data.forEach(post => { post.status = normalizeSystemStatus(post.status); });
   return data;
 }
-function setPosts(data) { save(STORAGE_KEYS.posts, data.map(p => ({ ...p, status: normalizeSystemStatus(p.status) }))); }
+function setPosts(data) { writeBigStore(STORAGE_KEYS.posts, data.map(p => ({ ...p, status: normalizeSystemStatus(p.status) }))); }
 
 function getEvents() {
   let data = load(STORAGE_KEYS.events, null);
@@ -1581,14 +1700,19 @@ function startN8nAutoSync() {
 function runInitialN8nSync() {
   setTimeout(() => {
     maybeAutoSyncFromN8n({ force: true, silent: true });
-  }, 600);
+  }, 60);
 }
 
 function isCrmRealtimeEntity(entity) {
   return String(entity || '').startsWith('crm_');
 }
 
+const SYNC_TABLES = [...Object.values(BIG_STORES), ...Object.values(SMALL_SYNC_TABLES)];
+const realtimeTables = new Set();
+
 function scheduleRealtimeDataSync(entity = '') {
+  // Avisos de outras áreas (Studio, comentários, integrações) não mudam as listas desta sincronização.
+  if (entity && !isCrmRealtimeEntity(entity) && !SYNC_TABLES.includes(entity)) return;
   if (String(entity || '') === 'publicacoes' && (dailyPublicationPendingIds.size || publicationMutationCache.size)) {
     pendingRealtimeSync = true;
     pendingRealtimeEntity = 'publicacoes';
@@ -1601,19 +1725,22 @@ function scheduleRealtimeDataSync(entity = '') {
   }
 
   if (realtimeSyncTimer) clearTimeout(realtimeSyncTimer);
+  if (entity) realtimeTables.add(entity); else SYNC_TABLES.forEach(table => realtimeTables.add(table));
 
   realtimeSyncTimer = setTimeout(async () => {
     realtimeSyncTimer = null;
+    const entities = [...realtimeTables], tables = entities.filter(item => !isCrmRealtimeEntity(item));
+    realtimeTables.clear();
 
     try {
-      if (isCrmRealtimeEntity(entity)) {
+      if (entities.some(isCrmRealtimeEntity)) {
         if (typeof window.crmSyncFromN8n === 'function') {
           await window.crmSyncFromN8n({ silent: true, render: true, force: true });
         }
-        return;
+        if (!tables.length) return;
       }
 
-      await syncFromN8n({ silent: true, render: true, force: true });
+      await syncFromN8n({ silent: true, render: true, force: true, tables });
     } catch (error) {
       console.error('Erro no tempo real:', error);
     }
@@ -1744,9 +1871,26 @@ function calendarStatusLabel(status) {
 
 function clientName(id) { return getCalendarClientById(id)?.nome_cliente || 'Cliente removido'; }
 
+// As fotos ficam salvas dentro do cadastro. O endereço curto evita repetir centenas de KB em cada linha da tela.
+const logoAddresses = new Map();
+function logoAddress(source) {
+  const value = String(source || '');
+  if (value.length < 2000 || !value.startsWith('data:image/')) return value;
+  if (logoAddresses.has(value)) return logoAddresses.get(value);
+  let address = value;
+  try {
+    const comma = value.indexOf(','), head = value.slice(5, comma), body = value.slice(comma + 1);
+    const text = head.endsWith(';base64') ? atob(body) : decodeURIComponent(body);
+    const bytes = head.endsWith(';base64') ? Uint8Array.from(text, char => char.charCodeAt(0)) : text;
+    address = URL.createObjectURL(new Blob([bytes], { type: head.split(';')[0] }));
+  } catch {}
+  logoAddresses.set(value, address);
+  return address;
+}
+
 function clientLogo(client, size = 'sm') {
   if (!client?.logo_url) return `<span class="client-avatar ${size}">${escapeHtml((client?.nome_cliente || '?').trim().charAt(0).toUpperCase())}</span>`;
-  return `<img class="client-logo ${size}" src="${escapeAttr(client.logo_url)}" alt="Logo ${escapeAttr(client.nome_cliente || 'cliente')}">`;
+  return `<img class="client-logo ${size}" src="${escapeAttr(logoAddress(client.logo_url))}" alt="Logo ${escapeAttr(client.nome_cliente || 'cliente')}">`;
 }
 
 function clientNameWithLogo(clientId, size = 'sm') {
@@ -1937,27 +2081,14 @@ async function maybeWebhook(type, payload) {
   }
 }
 
-async function fetchN8nList(url, payload = {}) {
-  if (!url) return null;
-
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: authHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify(payload)
-  });
-
-  if (await handleAuthResponse(res)) return [];
-  if (!res.ok) throw new Error(`Webhook de leitura respondeu ${res.status}`);
-
-  const data = await res.json();
-
-  if (Array.isArray(data)) return data;
-  if (Array.isArray(data.data)) return data.data;
-  if (Array.isArray(data.items)) return data.items;
-  if (Array.isArray(data.rows)) return data.rows;
-  if (data.data && Array.isArray(data.data.rows)) return data.data.rows;
-
-  return [];
+async function requestSync(tabelas) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 60000);
+  try {
+    return (await fetchApiJson('/api/sincronizar', { method: 'POST', body: JSON.stringify({ tabelas }), signal: controller.signal })).tabelas || {};
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 
@@ -2187,6 +2318,118 @@ function dataActuallyChanged(currentValue, nextValue) {
   }
 }
 
+const SYNC_READERS = [
+  { table: 'colaboradores', webhook: 'listCollaboratorsWebhook', label: 'colaboradores', key: STORAGE_KEYS.collaborators,
+    read: () => getCollaborators(), write: next => setCollaborators(next), prepare: rows => rows.map(row => prepareCollaborator(normalizeRemoteCollaborator(row))) },
+  { table: 'clientes', webhook: 'listClientsWebhook', label: 'clientes', key: STORAGE_KEYS.clients, big: true, normalize: row => normalizeRemoteClient(row) },
+  { table: 'publicacoes', webhook: 'listPublicationsWebhook', label: 'publicações', key: STORAGE_KEYS.posts, big: true, normalize: row => normalizeRemotePost(row) },
+  { table: 'leme_profile', webhook: 'listLemeProfileWebhook', label: 'informações da LEME', key: STORAGE_KEYS.lemeProfile,
+    read: () => getLemeProfile(), write: next => setLemeProfile(next), prepare: rows => rows[0] ? normalizeRemoteLemeProfile(rows[0]) : null },
+  { table: 'eventos', webhook: 'listEventsWebhook', label: 'eventos', key: STORAGE_KEYS.events,
+    read: () => getEvents(), write: next => setEvents(next), prepare: rows => rows.map(normalizeRemoteEvent).filter(event => event.data) },
+  { table: 'trafego_pago', webhook: 'listTrafficWebhook', label: 'tráfego', key: STORAGE_KEYS.paidTraffic,
+    read: () => getPaidTrafficRecords(), write: next => setPaidTrafficRecords(next), prepare: prepareRemoteTraffic },
+  { table: 'prompt_templates', webhook: 'listPromptTemplatesWebhook', label: 'prompts', key: STORAGE_KEYS.promptTemplates,
+    read: () => getPromptTemplates(), write: next => setPromptTemplates(next),
+    prepare: rows => rows.map(normalizeRemotePromptTemplate).sort((a, b) =>
+      Number(a.ordem || 0) - Number(b.ordem || 0) || String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR')) }
+];
+
+function prepareRemoteTraffic(rows) {
+  const next = {};
+  rows.forEach(row => {
+    const month = row.mes_referencia || row.month || '';
+    const clientId = row.cliente_id || '';
+    if (!month || !clientId) return;
+    next[`${month}__${clientId}`] = {
+      active: ['true', 'sim', 'ativo', '1'].includes(String(row.ativo).toLowerCase()),
+      observation: row.observacoes || row.observacao || row.observation || '',
+      value: row.valor || row.valor_trafego || ''
+    };
+  });
+  return next;
+}
+
+// Diz ao servidor a versão que esta tela tem e recebe só a diferença. Devolve se algo mudou de verdade.
+async function syncTables(readers) {
+  const big = readers.filter(reader => reader.big), versions = load(SMALL_VERSIONS_KEY, {});
+  const ask = {};
+  readers.filter(reader => !reader.big).forEach(reader => { ask[reader.table] = { versao: versions[reader.table] || '' }; });
+  big.forEach(reader => {
+    const store = openBigStore(reader.key), hasMarks = Object.keys(store.marcas).length > 0;
+    store.durante = new Set();
+    ask[reader.table] = {
+      parcial: true,
+      versao: store.versao,
+      conferir: [...store.conferir],
+      ...(!store.versao && hasMarks ? { mapa: store.marcas } : {})
+    };
+  });
+
+  try {
+    const answer = await requestSync(ask);
+    const again = big.filter(reader => answer[reader.table]?.precisa_mapa);
+    if (again.length) {
+      Object.assign(answer, await requestSync(Object.fromEntries(again.map(reader =>
+        [reader.table, { ...ask[reader.table], mapa: openBigStore(reader.key).marcas }]))));
+    }
+
+    let changed = false;
+    readers.forEach(reader => {
+      const data = answer[reader.table];
+      if (!data) return;
+      if (reader.big) {
+        if (applyBigSync(reader, data)) changed = true;
+        return;
+      }
+      if (data.igual) return;
+      const next = reader.prepare(data.linhas || []);
+      if (next && dataActuallyChanged(reader.read(), next)) {
+        reader.write(next);
+        changed = true;
+      }
+      localStorage.setItem(SMALL_VERSIONS_KEY, JSON.stringify({ ...load(SMALL_VERSIONS_KEY, {}), [reader.table]: data.versao }));
+    });
+    return changed;
+  } finally {
+    big.forEach(reader => { openBigStore(reader.key).durante = null; });
+  }
+}
+
+function applyBigSync(reader, data) {
+  const store = openBigStore(reader.key);
+  if (data.igual) return false;
+
+  // O que mudou aqui enquanto a resposta vinha, ou ainda está sendo salvo, fica como está e é conferido depois.
+  const keep = id => store.durante?.has(id) || (reader.table === 'publicacoes' && isPublicationProtected(id));
+  const current = new Map((store.rows || []).map(row => [recordId(row), row]));
+  const received = new Map(), kept = new Set();
+  let changed = !store.rows;
+
+  (data.linhas || []).forEach(raw => {
+    const row = reader.normalize(raw), id = recordId(row), old = current.get(id);
+    if (keep(id)) { kept.add(id); return; }
+    received.set(id, row);
+    if (!changed && (!old || dataActuallyChanged(old, row))) changed = true;
+  });
+
+  const removed = data.completo
+    ? [...current.keys()].filter(id => !received.has(id) && !keep(id))
+    : (data.removidos || []).filter(id => !keep(id));
+  if (removed.some(id => current.has(id))) changed = true;
+  const gone = new Set(removed);
+
+  store.marcas = data.completo ? {} : store.marcas;
+  Object.entries(data.marcas || {}).forEach(([id, mark]) => { if (!kept.has(id)) store.marcas[id] = mark; });
+  removed.forEach(id => { delete store.marcas[id]; });
+  // Mais recentes primeiro, como a lista sempre veio do servidor.
+  store.rows = [...received.values(), ...[...current].filter(([id]) => !received.has(id) && !gone.has(id)).map(([, row]) => row)];
+  store.versao = data.versao;
+  store.conferir = new Set([...(store.durante || []), ...kept]);
+  scheduleBigStoreSave(reader.key);
+  return changed;
+}
+
 async function syncFromN8n(options = {}) {
   const silent = !!options.silent;
   const shouldRender = options.render !== false;
@@ -2197,130 +2440,28 @@ async function syncFromN8n(options = {}) {
     return { ok: false, skipped: true, reason: 'editing' };
   }
 
-  if (isSyncingFromN8n) return { ok: false, skipped: true };
+  if (!getSessionToken()) return { ok: false, skipped: true };
+  if (isSyncingFromN8n) return queueSync(options);
 
   if (s.apiMode !== 'webhook') {
     if (!silent) toast('Ative o modo API própria / PostgreSQL nas configurações.');
     return { ok: false, skipped: true };
   }
 
-  const tasks = [];
-  const synced = [];
+  const wanted = SYNC_READERS.filter(reader => s[reader.webhook] && (!options.tables || options.tables.includes(reader.table)));
+  const synced = wanted.map(reader => reader.label);
   let changed = false;
 
-  if (s.listCollaboratorsWebhook) {
-    tasks.push(fetchN8nList(s.listCollaboratorsWebhook).then(rows => {
-      const next = rows.map(normalizeRemoteCollaborator);
-      if (dataActuallyChanged(getCollaborators(), next)) {
-        setCollaborators(next);
-        changed = true;
-      }
-      synced.push('colaboradores');
-    }));
-  }
-
-  if (s.listClientsWebhook) {
-    tasks.push(fetchN8nList(s.listClientsWebhook).then(rows => {
-      const next = rows.map(normalizeRemoteClient);
-      if (dataActuallyChanged(getClients(), next)) {
-        setClients(next);
-        changed = true;
-      }
-      synced.push('clientes');
-    }));
-  }
-
-  if (s.listPublicationsWebhook) {
-    tasks.push(fetchN8nList(s.listPublicationsWebhook).then(rows => {
-      const next = mergeProtectedPublications(rows.map(normalizeRemotePost));
-      if (dataActuallyChanged(getPosts(), next)) {
-        setPosts(next);
-        changed = true;
-      }
-      synced.push('publicações');
-    }));
-  }
-
-  if (s.listLemeProfileWebhook) {
-    tasks.push(fetchN8nList(s.listLemeProfileWebhook).then(rows => {
-      const remote = rows?.[0];
-      if (!remote) {
-        synced.push('informações da LEME');
-        return;
-      }
-
-      const next = normalizeRemoteLemeProfile(remote);
-      if (dataActuallyChanged(getLemeProfile(), next)) {
-        setLemeProfile(next);
-        changed = true;
-      }
-      synced.push('informações da LEME');
-    }));
-  }
-
-  if (s.listEventsWebhook) {
-    tasks.push(fetchN8nList(s.listEventsWebhook).then(rows => {
-      const next = rows.map(normalizeRemoteEvent).filter(event => event.data);
-      if (dataActuallyChanged(getEvents(), next)) {
-        setEvents(next);
-        changed = true;
-      }
-      synced.push('eventos');
-    }));
-  }
-
-  if (s.listTrafficWebhook) {
-    tasks.push(fetchN8nList(s.listTrafficWebhook).then(rows => {
-      const next = {};
-
-      rows.forEach(row => {
-        const month = row.mes_referencia || row.month || '';
-        const clientId = row.cliente_id || '';
-        if (!month || !clientId) return;
-
-        next[`${month}__${clientId}`] = {
-          active: ['true', 'sim', 'ativo', '1'].includes(String(row.ativo).toLowerCase()),
-          observation: row.observacoes || row.observacao || row.observation || '',
-          value: row.valor || row.valor_trafego || ''
-        };
-      });
-
-      if (dataActuallyChanged(getPaidTrafficRecords(), next)) {
-        setPaidTrafficRecords(next);
-        changed = true;
-      }
-
-      synced.push('tráfego');
-    }));
-  }
-
-
-  if (s.listPromptTemplatesWebhook) {
-    tasks.push(fetchN8nList(s.listPromptTemplatesWebhook).then(rows => {
-      const next = rows.map(normalizeRemotePromptTemplate).sort((a, b) => {
-        const ao = Number(a.ordem || 0);
-        const bo = Number(b.ordem || 0);
-        if (ao !== bo) return ao - bo;
-        return String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR');
-      });
-      if (dataActuallyChanged(getPromptTemplates(), next)) {
-        setPromptTemplates(next);
-        changed = true;
-      }
-      synced.push('prompts');
-    }));
-  }
-
-
-  if (!tasks.length) {
-
+  if (!wanted.length) {
     if (!silent) toast('Cadastre pelo menos um webhook de leitura.');
     return { ok: false, skipped: true };
   }
 
   try {
     isSyncingFromN8n = true;
-    await Promise.all(tasks);
+    changed = await syncTables(wanted);
+    // Virou o dia com a tela aberta: "Publicações do dia" precisa mudar mesmo sem dado novo.
+    if (lastRenderedDay && lastRenderedDay !== formatDate(new Date())) changed = true;
 
     lastN8nAutoSync = Date.now();
     setSettings({
@@ -2353,7 +2494,25 @@ async function syncFromN8n(options = {}) {
     return { ok: false, error };
   } finally {
     isSyncingFromN8n = false;
+    const next = queuedSync;
+    queuedSync = null;
+    if (next) next.resolve(syncFromN8n(next.options));
   }
+}
+
+// Pedido que chega durante uma sincronização roda logo depois dela, uma vez só, em vez de se perder.
+function queueSync(options) {
+  if (!queuedSync) {
+    queuedSync = { options: { ...options } };
+    queuedSync.promise = new Promise(resolve => { queuedSync.resolve = resolve; });
+    return queuedSync.promise;
+  }
+  const merged = queuedSync.options;
+  merged.silent = Boolean(merged.silent && options.silent);
+  merged.render = merged.render !== false || options.render !== false;
+  merged.allowDuringEditing = Boolean(merged.allowDuringEditing || options.allowDuringEditing);
+  merged.tables = merged.tables && options.tables ? [...new Set([...merged.tables, ...options.tables])] : undefined;
+  return queuedSync.promise;
 }
 
 function getSession() {
@@ -2611,6 +2770,7 @@ function appShell(content) {
 function render(options = {}) {
   try {
     applyTheme();
+    lastRenderedDay = formatDate(new Date());
 
     const session = getSession();
     if (!session?.token) {
@@ -2653,7 +2813,7 @@ function render(options = {}) {
     console.error(error);
     const app = document.getElementById('app');
     if (app) {
-      app.innerHTML = `<div class="runtime-error"><h1>O sistema encontrou um erro.</h1><p>${escapeHtml(error.message || String(error))}</p><button class="btn" onclick="localStorage.clear(); location.reload()">Limpar dados locais e recarregar</button></div>`;
+      app.innerHTML = `<div class="runtime-error"><h1>O sistema encontrou um erro.</h1><p>${escapeHtml(error.message || String(error))}</p><button class="btn" onclick="resetLocalData()">Limpar dados locais e recarregar</button></div>`;
     }
   }
 }
@@ -8256,56 +8416,55 @@ function renderDailyPublicationsPage() {
 }
 
 function updateDailyPublicationsSummary() {
+  const today = formatDate(new Date());
+  const all = getPosts().filter(post => formatDate(post.data_publicacao) === today);
+  const waiting = all.filter(post => post.status !== 'Publicado').length;
+  document.querySelectorAll('.mobile-daily-shortcut small, .daily-nav-button small').forEach(element => {
+    element.textContent = waiting ? `${waiting} para publicar` : 'Tudo em dia';
+  });
   if (state.view !== 'publicacoes-hoje') return;
 
-  const today = formatDate(new Date());
-  const posts = getPosts()
-    .filter(post => String(post.cliente_id || '') !== LEME_CLIENT_ID)
-    .filter(post => formatDate(post.data_publicacao) === today);
-  const published = posts.filter(post => normalizeSystemStatus(post.status) === 'Publicado').length;
+  const posts = all.filter(post => String(post.cliente_id || '') !== LEME_CLIENT_ID);
+  const published = posts.filter(post => post.status === 'Publicado').length;
   const pending = posts.length - published;
-
-  const totalEl = document.querySelector('[data-daily-total]');
-  const publishedEl = document.querySelector('[data-daily-published]');
-  const pendingEl = document.querySelector('[data-daily-pending-text]');
-
-  if (totalEl) totalEl.textContent = String(posts.length);
-  if (publishedEl) publishedEl.textContent = String(published);
-  if (pendingEl) {
-    pendingEl.textContent = `${brDate(today)} • ${pending} ${pending === 1 ? 'publicação pendente' : 'publicações pendentes'}`;
-  }
+  const show = (selector, text) => { const element = document.querySelector(selector); if (element) element.textContent = text; };
+  show('[data-daily-total]', String(posts.length));
+  show('[data-daily-published]', String(published));
+  show('[data-daily-pending-text]', `${brDate(today)} • ${pending} ${pending === 1 ? 'publicação pendente' : 'publicações pendentes'}`);
 }
 
-function updateDailyPublicationRowVisual(row, nextStatus) {
-  if (!row) return;
+// A linha é procurada na hora: a tela pode ter sido redesenhada enquanto o status era salvo.
+function dailyPublicationRow(id) {
+  return document.querySelector(`.daily-publication-row[data-post-id="${CSS.escape(id)}"]`);
+}
 
-  const normalized = normalizeSystemStatus(nextStatus);
-  const isPublished = normalized === 'Publicado';
+function showDailyStatus(id, status) {
+  const row = dailyPublicationRow(id);
+  if (!row) return;
+  const isPublished = status === 'Publicado';
   const chip = row.querySelector('[data-daily-status]');
   const label = row.querySelector('.daily-row-toggle');
-  const feedback = row.querySelector('.daily-save-feedback');
+  const input = label?.querySelector('input');
 
   row.classList.toggle('is-published', isPublished);
-  row.classList.toggle('just-toggled', true);
-  window.setTimeout(() => row.classList.remove('just-toggled'), 420);
-
   if (chip) {
-    chip.className = `status-chip ${calendarStatusClass(normalized)}`;
-    chip.textContent = normalized;
+    chip.className = `status-chip ${calendarStatusClass(status)}`;
+    chip.textContent = status;
   }
+  if (label) label.title = isPublished ? 'Marcar como não publicado' : 'Marcar como publicado';
+  if (input && input.checked !== isPublished) input.checked = isPublished;
+}
 
-  if (label) {
-    label.title = isPublished ? 'Marcar como não publicado' : 'Marcar como publicado';
-  }
-
-  if (feedback && !row.classList.contains('is-saving')) {
-    feedback.textContent = 'Salvo';
-    feedback.classList.add('is-visible', 'is-ok');
-    window.setTimeout(() => {
-      feedback.classList.remove('is-visible', 'is-ok');
-      feedback.textContent = '';
-    }, 900);
-  }
+const dailyFeedbackTimers = new Map();
+function showDailyFeedback(id, text, kind = '', hideAfter = 0) {
+  const feedback = dailyPublicationRow(id)?.querySelector('.daily-save-feedback');
+  clearTimeout(dailyFeedbackTimers.get(id));
+  if (!feedback) return;
+  feedback.textContent = text;
+  feedback.classList.toggle('is-ok', kind === 'ok');
+  feedback.classList.toggle('is-error', kind === 'error');
+  feedback.classList.toggle('is-visible', Boolean(text));
+  if (hideAfter) dailyFeedbackTimers.set(id, setTimeout(() => showDailyFeedback(id, ''), hideAfter));
 }
 
 async function quickChangePostStatus(postId, nextStatus, options = {}) {
@@ -8381,120 +8540,112 @@ async function quickChangePostStatus(postId, nextStatus, options = {}) {
 
   return true;
 }
-async function toggleDailyPublication(postId, checked, input = null) {
-  const id = String(postId || '').trim();
-  const row = input?.closest?.('.daily-publication-row');
-  const feedback = row?.querySelector?.('.daily-save-feedback');
-  const nextStatus = checked ? 'Publicado' : 'Concluídos';
+// Marcar publicado: a tela muda na hora e nenhum botão fica bloqueado. O primeiro toque salva
+// imediatamente e os seguintes, dados enquanto ele está indo, seguem juntos num único envio.
+const dailyStatusQueue = new Map();
+const dailyStatusBefore = new Map();
+let dailyStatusSending = 0;
 
+function setLocalPostStatus(changes) {
   const posts = getPosts();
-  const index = posts.findIndex(post => String(post.registro_id || post.id || '') === id);
+  posts.forEach(post => {
+    const change = changes.get(recordId(post));
+    if (change) Object.assign(post, change);
+  });
+  setPosts(posts);
+}
 
-  if (index === -1) {
+function toggleDailyPublication(postId, checked, input = null) {
+  const id = String(postId || '').trim();
+  const post = getPosts().find(item => recordId(item) === id);
+  if (!post) {
     if (input) input.checked = !checked;
     toast('Publicação não encontrada.');
     return;
   }
 
-  const previousPost = { ...posts[index] };
-  const canonicalId = String(previousPost.registro_id || previousPost.id || id);
-  const updatedPost = {
-    ...previousPost,
-    id: canonicalId,
-    registro_id: canonicalId,
-    status: normalizeSystemStatus(nextStatus),
-    updated_at: new Date().toISOString()
-  };
+  const status = checked ? 'Publicado' : 'Concluídos';
+  if (!dailyStatusBefore.has(id)) dailyStatusBefore.set(id, { status: post.status, updated_at: post.updated_at });
+  dailyPublicationPendingIds.add(id);
+  dailyStatusQueue.set(id, status);
+  setLocalPostStatus(new Map([[id, { status, updated_at: new Date().toISOString() }]]));
 
-  posts[index] = updatedPost;
-  protectPublicationMutation(updatedPost);
-  setPosts(posts);
-  dailyPublicationPendingIds.add(canonicalId);
-
-  row?.classList.add('is-saving');
-  if (input) input.disabled = true;
-  if (feedback) {
-    feedback.textContent = 'Salvando';
-    feedback.classList.remove('is-ok', 'is-error');
-    feedback.classList.add('is-visible');
-  }
-
-  updateDailyPublicationRowVisual(row, updatedPost.status);
+  showDailyStatus(id, status);
+  showDailyFeedback(id, 'Salvando');
   updateDailyPublicationsSummary();
-
-  const result = await maybeWebhook('updatePublication', {
-    action: 'update_publication',
-    source: 'sistema_leme',
-    triggered_at: updatedPost.updated_at,
-    publicacao: updatedPost
-  });
-
-  if (!result?.ok) {
-    publicationMutationCache.delete(canonicalId);
-    const rollbackPosts = getPosts();
-    const rollbackIndex = rollbackPosts.findIndex(post =>
-      String(post.registro_id || post.id || '') === canonicalId
-    );
-
-    if (rollbackIndex !== -1) {
-      rollbackPosts[rollbackIndex] = previousPost;
-      setPosts(rollbackPosts);
-    }
-
-    if (input) input.checked = normalizeSystemStatus(previousPost.status) === 'Publicado';
-    updateDailyPublicationRowVisual(row, previousPost.status);
-    updateDailyPublicationsSummary();
-
-    if (feedback) {
-      feedback.textContent = 'Erro';
-      feedback.classList.remove('is-ok');
-      feedback.classList.add('is-visible', 'is-error');
-      window.setTimeout(() => {
-        feedback.classList.remove('is-visible', 'is-error');
-        feedback.textContent = '';
-      }, 1600);
-    }
-
-    row?.classList.remove('is-saving');
-    if (input) input.disabled = false;
-    dailyPublicationPendingIds.delete(canonicalId);
-    if (!dailyPublicationPendingIds.size && pendingRealtimeEntity === 'publicacoes') {
-      pendingRealtimeSync = false;
-      pendingRealtimeEntity = '';
-    }
-    toast('A alteração não foi salva. O status anterior foi restaurado.');
-    return;
-  }
-
-  clearLocalOverride(LOCAL_OVERRIDE_KEYS.postStatuses, canonicalId);
-
-  if (feedback) {
-    feedback.textContent = 'Salvo';
-    feedback.classList.remove('is-error');
-    feedback.classList.add('is-visible', 'is-ok');
-  }
-
-  row?.classList.remove('is-saving');
-  if (input) input.disabled = false;
-  dailyPublicationPendingIds.delete(canonicalId);
-  releasePublicationMutation(canonicalId);
-  if (!dailyPublicationPendingIds.size && pendingRealtimeEntity === 'publicacoes') {
-    pendingRealtimeSync = false;
-    pendingRealtimeEntity = '';
-  }
-
-  window.setTimeout(() => {
-    if (feedback) {
-      feedback.classList.remove('is-visible', 'is-ok');
-      feedback.textContent = '';
-    }
-  }, 900);
-
-  // Atualiza o cache em segundo plano, sem redesenhar a página inteira.
-  window.setTimeout(() => {
-    syncFromN8n({ silent: true, render: false }).catch(error => console.warn(error));
-  }, 1200);
+  sendDailyStatuses();
 }
+
+async function sendDailyStatuses(leaving = false) {
+  if (!dailyStatusQueue.size || (dailyStatusSending && !leaving)) return;
+  dailyStatusSending += 1;
+  const batch = new Map(dailyStatusQueue);
+  dailyStatusQueue.clear();
+
+  let saved = await postDailyStatuses(batch);
+  // Rede de celular oscila: tenta mais uma vez antes de desfazer.
+  if (saved === null) {
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    saved = await postDailyStatuses(batch);
+  }
+
+  const failed = new Map();
+  batch.forEach((status, id) => {
+    const ok = Boolean(saved?.has(id)), newer = dailyStatusQueue.has(id);
+    if (newer) {
+      if (ok) dailyStatusBefore.set(id, { status, updated_at: new Date().toISOString() });
+      return;
+    }
+    if (!ok) failed.set(id, dailyStatusBefore.get(id));
+    dailyStatusBefore.delete(id);
+    dailyPublicationPendingIds.delete(id);
+    if (ok) showDailyFeedback(id, 'Salvo', 'ok', 900);
+  });
+  if (failed.size) {
+    setLocalPostStatus(failed);
+    failed.forEach((before, id) => {
+      showDailyStatus(id, before.status);
+      showDailyFeedback(id, 'Erro', 'error', 2600);
+    });
+    updateDailyPublicationsSummary();
+    toast(failed.size === 1 ? 'A alteração não foi salva. O status anterior foi restaurado.' : `${failed.size} alterações não foram salvas. Os status anteriores foram restaurados.`);
+  }
+
+  dailyStatusSending -= 1;
+  if (dailyStatusQueue.size) sendDailyStatuses();
+  else if (!dailyPublicationPendingIds.size) {
+    // Uma conferência leve no fim da sequência, em vez de uma por toque.
+    if (pendingRealtimeEntity === 'publicacoes') { pendingRealtimeSync = false; pendingRealtimeEntity = ''; }
+    scheduleRealtimeDataSync('publicacoes');
+  }
+}
+
+// Devolve os ids salvos, ou null quando a rede falhou e vale tentar de novo.
+async function postDailyStatuses(batch) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
+  try {
+    // keepalive: termina de salvar mesmo se a pessoa fechar o navegador logo depois do toque.
+    const response = await fetch('/api/publicacoes/status', {
+      method: 'POST',
+      keepalive: true,
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ itens: [...batch].map(([registro_id, status]) => ({ registro_id, status })) }),
+      signal: controller.signal
+    });
+    if (await handleAuthResponse(response)) return new Set();
+    if (response.status >= 500) return null;
+    if (!response.ok) return new Set();
+    return new Set((await response.json()).salvos || []);
+  } catch (error) {
+    console.warn('O status não chegou ao servidor.', error);
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+window.addEventListener('pagehide', () => sendDailyStatuses(true));
 
 function togglePublicationClientGroup(clientId) {
   const key = `publications:${String(clientId || 'sem-cliente')}`;

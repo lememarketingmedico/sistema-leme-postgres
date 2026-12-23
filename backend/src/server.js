@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import compression from 'compression';
 import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
@@ -22,6 +23,8 @@ import { registerMonthlyReports } from './monthly-reports.js';
 import { explainGoogleError } from './google-errors.js';
 import { originalText, registerGoogleBusiness } from './google-business.js';
 import { registerGoogleBusinessMcp } from './google-business-mcp.js';
+import { registerFastSync } from './fast-sync.js';
+import { createPageAssets } from './page-assets.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -78,6 +81,8 @@ function broadcastRealtime(entity, action, registro_id = '', extra = {}) {
 
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use(cors({ origin: process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split(',') : true }));
+// Textos saem comprimidos. O aviso em tempo real (event-stream) fica de fora: comprimido, ele chegaria atrasado.
+app.use(compression({ filter: (req, res) => !/event-stream/i.test(String(res.getHeader('Content-Type') || '')) && compression.filter(req, res) }));
 app.use(express.json({ limit: '25mb' }));
 app.use(express.urlencoded({ extended: true, limit: '25mb' }));
 // Tokens e chaves enviados no endereço não podem ficar gravados nos logs.
@@ -1123,6 +1128,7 @@ app.get('/api/realtime', (req, res) => {
   });
 });
 
+registerFastSync(app, { query, ok, fail, sanitizeRows, broadcastRealtime });
 app.post('/webhook/listar-colaboradores', async (_req, res) => res.json(ok({ data: await listTable('colaboradores') })));
 app.post('/webhook/listar-clientes', async (_req, res) => res.json(ok({ data: await listTable('clientes') })));
 app.post('/webhook/listar-informacoes-leme', async (req, res) => res.json(ok({ data: await listLemeProfile(req) })));
@@ -1167,7 +1173,7 @@ app.get('/api/system-health', async (_req, res) => {
   `);
   const sessions = await query(`SELECT COUNT(*)::int AS ativas FROM user_sessions WHERE revoked_at IS NULL AND expires_at > now()`);
   res.json(ok({
-    version: '112.75.0',
+    version: '112.76.0',
     banco: dbSize.rows[0],
     tabelas: tables.rows,
     sessoes_ativas: sessions.rows[0]?.ativas || 0,
@@ -4015,7 +4021,7 @@ const { mountMcp } = registerCalendarMcp(app, {
 
 registerGoogleBusinessMcp({
   mountMcp, query, google: googleBusiness, performance: googleBusinessFetchPerformance, findPlaces: radarFindPlaces, placesKey: LOCAL_RADAR_GOOGLE_KEY,
-  renderPdf: (html, clientId) => monthlyReports.renderPdf({ html, key: 'respostas|' + clientId, client_id: clientId, competence: localRadarClosedCompetenceKey() }, 60000),
+  renderPdf: (html, clientId, kind = 'respostas') => monthlyReports.renderPdf({ html, key: `${kind}|${clientId}`, client_id: clientId, competence: localRadarClosedCompetenceKey() }, 60000),
   radar: {
     config: radarGetConfig, start: startLocalRadarJob,
     job: async id => publicLocalRadarJob(await localRadarJobRow(id)),
@@ -4036,45 +4042,30 @@ registerLemeStudio(app, {
 registerStudioCloud(app,{query,pool,ok,fail,enqueue:enqueueStudioJobs});
 
 
-app.use((req, res, next) => {
-  if (/\.(?:html|js|css)$/i.test(req.path) || req.path === '/') {
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-    res.setHeader('Pragma', 'no-cache');
-    res.setHeader('Expires', '0');
-  }
-  next();
-});
+const pageAssets = createPageAssets(ROOT_DIR, { reuse: process.env.NODE_ENV === 'production' });
+const sendPage = res => res.set('Cache-Control', 'no-cache').type('html').send(pageAssets.html());
 
-const staticNoCache = {
-  setHeaders(res, filePath) {
-    if (/\.(?:html|js|css)$/i.test(filePath)) {
-      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-      res.setHeader('Pragma', 'no-cache');
-      res.setHeader('Expires', '0');
-    }
-  }
-};
-
-app.get(['/', '/index.html'], async (_req, res) => {
-  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-  res.sendFile(path.join(ROOT_DIR, 'index.html'));
-});
+app.get(['/', '/index.html'], (_req, res) => sendPage(res));
 
 // Caminhos versionados por release para evitar misturar JS antigo e novo no CDN.
 app.get('/leme-build-11270/:asset(app.js|studio-cloud-ui.js|styles.css|carousel-calendar.js)', (req,res)=>{
-  res.setHeader('Cache-Control','no-store, no-cache, must-revalidate');
-  res.sendFile(path.join(ROOT_DIR,req.params.asset==='carousel-calendar.js'?'v110/carousel-calendar.js':req.params.asset));
+  res.sendFile(path.join(ROOT_DIR,req.params.asset==='carousel-calendar.js'?'v110/carousel-calendar.js':req.params.asset), {
+    cacheControl: false, headers: { 'Cache-Control': pageAssets.cacheControl(req.path, req.query.h) }
+  });
 });
 // Só o que as telas usam é público. Código do servidor, fluxos do n8n e documentos ficam fechados.
 const PUBLIC_FOLDERS = /^\/(?:assets|visual|v110|v111|v112)\/[^\0]*\.(?:js|css|png|jpe?g|webp|gif|svg|ico|otf|ttf|woff2?)$/i;
 const PUBLIC_ROOT_FILES = /^\/(?:app\.js|crm\.js|studio-cloud-ui\.js|[\w-]+\.(?:css|png|jpe?g|webp|svg|ico))$/i;
-const serveStatic = express.static(ROOT_DIR, staticNoCache);
+const serveStatic = express.static(ROOT_DIR, { cacheControl: false, index: false });
 app.use((req, res, next) => {
   if (!['GET', 'HEAD'].includes(req.method)) return next();
   let pathname = '';
   try { pathname = path.posix.normalize(decodeURIComponent(req.path)); } catch { return res.status(400).end(); }
   if (pathname.includes('\\')) return res.status(404).type('text').send('Não encontrado.');
-  if (PUBLIC_FOLDERS.test(pathname) || PUBLIC_ROOT_FILES.test(pathname)) return serveStatic(req, res, next);
+  if (PUBLIC_FOLDERS.test(pathname) || PUBLIC_ROOT_FILES.test(pathname)) {
+    res.setHeader('Cache-Control', pageAssets.cacheControl(pathname, req.query.h));
+    return serveStatic(req, res, next);
+  }
   // Endereço de arquivo que não é público não pode cair na página inicial como se existisse.
   if (/\.[a-z0-9]{1,8}$/i.test(pathname) && !/^\/(?:api|webhook)\//i.test(pathname)) return res.status(404).type('text').send('Não encontrado.');
   return next();
@@ -4084,8 +4075,7 @@ app.get('*', async (req, res) => {
   if (req.path.startsWith('/api/') || req.path.startsWith('/webhook/')) {
     return res.status(404).json({ ok: false, error: 'Rota não encontrada.' });
   }
-  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-  return res.sendFile(path.join(ROOT_DIR, 'index.html'));
+  return sendPage(res);
 });
 
 app.use((err, _req, res, _next) => {
@@ -4192,4 +4182,4 @@ await repairCrudWrapperRows();
 await repairPlaintextPasswords();
 await repairPlaintextClientSecrets();
 await seedIfEmpty();
-app.listen(PORT, () => console.log(`Sistema LEME v112.75.0 rodando na porta ${PORT} com LEME Studio`));
+app.listen(PORT, () => console.log(`Sistema LEME v112.76.0 rodando na porta ${PORT} com LEME Studio`));

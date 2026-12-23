@@ -262,3 +262,12 @@ test('PDF de respostas: críticas primeiro, numeração seguida e nada vira cód
   assert.ok(html.indexOf('Bia') < html.indexOf('Zé') && html.includes('A&amp;B') && !html.includes('<script>'));
   assert.deepEqual([...html.matchAll(/class="n">(\d+)</g)].map(item => item[1]), ['1', '2']);
 });
+
+test('MCP: o PDF interno sai com a leitura enviada e não aceita análise vazia', async () => {
+  const { call, pages } = mount({ google: { readProfile: async () => ({ profile: { available: false, reason: 'fora do ar' } }), readPosts: async () => ({ posts: [] }), readPhotos: async () => ({ photos: [], total: 0 }), saveDocument: async (_client, name) => ({ path: '/google-business-pdf/x.pdf', days: 30, name }) } });
+  const result = await call('create_internal_analysis_pdf', { client: 'c1', headline: 'Subiu no mapa', actions: [{ what: 'Postar toda semana', why: 'Há 40 dias sem postagem', impact: 'alto' }] });
+  assert.match(result.file_name, /^INTERNO - Google Business - Dra. Ana Sá/);
+  assert.equal(result.internal_only, true);
+  assert.ok(pages[0].includes('Uso interno') && pages[0].includes('Postar toda semana') && !/undefined|NaN/.test(pages[0]));
+  await assert.rejects(call('create_internal_analysis_pdf', { client: 'c1', headline: 'x', actions: [] }), /pelo menos uma ação/);
+});
