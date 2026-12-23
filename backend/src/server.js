@@ -17,9 +17,10 @@ import { registerCommentMonitoring } from './social-comments.js';
 import { registerCalendarMcp } from './calendar-mcp.js';
 import { registerLemeStudio, enqueueStudioJobs } from './leme-studio.js';
 import { registerStudioCloud } from './studio-cloud.js';
-import { registerLemeChat } from './leme-chat.js';
+import { registerLemeChat, askOpenAi } from './leme-chat.js';
 import { registerMonthlyReports } from './monthly-reports.js';
 import { explainGoogleError } from './google-errors.js';
+import { registerGoogleBusiness } from './google-business.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1165,7 +1166,7 @@ app.get('/api/system-health', async (_req, res) => {
   `);
   const sessions = await query(`SELECT COUNT(*)::int AS ativas FROM user_sessions WHERE revoked_at IS NULL AND expires_at > now()`);
   res.json(ok({
-    version: '112.69.1',
+    version: '112.70.0',
     banco: dbSize.rows[0],
     tabelas: tables.rows,
     sessoes_ativas: sessions.rows[0]?.ativas || 0,
@@ -3985,6 +3986,13 @@ async function runLocalRadarMonthlyAutomation(){
 setTimeout(()=>runLocalRadarMonthlyAutomation().catch(console.error),20000);
 setInterval(()=>runLocalRadarMonthlyAutomation().catch(console.error),30*60*1000);
 
+// Página Google Business (avaliações, postagens, fotos e perfil): google-business.js
+registerGoogleBusiness(app, {
+  query, upload, rateLimit, askAi: askOpenAi, ensureLocalRadarTables,
+  googleJson: googleBusinessAuthorizedJson, locationName: googleBusinessLocationName, listLocations: googleBusinessListLocations,
+  profileSnapshot: googleBusinessProfileSnapshotForClient, connectionState: googleBusinessConnectionState, publicOrigin: googleBusinessPublicOrigin
+});
+
 // Relatório mensal completo (coleta, novas tentativas e envio único): monthly-reports.js
 const monthlyReports = registerMonthlyReports(app, {
   query, ok, fail, asJson, nowIso, dateOnly, booleanValue, saoPauloParts, broadcastRealtime, fetchWithTimeout,
@@ -4169,4 +4177,4 @@ await repairCrudWrapperRows();
 await repairPlaintextPasswords();
 await repairPlaintextClientSecrets();
 await seedIfEmpty();
-app.listen(PORT, () => console.log(`Sistema LEME v112.69.1 rodando na porta ${PORT} com LEME Studio`));
+app.listen(PORT, () => console.log(`Sistema LEME v112.70.0 rodando na porta ${PORT} com LEME Studio`));

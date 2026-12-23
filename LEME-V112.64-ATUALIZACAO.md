@@ -74,3 +74,17 @@ As tabelas são criadas ao iniciar. Nenhuma variável nova é obrigatória. `N8N
 - Gráficos do Instagram: a data do melhor dia e as datas embaixo do gráfico voltam a aparecer. A data e o número agora ficam separados na etiqueta.
 - **Relatório completo**: espaço entre os blocos, e **Automação mensal** em verde (ativada) ou vermelho (desativada).
 - Calendário: etiquetas de formato e situação em cor cheia. No botão direito, **Abrir Drive** abre a pasta da demanda.
+
+## V112.70
+
+- Página nova **Google Business**, com o número de avaliações sem resposta no menu. Por cliente:
+  - **Avaliações**: com e sem resposta, filtro por estrelas e busca. Responder, editar e excluir a resposta. No Google ela aparece como resposta do proprietário, com o nome do perfil do cliente. O sistema guarda qual colaborador publicou.
+  - **Postagens**: novidade, evento ou oferta, com imagem, botão e agendamento. Aproveita legendas do calendário.
+  - **Fotos**: enviar e excluir.
+  - **Perfil**: o que falta preencher e o link pronto para pedir avaliações.
+  - **Insights** e **Local Radar**: números do período, nova análise, relatório em PDF e envio no WhatsApp.
+- Nada é publicado sem confirmação na tela. A IA só sugere o texto (usa `OPENAI_API_KEY`).
+- Só colaborador com login publica. A chave do N8N não tem acesso a esta página.
+- As avaliações são conferidas sozinhas a cada 6 horas.
+- **Precisa ativar a Google My Business API** no Google Cloud, no mesmo projeto das outras. Sem ela, avaliações, postagens e fotos não abrem, e a página mostra o botão para ativar.
+- As tabelas `google_business_reviews`, `google_business_actions` e `google_business_images` são criadas no primeiro uso. Nenhuma variável nova. `PUBLIC_APP_URL` precisa ser o endereço público do sistema, porque é dele que o Google busca a imagem das postagens.

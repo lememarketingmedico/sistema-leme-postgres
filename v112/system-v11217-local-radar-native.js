@@ -1078,6 +1078,11 @@
       render({skipAutoSync:true});
     } catch(err){notify(err.message);}
   };
+  // Usado pela página Google Business: abre o cliente aqui e já roda a análise dele.
+  window.localRadarRunClient = async function(clientId){
+    await openLocalRadarForClient(clientId);
+    try{ return await runClientScan(clientId); }catch{ return null; }
+  };
   window.localRadarSetTab = function(tab){ cache.activeTab = ['quick','insights'].includes(tab) ? tab : 'clients'; render({skipAutoSync:true}); };
   window.localRadarConnectGoogle = async function(){
     try{
@@ -1909,10 +1914,11 @@
       cache.activeTab='insights';
       cache.googleStatus=null;
       // Quem saiu de "Relatórios do mês" para conectar volta para lá.
-      const back=sessionStorage.getItem('leme_google_return')==='relatorios-mes';
+      const from=sessionStorage.getItem('leme_google_return'),back=['relatorios-mes','google-business'].includes(from)?from:'';
       sessionStorage.removeItem('leme_google_return');
-      state.view=back?'relatorios-mes':'local-radar';
-      if(back) setTimeout(()=>{notify('Google conectado. Buscando os números que faltavam.');watchMonthlyReports();},400);
+      state.view=back||'local-radar';
+      if(back==='relatorios-mes') setTimeout(()=>{notify('Google conectado. Buscando os números que faltavam.');watchMonthlyReports();},400);
+      else if(back) setTimeout(()=>notify('Google conectado.'),400);
       window.history.replaceState({},document.title,window.location.pathname);
       setTimeout(()=>render({skipAutoSync:true}),30);
     }else if(params.get('google_business')==='error'){

@@ -10,6 +10,8 @@ export function explainGoogleError({ url = '', status = 0, body = {} } = {}) {
   const error = body?.error, isObject = error && typeof error === 'object';
   const original = String((isObject ? error.message : body?.error_description || error) || '').trim();
   const code = typeof error === 'string' ? error : String(error?.status || '');
+  // Postagem recusada: o motivo de verdade (texto longo, foto pequena...) vem escondido aqui.
+  const reasons = (isObject && Array.isArray(error.details) ? error.details : []).flatMap(item => item?.errorDetails || []).map(item => String(item?.message || '').trim()).filter(Boolean);
   const info = (isObject && Array.isArray(error.details) ? error.details : []).find(item => item?.reason) || {};
   let host = ''; try { host = new URL(String(url)).hostname; } catch {}
   const api = APIS[info.metadata?.service || host] || APIS[host] || host || 'Google';
@@ -30,6 +32,6 @@ export function explainGoogleError({ url = '', status = 0, body = {} } = {}) {
   else if (status === 403) { kind = 'forbidden'; help = 'A conta Google conectada não tem acesso a este perfil. Ela precisa ser administradora ou proprietária dele.'; }
   else if (status >= 500) { kind = 'google_down'; help = 'O Google está com instabilidade. O sistema tenta de novo sozinho.'; }
 
-  const detail = original ? ` Resposta do Google (${status}): ${original.slice(0, 220)}` : ` Resposta do Google: ${status}.`;
+  const detail = original ? ` Resposta do Google (${status}): ${[original, ...reasons].join(' ').slice(0, reasons.length ? 420 : 220)}` : ` Resposta do Google: ${status}.`;
   return { kind, code, message: help + detail };
 }

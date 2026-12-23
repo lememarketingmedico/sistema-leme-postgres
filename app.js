@@ -362,6 +362,7 @@ function workspaceTabTitle(tab) {
   if (view === 'colaboradores') return 'Colaboradores';
   if (view === 'trafego') return 'Tráfego pago';
   if (view === 'relatorios-mes') return 'Relatórios do mês';
+  if (view === 'google-business') return 'Google Business';
   if (view === 'crm') return 'CRM de Prospecção';
   if (view === 'config') return 'Configurações';
 
@@ -2505,6 +2506,7 @@ function appShell(content) {
     ['prompts', 'Prompts'],
     ['trafego', 'Tráfego pago'],
     ['relatorios-mes', 'Relatórios do mês'],
+    ['google-business', 'Google Business'],
     ['crm', 'CRM de Prospecção']
   ];
 
@@ -2559,7 +2561,7 @@ function appShell(content) {
           </button>
 
           <nav class="nav">
-            ${nav.map(([key,label]) => `<button class="${state.view===key?'active':''}" onclick="go('${key}')">${label}</button>`).join('')}
+            ${nav.map(([key,label]) => `<button class="${state.view===key?'active':''}" onclick="go('${key}')">${label}${key === 'google-business' ? window.googleBusinessBadge?.() || '' : ''}</button>`).join('')}
           </nav>
         </div>
 
@@ -2631,6 +2633,7 @@ function render(options = {}) {
     if (state.view === 'colaborador') content = renderCollaboratorPage();
     if (state.view === 'trafego') content = renderPaidTrafficPage();
     if (state.view === 'relatorios-mes') content = renderMonthlyReportsPage();
+    if (state.view === 'google-business') content = window.renderGoogleBusinessPage?.() || '';
     if (state.view === 'ia-leme') content = renderLemeChatPage();
     if (state.view === 'studio') content = renderLemeStudioPage();
     if (state.view === 'crm' && typeof window.crmRenderPage === 'function') content = window.crmRenderPage();

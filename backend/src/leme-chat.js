@@ -362,6 +362,24 @@ export async function answerQuestion({ message, history = [], user = {}, tools, 
   throw chatError('A IA não conseguiu montar uma resposta. Tente perguntar de outra forma.');
 }
 
+// Um pedido, uma resposta em texto. Para sugestões curtas em outras telas, sem consultas ao sistema.
+export async function askOpenAi({ instructions, input, maxTokens = 3000, fetchImpl = fetch, timeoutMs = 60_000 }) {
+  const apiKey = String(process.env.OPENAI_API_KEY || '').trim();
+  if (!apiKey) throw chatError('Configure OPENAI_API_KEY no EasyPanel para usar as sugestões da IA.', 503);
+  let response, body;
+  try {
+    response = await fetchImpl(String(process.env.OPENAI_RESPONSES_URL || '').trim() || OPENAI_URL, {
+      method: 'POST', signal: AbortSignal.timeout(timeoutMs), headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({ model: String(process.env.OPENAI_MODEL || '').trim() || DEFAULT_MODEL, store: false, instructions, input, max_output_tokens: maxTokens, reasoning: { effort: 'low' } })
+    });
+    body = await response.json().catch(() => ({}));
+  } catch { throw chatError('Não foi possível falar com a OpenAI. Tente novamente em instantes.'); }
+  if (!response.ok) throw chatError(explainOpenAiError(response.status, body));
+  const text = outputText(body);
+  if (!text || body.status === 'incomplete') throw chatError('A IA não conseguiu montar uma sugestão. Tente de novo.');
+  return text;
+}
+
 export function cleanHistory(history) {
   if (!Array.isArray(history)) return [];
   return history.filter(item => ['user', 'assistant'].includes(item?.role) && typeof item.content === 'string' && item.content.trim() && !item.error)
