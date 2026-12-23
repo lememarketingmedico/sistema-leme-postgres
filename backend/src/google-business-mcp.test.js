@@ -270,4 +270,5 @@ test('MCP: o PDF interno sai com a leitura enviada e não aceita análise vazia'
   assert.equal(result.internal_only, true);
   assert.ok(pages[0].includes('Uso interno') && pages[0].includes('Postar toda semana') && !/undefined|NaN/.test(pages[0]));
   await assert.rejects(call('create_internal_analysis_pdf', { client: 'c1', headline: 'x', actions: [] }), /pelo menos uma ação/);
+  await assert.rejects(call('create_internal_analysis_pdf', { client: 'c1', headline: 'x'.repeat(200), better: ['ok', 'y'.repeat(95)], actions: [{ what: 'z'.repeat(80), why: '', impact: 'alto' }] }), error => /headline: 200 letras/.test(error.message) && /better 2: 95/.test(error.message) && /actions 1, what: 80/.test(error.message));
 });

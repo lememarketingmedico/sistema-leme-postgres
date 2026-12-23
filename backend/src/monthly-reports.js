@@ -888,5 +888,5 @@ export function registerMonthlyReports(app, deps) {
 
   setTimeout(() => collectDue().catch(console.error), 60 * 1000).unref();
   setInterval(() => collectDue().catch(console.error), 30 * 60 * 1000).unref();
-  return { collectDue, dueReports, availability, collectGoogle, radarPdf, renderPdf };
+  return { collectDue, dueReports, availability, collectGoogle, radarPdf, renderPdf, mapPayload };
 }

@@ -147,3 +147,10 @@ As tabelas são criadas ao iniciar. Nenhuma variável nova é obrigatória. `N8N
 - As rotas `/webhook/listar-*` e `/webhook/atualizar-publicacao` continuam iguais para o N8N.
 - **Google Business**: foto do cliente na lista e no topo da página.
 - **Analisar no ChatGPT** agora gera também o PDF interno (`create_internal_analysis_pdf`): conclusão, ações em ordem, meta, antes e agora, mês a mês, mapa, concorrentes e pendências. Os números vêm do sistema e o ChatGPT escreve só a leitura. Precisa de Refresh no plugin.
+
+## V112.77 — PDF interno com a identidade da LEME
+
+- **Visual novo**: azul, logo e letra dos relatórios da LEME, com a foto do cliente na capa. São até 4 páginas: decisão, o que mudou com o mapa, procura no Google, concorrentes e pendências.
+- **Mapa do Google** de verdade, antes e agora, lado a lado. Sem a imagem, sai o quadro de posições.
+- **Mês a mês**: aparições, contatos e o trabalho feito na mesma régua de meses.
+- **Texto inteiro**: o que o ChatGPT escreve tem limite por campo (`INTERNAL_LIMITS`). Se passar, a ferramenta recusa e pede uma frase menor, em vez de cortar.

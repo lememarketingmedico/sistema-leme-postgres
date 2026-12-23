@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { GOOGLE_MCP_URL } from './calendar-mcp.js';
 import { ACCOUNT_PROBLEMS, buildLocalPost, needsReply, replyBody } from './google-business.js';
-import { buildInternalHtml } from './internal-report.js';
+import { buildInternalHtml, INTERNAL_LIMITS } from './internal-report.js';
 import { buildRepliesHtml } from './report-layout.js';
 
 const text = value => String(value ?? '').trim();
@@ -34,7 +34,7 @@ const withScreen = opening => ({ ui: { resourceUri: SCREEN_URI }, 'openai/output
 // Só a lista chama: o modelo nem vê estas ferramentas.
 const ONLY_SCREEN = { ui: { visibility: ['app'] }, 'openai/widgetAccessible': true, 'openai/visibility': 'private' };
 const SUGGESTIONS = { type: 'array', minItems: 1, maxItems: REPLIES_MAX, items: { type: 'object', required: ['review_id', 'reply'], additionalProperties: false, properties: { review_id: { type: 'string', description: 'id vindo de get_google_business_reviews.' }, reply: { type: 'string', description: 'Resposta pronta, escrita como o próprio perfil.' } } } };
-const LINES = { type: 'array', maxItems: 7, items: { type: 'string', maxLength: 200 } };
+const LINES = { type: 'array', maxItems: INTERNAL_LIMITS.lines, items: { type: 'string', maxLength: INTERNAL_LIMITS.line } };
 const NUMBERS = { type: 'array', maxItems: 150, items: { type: 'integer', minimum: 1 } };
 
 export const GOOGLE_BUSINESS_TOOLS = [
@@ -46,14 +46,14 @@ export const GOOGLE_BUSINESS_TOOLS = [
   }),
   tool('create_internal_analysis_pdf', 'Gera o PDF INTERNO da LEME com a análise do cliente: resumo, ações em ordem, meta, comparação entre antes e agora, mês a mês, mapa, concorrentes e pendências. Os números, tabelas e gráficos vêm do sistema; você envia só a leitura, em frases curtas. É para a equipe, não para o cliente. Devolve um link para baixar. Use depois de analisar.', {
     client: CLIENT,
-    headline: { type: 'string', maxLength: 170, description: 'A conclusão em uma frase direta, com o número principal.' },
-    better: { ...LINES, description: 'O que melhorou, com o número de antes e o de agora. Uma frase por item.' },
-    worse: { ...LINES, description: 'O que piorou ou ficou parado, com o número. Uma frase por item.' },
-    actions: { type: 'array', minItems: 1, maxItems: 8, description: 'Em ordem de impacto.', items: { type: 'object', required: ['what', 'why', 'impact'], additionalProperties: false, properties: {
-      what: { type: 'string', maxLength: 140, description: 'O que fazer, começando por verbo.' }, why: { type: 'string', maxLength: 240, description: 'O número ou fato que justifica.' }, impact: { type: 'string', enum: ['alto', 'medio', 'baixo'] }
+    headline: { type: 'string', maxLength: INTERNAL_LIMITS.headline, description: 'A conclusão em uma frase corrida, como você falaria para um colega: o que está acontecendo e onde agir. Sem parênteses, setas nem lista de números.' },
+    better: { ...LINES, description: 'O que melhorou, até 4 itens. Uma frase curta e completa por item, um assunto por vez. Os números já saem nos gráficos: cite no máximo um.' },
+    worse: { ...LINES, description: 'O que piorou ou ficou parado, até 4 itens, do mesmo jeito.' },
+    actions: { type: 'array', minItems: 1, maxItems: INTERNAL_LIMITS.actions, description: 'De 3 a 5, em ordem de impacto. Uma ação por item; junte o que for menor ou deixe de fora.', items: { type: 'object', required: ['what', 'why', 'impact'], additionalProperties: false, properties: {
+      what: { type: 'string', maxLength: INTERNAL_LIMITS.what, description: 'Uma ação só, começando por verbo.' }, why: { type: 'string', maxLength: INTERNAL_LIMITS.why, description: 'Uma frase com o fato que justifica.' }, impact: { type: 'string', enum: ['alto', 'medio', 'baixo'] }
     } } },
     goal: { type: 'object', required: ['metric', 'from', 'to'], additionalProperties: false, description: 'Meta do próximo mês.', properties: {
-      metric: { type: 'string', maxLength: 80 }, from: { type: 'string', maxLength: 16, description: 'Número de hoje.' }, to: { type: 'string', maxLength: 16, description: 'Número da meta.' }
+      metric: { type: 'string', maxLength: INTERNAL_LIMITS.metric, description: 'Só o nome do que se mede. Exemplo: Avaliações no perfil.' }, from: { type: 'string', maxLength: INTERNAL_LIMITS.value, description: 'Número de hoje.' }, to: { type: 'string', maxLength: INTERNAL_LIMITS.value, description: 'Número da meta.' }
     } }
   }, { required: ['client', 'headline', 'actions'], readOnly: false }),
   tool('get_google_business_profile', 'Dados do perfil no Google: categorias, descrição, serviços, horários, telefone, site, atributos e a lista do que falta preencher.', { client: CLIENT }),
@@ -121,7 +121,7 @@ export const INSTRUCTIONS = `Google Business dos clientes da agência LEME, todo
 Como trabalhar:
 - Análise ou relatório geral: use analyze_google_business, depois get_google_business_evolution e compare_with_competitors. Aprofunde com as outras ferramentas se precisar.
 - Evolução: diga o que cresceu, o que caiu e o que ficou parado, com o número do começo e o de agora. Compare com o mesmo período do ano anterior quando houver, porque a procura muda ao longo do ano. Ao lado, mostre o que foi feito em cada mês. Fazer algo e o número subir depois é um indício, não uma prova: diga assim. Com poucas análises, avise que ainda é cedo para concluir.
-- PDF interno: quando pedirem, ou quando a análise terminar, chame create_internal_analysis_pdf com a sua leitura e entregue o download_url como link clicável. Ele é da equipe da LEME: seja franco, direto e curto, e diga para não mandar ao cliente. Não repita nele números que você não recebeu.
+- PDF interno: quando pedirem, ou quando a análise terminar, chame create_internal_analysis_pdf com a sua leitura e entregue o download_url como link clicável. Ele é da equipe da LEME: seja franco e direto, escreva frases curtas e completas em português do dia a dia, sem setas, parênteses ou siglas, e diga para não mandar ao cliente. Não repita nele números que você não recebeu.
 - Para comparar com o passado, não rode Local Radar novo: use os que já existem.
 - "O que falta fazer" ou "o que está pendente": use get_pending_actions.
 - Sugestões de resposta: leia com get_google_business_reviews, status=without_suggestion e limit=40, escreva uma resposta para cada uma e guarde com save_reply_suggestions. Repita até still_without_suggestion ser 0. No chat, mostre só um resumo e as críticas com a sugestão.
@@ -146,7 +146,7 @@ export function pendingActions({ reviews, posts, photos, profile, radarAt } = {}
     const open = reviews.filter(needsReply), critical = open.filter(item => item.stars && item.stars <= 3), refused = open.filter(item => item.reply), rest = open.length - critical.length;
     if (critical.length) add('alta', 'Avaliações', `Responder ${many(critical.length, 'crítica', 'críticas')} (3 estrelas ou menos)`, 'Combine o texto com o cliente antes.');
     if (refused.length) add('alta', 'Avaliações', `Refazer ${many(refused.length, 'resposta recusada', 'respostas recusadas')} pelo Google`);
-    if (rest) add(rest >= 10 ? 'alta' : 'media', 'Avaliações', `Responder ${many(rest, 'outra avaliação', 'outras avaliações')} sem resposta`);
+    if (rest) add(rest >= 10 ? 'alta' : 'media', 'Avaliações', `Responder ${critical.length ? many(rest, 'outra avaliação', 'outras avaliações') : many(rest, 'avaliação', 'avaliações')} sem resposta`);
     const last = reviews.map(item => item.created_at).filter(Boolean).sort().at(-1);
     if (!last) add('alta', 'Avaliações', 'Pedir as primeiras avaliações', 'O link pronto está na aba Perfil do sistema.');
     else if (days(last) > 45) add('media', 'Avaliações', `Pedir novas avaliações: a última foi há ${days(last)} dias`);
@@ -609,16 +609,29 @@ export function registerGoogleBusinessMcp(deps) {
 
   // PDF da equipe: a leitura vem da conversa e os números são lidos de novo do sistema.
   async function internalPdf(client, args, key) {
-    const line = (value, max) => text(value).replace(/\s+/g, ' ').slice(0, max), lines = value => (Array.isArray(value) ? value : []).map(item => line(item, 200)).filter(Boolean).slice(0, 7);
-    const actions = (Array.isArray(args.actions) ? args.actions : []).map(item => ({ what: line(item?.what, 140), why: line(item?.why, 240), impact: ['alto', 'medio', 'baixo'].includes(item?.impact) ? item.impact : 'medio' })).filter(item => item.what).slice(0, 8);
-    const analysis = { headline: line(args.headline, 170), better: lines(args.better), worse: lines(args.worse), actions };
+    const max = INTERNAL_LIMITS, line = value => text(value).replace(/\s+/g, ' ').trim(), lines = value => (Array.isArray(value) ? value : []).map(line).filter(Boolean);
+    const actions = (Array.isArray(args.actions) ? args.actions : []).map(item => ({ what: line(item?.what), why: line(item?.why), impact: ['alto', 'medio', 'baixo'].includes(item?.impact) ? item.impact : 'medio' })).filter(item => item.what);
+    const analysis = { headline: line(args.headline), better: lines(args.better), worse: lines(args.worse), actions };
     if (!analysis.headline || !actions.length) stop('Envie headline e pelo menos uma ação.');
-    if (args.goal) analysis.goal = { metric: line(args.goal.metric, 80), from: line(args.goal.from, 16), to: line(args.goal.to, 16) };
+    if (args.goal) analysis.goal = { metric: line(args.goal.metric), from: line(args.goal.from), to: line(args.goal.to) };
     if (analysis.goal && !(analysis.goal.metric && analysis.goal.to)) delete analysis.goal;
-    const [data, reviewData, pending, scans] = await Promise.all([evolution(client), part(google.readReviews(client)), part(pendingFor(client)), lastScans(client, 1)]);
-    const rated = scans[0] ? await part(radar.withRatings(scans[0])) : null;
+    // Cortar deixaria a frase pela metade no PDF: quem escreveu é que encurta.
+    const wrong = [], short = (where, value, size) => { if (value && value.length > size) wrong.push(`${where}: ${value.length} letras, o máximo é ${size}`); }, few = (where, items, size) => { if (items.length > size) wrong.push(`${where}: ${items.length} itens, o máximo é ${size}`); };
+    short('headline', analysis.headline, max.headline); few('actions', actions, max.actions);
+    for (const key of ['better', 'worse']) { few(key, analysis[key], max.lines); analysis[key].forEach((item, index) => short(`${key} ${index + 1}`, item, max.line)); }
+    actions.forEach((item, index) => { short(`actions ${index + 1}, what`, item.what, max.what); short(`actions ${index + 1}, why`, item.why, max.why); });
+    if (analysis.goal) { short('goal.metric', analysis.goal.metric, max.metric); short('goal.from', analysis.goal.from, max.value); short('goal.to', analysis.goal.to, max.value); }
+    if (wrong.length) stop(`O PDF não foi gerado, porque o texto não cabe. Reescreva mais curto, com frases completas, e chame de novo:\n- ${wrong.join('\n- ')}`);
+    const [data, reviewData, pending, scans] = await Promise.all([evolution(client), part(google.readReviews(client)), part(pendingFor(client)), lastScans(client, 100)]);
+    // A análise do desenho é a mesma da comparação, que pode não ser a última que rodou.
+    const latest = scans.find(scan => plain(scan.keyword) === plain(data.local_radar?.keyword));
+    const [rated, map, photo] = await Promise.all([
+      latest ? part(radar.withRatings(latest)) : null,
+      latest && radar.map ? Promise.resolve(radar.map(latest)).catch(() => null) : null,
+      query("SELECT data->>'logo_url' AS logo_url FROM clientes WHERE registro_id=$1", [client.id]).then(result => result.rows[0]?.logo_url || '').catch(() => '')
+    ]);
     const html = buildInternalHtml({
-      clientName: client.name, date: day(now()), analysis, evolution: data, snapshot: { average: reviewData.average, total: reviewData.total, unanswered: reviewData.unanswered },
+      clientName: client.name, date: day(now()), photo, map, analysis, evolution: data, snapshot: { average: reviewData.average, total: reviewData.total, unanswered: reviewData.unanswered },
       ratings: rated && !rated.unavailable ? radarView(rated).competitors : [], pending: pending.pending || []
     });
     const file = await renderPdf(html, client.id, 'interno');
