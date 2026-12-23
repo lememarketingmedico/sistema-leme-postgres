@@ -5259,11 +5259,7 @@ async function copyCalendarPromptAndOpen(clientId) {
     .replaceAll('{{mes}}',monthLabel)
     .replaceAll('{{ano}}',String(target.getFullYear()))
     .replaceAll('{{cidade}}',client.cidade||'');
-  try{await navigator.clipboard.writeText(prompt);toast(`Prompt de ${monthLabel} copiado.`);}
-  catch{window.prompt('Copie o prompt do calendário:',prompt);}
-  const project=String(client.chatgpt_project_url||client.projeto_chatgpt||'').trim();
-  if(project) window.open(project,'_blank','noopener,noreferrer');
-  else toast('Prompt copiado. Cadastre também o projeto do ChatGPT em Informações.');
+  await openChatGPTWithPrompt(client,prompt);
 }
 
 function renderClientComments(client) {
@@ -6786,7 +6782,7 @@ function renderClientInfos(client, posts) {
             <label>Slug Ebook <input class="input" id="edit_slug_ebook" value="${escapeAttr(client.slug_ebook||'')}"></label>
             <label class="wide">Prompt personalizado do calendário
               <textarea class="input" id="edit_calendar_prompt" rows="7" placeholder="Use {{nome_cliente}}, {{especialidade}}, {{mes}}, {{ano}} e {{cidade}}.">${escapeHtml(client.calendar_prompt||'')}</textarea>
-              <small>O botão usa o mês exibido no calendário, copia o prompt e abre o projeto do ChatGPT.</small>
+              <small>O botão usa o mês exibido no calendário e abre o projeto do ChatGPT com o prompt já escrito.</small>
             </label>
           </div>
         </div>
@@ -7352,7 +7348,7 @@ function renderCalendarPostContextMenu() {
       <button onclick="openFirstSelectedCalendarPost()">Abrir demanda</button>
       <button ${hasDrive ? '' : 'disabled title="Esta demanda ainda não tem pasta no Drive"'} onclick="openDriveForContextPost(event)">${hasDrive ? 'Abrir Drive' : 'Sem pasta no Drive'}</button>
       <button onclick="copyTitleForFirstSelectedPost()">Copiar título</button>
-      <button onclick="copyPromptForFirstSelectedPostAndOpenChatGPT()">Copiar prompt + abrir ChatGPT</button>
+      <button onclick="copyPromptForFirstSelectedPostAndOpenChatGPT()">Abrir prompt no ChatGPT</button>
       <button class="danger" onclick="deleteSelectedCalendarPosts()">Excluir ${count === 1 ? 'demanda' : 'demandas'}</button>
       <button onclick="clearCalendarPostSelection(); render({ skipAutoSync: true })">Limpar seleção</button>
     </div>
@@ -9720,7 +9716,7 @@ function renderPostPromptActions(post) {
     <div class="full prompt-helper-box">
       <div>
         <strong>Prompts do ChatGPT</strong>
-        <small>${client?.chatgpt_project_url || client?.projeto_chatgpt ? 'Copia o prompt e abre o projeto do cliente.' : 'Cadastre o link do projeto do ChatGPT nas informações do cliente.'}</small>
+        <small>${client?.chatgpt_project_url || client?.projeto_chatgpt ? 'Abre o projeto do cliente com o prompt já escrito.' : 'Cadastre o link do projeto do ChatGPT nas informações do cliente.'}</small>
       </div>
       <div class="prompt-helper-actions">
         <select class="select" id="p_prompt_template_id">
@@ -9729,7 +9725,7 @@ function renderPostPromptActions(post) {
             : studioPsdEligible(post)?'':'<option value="">Nenhum prompt ativo para este formato</option>'}
           ${studioPsdEligible(post)?'<option value="__studio_psd">Preparar PSD no LEME Studio</option>':''}
         </select>
-        <button type="button" class="btn secondary" onclick="copyPromptForPostFromModal('${escapeAttr(post.id || post.registro_id || '')}')">Copiar prompt + abrir ChatGPT</button>
+        <button type="button" class="btn secondary" onclick="copyPromptForPostFromModal('${escapeAttr(post.id || post.registro_id || '')}')">Abrir prompt no ChatGPT</button>
       </div>
     </div>`;
 }
@@ -9929,6 +9925,27 @@ function getClientChatGPTProjectUrl(client = {}) {
   return String(client.chatgpt_project_url || client.projeto_chatgpt || client.chatgpt_url || '').trim();
 }
 
+// Abre o ChatGPT com o pedido já escrito, no projeto do cliente. Também copia, por garantia.
+// Texto longo demais não cabe no endereço: nesse caso vai só copiado, para colar.
+const CHATGPT_PREFILL_MAX = 12000;
+async function openChatGPTWithPrompt(client, prompt) {
+  const copied = await copyTextToClipboard(prompt);
+  let target = null;
+  try {
+    target = new URL(getClientChatGPTProjectUrl(client || {}));
+    if (target.protocol !== 'https:' || !/(^|\.)chatgpt\.com$/.test(target.hostname)) target = null;
+  } catch {}
+  const project = Boolean(target);
+  target = target || new URL('https://chatgpt.com/');
+  const filled = encodeURIComponent(prompt).length <= CHATGPT_PREFILL_MAX;
+  if (filled) target.searchParams.set('prompt', prompt);
+  window.open(target.toString(), '_blank', 'noopener,noreferrer');
+  const place = project ? 'Projeto aberto no ChatGPT.' : 'ChatGPT aberto. Cadastre o projeto em Informações do cliente.';
+  const paste = !copied ? (filled ? '' : ' Não consegui copiar o prompt. Copie manualmente.')
+    : filled ? ' Se o prompt não aparecer escrito, use Ctrl+V.' : ' O prompt é longo e foi copiado: cole com Ctrl+V.';
+  toast(place + paste);
+}
+
 function getPromptVariablesForPost(post = {}) {
   const client = getCalendarClientById(post.cliente_id || '') || {};
   const collaborator = getCollaborators().find(item => String(item.id || item.registro_id || '') === String(post.responsavel_id || client.responsavel_id || '')) || {};
@@ -9989,16 +10006,7 @@ async function copyPromptForPost(postId, promptId = '') {
 
   const { values, client } = getPromptVariablesForPost(post);
   const finalPrompt = promptId==='__studio_psd' ? prompt.conteudo : fillPromptTemplate(prompt.conteudo || '', values);
-  const copied = await copyTextToClipboard(finalPrompt);
-
-  const projectUrl = getClientChatGPTProjectUrl(client);
-  if (projectUrl) {
-    window.open(projectUrl, '_blank', 'noopener,noreferrer');
-  }
-
-  toast(copied
-    ? (projectUrl ? `Prompt copiado e projeto aberto: ${prompt.nome}` : `Prompt copiado. Cadastre o link do projeto do ChatGPT no cliente para abrir direto.`)
-    : 'Não consegui copiar automaticamente. Copie o prompt manualmente.');
+  await openChatGPTWithPrompt(client, finalPrompt);
 }
 
 async function copyPromptForPostFromModal(postId) {

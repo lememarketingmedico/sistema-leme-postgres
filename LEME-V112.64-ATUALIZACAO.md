@@ -122,3 +122,10 @@ As tabelas são criadas ao iniciar. Nenhuma variável nova é obrigatória. `N8N
 - As sugestões têm número fixo, o mesmo do PDF. Sugestões guardadas em lotes (`save_reply_suggestions`), então o PDF sai completo, com até 150.
 - Postagens sugeridas aparecem também na aba **Postagens**, onde dá para pôr imagem.
 - Tabelas novas, criadas no primeiro uso: `google_business_post_drafts` e `google_business_approvals`.
+
+## V112.74
+
+- **Prompts das publicações chegam escritos no ChatGPT**: no card da publicação, no menu do botão direito do calendário e no botão do calendário do cliente. O texto também fica copiado. Prompt acima de 12.000 caracteres no endereço vai só copiado, para colar.
+- **Fotos do Google Business**: a capa do perfil vem primeiro, com contorno azul e o selo **Em destaque**.
+- Avisos da página deixaram de aparecer com fundo cinza.
+- Os pedidos do Google Business mandam o ChatGPT usar só o plugin e avisar quando ele estiver desatualizado, em vez de pedir login no sistema.

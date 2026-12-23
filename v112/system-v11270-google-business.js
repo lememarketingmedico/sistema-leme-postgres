@@ -117,8 +117,8 @@
   const warnings = list => list.map(item => `<p class="gbp-warning">${e(item)}</p>`).join('');
 
   // ---------- ChatGPT ----------
-  // Abre o projeto do cliente com o pedido escrito. Também copia, caso o ChatGPT não preencha sozinho.
-  const PLUGIN = 'Use o plugin LEME Google Business.';
+  // Abre o projeto do cliente com o pedido escrito.
+  const PLUGIN = 'Use o plugin LEME Google Business. Não entre no sistema pelo navegador. Se faltar alguma função no plugin, pare e me avise para clicar em Refresh nele e reconectar.';
   const PROMPTS = {
     analyze: name => `${PLUGIN}
 
@@ -154,15 +154,8 @@ Não publique nada antes de eu aprovar.`
   };
   const chatButton = (kind, label, main = false) => `<button class="btn ${main ? '' : 'secondary'} small" data-gbp="chat" data-value="${kind}" title="Abre o projeto do cliente no ChatGPT com o pedido pronto">${e(label)}</button>`;
   async function openChat(kind) {
-    const item = client(), prompt = PROMPTS[kind](item.name), record = getClients().find(row => String(row.id || row.registro_id) === item.id) || {};
-    let target = null;
-    try { target = new URL(getClientChatGPTProjectUrl(record)); if (target.protocol !== 'https:' || !/(^|\.)chatgpt\.com$/.test(target.hostname)) target = null; } catch {}
-    const project = Boolean(target);
-    target ||= new URL('https://chatgpt.com/');
-    target.searchParams.set('prompt', prompt);
-    const copied = await copyTextToClipboard(prompt);
-    window.open(target.toString(), '_blank', 'noopener,noreferrer');
-    toast(`${project ? 'Projeto aberto no ChatGPT.' : 'ChatGPT aberto. Cadastre o projeto em Informações do cliente.'}${copied ? ' Se o pedido não aparecer escrito, use Ctrl+V.' : ''}`);
+    const item = client(), record = getClients().find(row => String(row.id || row.registro_id) === item.id);
+    await openChatGPTWithPrompt(record, PROMPTS[kind](item.name));
   }
 
   // ---------- Avaliações ----------
@@ -287,13 +280,16 @@ Não publique nada antes de eu aprovar.`
   }
 
   // ---------- Fotos ----------
+  // A capa é a foto que você escolheu como destaque: vem primeiro. O Google às vezes mostra outra na busca.
+  const isCover = item => item.category === 'COVER';
+  const photoName = item => isCover(item) ? 'Capa do perfil' : item.category === 'PROFILE' ? 'Foto do perfil' : PHOTO_TYPES.find(([key]) => key === item.category)?.[1] || (item.format === 'VIDEO' ? 'Vídeo' : 'Foto');
   function photosTab() {
-    const target = box('photos'), list = target.value?.photos || [], busy = gb.busy === 'photo';
+    const target = box('photos'), list = [...(target.value?.photos || [])].sort((x, y) => isCover(y) - isCover(x)), busy = gb.busy === 'photo';
     return `${target.error ? alertCard(target.error, target.kind) : ''}
       <section class="gbp-panel gbp-photo-form"><label>Tipo da foto<select class="select" data-gbp-field="photoType">${options(PHOTO_TYPES, gb.photoType)}</select></label>
         <label>Foto nova<input type="file" id="gbp_photo_file" accept="image/*" data-gbp-file="photo" ${busy ? 'disabled' : ''}></label>
         <p class="gbp-note">${busy ? 'Enviando a foto...' : 'Antes de publicar, o sistema pede confirmação. Não use foto em que dê para reconhecer um paciente.'}</p></section>
-      ${!target.loaded && !target.value ? loading('Buscando as fotos no Google...') : `<div class="gbp-photos">${list.map(item => `<figure>${item.url ? `<img src="${a(item.url)}" alt="Foto do perfil" loading="lazy" referrerpolicy="no-referrer">` : ''}<figcaption><span>${e(PHOTO_TYPES.find(([key]) => key === item.category)?.[1] || (item.format === 'VIDEO' ? 'Vídeo' : 'Foto'))}<small>${day(item.created_at)}</small></span><button class="btn small ghost" data-gbp="photo-delete" data-id="${a(item.id)}">Excluir</button></figcaption></figure>`).join('') || (target.error ? '' : empty('Nenhuma foto', 'Comece pela fachada, pelo ambiente e pela equipe.'))}</div>`}`;
+      ${!target.loaded && !target.value ? loading('Buscando as fotos no Google...') : `<div class="gbp-photos">${list.map(item => `<figure class="${isCover(item) ? 'cover' : ''}">${isCover(item) ? '<b class="gbp-cover">Em destaque</b>' : ''}${item.url ? `<img src="${a(item.url)}" alt="Foto do perfil" loading="lazy" referrerpolicy="no-referrer">` : ''}<figcaption><span>${e(photoName(item))}<small>${day(item.created_at)}</small></span><button class="btn small ghost" data-gbp="photo-delete" data-id="${a(item.id)}">Excluir</button></figcaption></figure>`).join('') || (target.error ? '' : empty('Nenhuma foto', 'Comece pela fachada, pelo ambiente e pela equipe.'))}</div>`}`;
   }
 
   // ---------- Perfil ----------

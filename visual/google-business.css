@@ -64,7 +64,7 @@
 .gbp-review header { display: flex; align-items: center; gap: 12px; }
 .gbp-review header > div { flex: 1 1 auto; display: grid; gap: 3px; min-width: 0; }
 .gbp-review header strong { font-size: 15px; overflow-wrap: anywhere; }
-.gbp-note { padding: 2px 8px; border-radius: 6px; background: var(--surface-4); color: var(--muted); font-size: 12px; }
+span.gbp-note { padding: 2px 8px; border-radius: 6px; background: var(--surface-4); color: var(--muted); font-size: 12px; }
 .gbp-review header small { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .gbp-avatar { flex: 0 0 38px; height: 38px; display: grid; place-items: center; border-radius: 50%; background: var(--surface-4); font-weight: 600; }
 .gbp-comment { font-size: 15px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -109,10 +109,12 @@
 .gbp-photo-form { grid-template-columns: minmax(160px, 220px) minmax(0, 1fr); align-items: end; }
 .gbp-photo-form .gbp-note { grid-column: 1 / -1; }
 .gbp-photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
-.gbp-photos figure { overflow: hidden; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
+.gbp-photos figure { position: relative; overflow: hidden; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
 .gbp-photos img { display: block; width: 100%; height: 150px; object-fit: cover; }
 .gbp-photos figcaption { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; font-size: 14px; }
 .gbp-photos figcaption span { display: grid; }
+.gbp-photos figure.cover { border-color: var(--acento); box-shadow: 0 0 0 2px var(--acento), 0 0 22px 2px color-mix(in srgb, var(--acento) 55%, transparent); }
+.gbp-cover { position: absolute; top: 10px; left: 10px; padding: 3px 10px; border-radius: 99px; background: var(--acento-forte); color: #fff; font-size: 12px; font-weight: 600; }
 
 .gbp-link { display: block; padding: 10px 12px; border-radius: 10px; background: var(--surface-3); font-size: 13px; overflow-wrap: anywhere; }
 .gbp-progress { height: 8px; border-radius: 99px; background: var(--surface-4); overflow: hidden; }

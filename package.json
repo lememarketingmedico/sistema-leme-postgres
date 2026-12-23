@@ -1,6 +1,6 @@
 {
   "name": "sistema-leme-postgres",
-  "version": "112.73.0",
+  "version": "112.74.0",
   "private": true,
   "type": "module",
   "scripts": {
