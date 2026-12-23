@@ -122,12 +122,15 @@
   const PROMPTS = {
     analyze: name => `${PLUGIN}
 
-Analise o Google Business de ${name} e me diga como melhorar.
+Analise o Google Business de ${name}: como ele evoluiu e como podemos melhorar.
 
-1. Faça a análise completa: perfil, avaliações, postagens, fotos, insights e Local Radar.
-2. Compare com os concorrentes.
-3. Mostre o que está bom, o que está fraco (com os números) e as ações em ordem de impacto.
-4. No fim, liste o que está pendente e pergunte por onde quero começar.`,
+1. Veja como está hoje: perfil, avaliações, postagens, fotos, insights e Local Radar.
+2. Compare com os relatórios anteriores: as últimas 20 análises do Local Radar e os números mês a mês. Use as que já existem, sem rodar uma nova.
+3. Mostre em uma tabela o que cresceu, o que caiu e o que ficou parado, com o número do começo e o de agora.
+4. Ao lado, mostre o que foi feito em cada mês e o que parece ter ajudado.
+5. Compare com os concorrentes: quem subiu e quem caiu.
+6. Liste as ações em ordem de impacto e uma meta em número para o próximo mês.
+7. No fim, liste o que está pendente e pergunte por onde quero começar.`,
     replies: name => `${PLUGIN}
 
 Quero responder as avaliações sem resposta de ${name}.

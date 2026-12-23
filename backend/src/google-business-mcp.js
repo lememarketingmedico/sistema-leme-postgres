@@ -39,6 +39,9 @@ export const GOOGLE_BUSINESS_TOOLS = [
   tool('list_google_business_clients', 'Lista os clientes com perfil do Google: nota média, total de avaliações e quantas estão sem resposta. Use primeiro para descobrir os nomes.', {}, { required: [] }),
   tool('get_pending_actions', 'O que está faltando fazer no Google Business, em ordem de prioridade: avaliações sem resposta, críticas, postagens paradas, perfil incompleto, fotos antigas e Local Radar desatualizado. Sem client, confere todos os clientes.', { client: { ...CLIENT, description: 'Opcional. Nome ou id do cliente. Vazio: todos.' } }, { required: [] }),
   tool('analyze_google_business', 'Análise completa de um cliente em uma chamada: perfil e o que falta preencher, avaliações, postagens, fotos, insights comparados com o período anterior e o último Local Radar com concorrentes. Comece por aqui quando pedirem uma análise ou relatório geral.', { client: CLIENT, months: { type: 'integer', minimum: 1, maximum: 9, description: 'Meses completos de insights. Padrão: 3.' } }),
+  tool('get_google_business_evolution', 'Evolução do cliente ao longo do tempo, a partir dos relatórios já guardados: compara as últimas análises do Local Radar feitas com a mesma busca (posição, mapa e concorrentes), os insights mês a mês, avaliações novas, respostas, postagens e fotos por mês, e os termos buscados que subiram ou caíram. Não roda análise nova nem gera custo.', {
+    client: CLIENT, analyses: { type: 'integer', minimum: 2, maximum: 40, description: 'Quantas análises do Local Radar comparar. Padrão: 20.' }
+  }),
   tool('get_google_business_profile', 'Dados do perfil no Google: categorias, descrição, serviços, horários, telefone, site, atributos e a lista do que falta preencher.', { client: CLIENT }),
   tool('get_google_business_reviews', 'Avaliações com id, texto, estrelas, data e resposta, mais o resumo: distribuição de notas, avaliações por mês, taxa e tempo de resposta.', {
     client: CLIENT,
@@ -102,7 +105,9 @@ const NEEDS_PUBLISH = new Set(GOOGLE_BUSINESS_TOOLS.filter(item => item.security
 
 export const INSTRUCTIONS = `Google Business dos clientes da agência LEME, todos da área de saúde no Brasil. Só publique no Google o que a pessoa aprovar nesta conversa.
 Como trabalhar:
-- Análise ou relatório geral: use analyze_google_business e depois compare_with_competitors. Aprofunde com as outras ferramentas se precisar.
+- Análise ou relatório geral: use analyze_google_business, depois get_google_business_evolution e compare_with_competitors. Aprofunde com as outras ferramentas se precisar.
+- Evolução: diga o que cresceu, o que caiu e o que ficou parado, com o número do começo e o de agora. Compare com o mesmo período do ano anterior quando houver, porque a procura muda ao longo do ano. Ao lado, mostre o que foi feito em cada mês. Fazer algo e o número subir depois é um indício, não uma prova: diga assim. Com poucas análises, avise que ainda é cedo para concluir.
+- Para comparar com o passado, não rode Local Radar novo: use os que já existem.
 - "O que falta fazer" ou "o que está pendente": use get_pending_actions.
 - Sugestões de resposta: leia com get_google_business_reviews, status=without_suggestion e limit=40, escreva uma resposta para cada uma e guarde com save_reply_suggestions. Repita até still_without_suggestion ser 0. No chat, mostre só um resumo e as críticas com a sugestão.
 - Depois gere o PDF com create_reply_suggestions_pdf, se pedirem, e entregue o download_url como link clicável. Para aprovar e publicar, abra open_reply_approval. Se a pessoa disser "o cliente aprovou todas menos a 3 e a 7", abra a lista com rejected_numbers=[3,7].
@@ -218,13 +223,90 @@ export function insightTotals(data = {}) {
 }
 const change = (now, before) => before ? Number(((now - before) / before * 100).toFixed(1)) : null;
 
+// ---------- Evolução ----------
+const mapRows = scan => Array.from({ length: Number(scan.grid_size) || 0 }, (_, row) => (scan.points || []).filter(point => point.row === row).sort((a, b) => a.col - b.col).map(point => point.position ?? '-').join(' | '));
+
+// Só dá para comparar análises com a mesma busca, o mesmo tamanho de mapa e o mesmo centro.
+export function radarEvolution(scans = [], { keyword = '', limit = 20 } = {}) {
+  const setup = scan => [plain(scan.keyword), Number(scan.grid_size), Number(scan.radius_km), Number(scan.center_lat || 0).toFixed(3), Number(scan.center_lng || 0).toFixed(3)].join('|');
+  const newest = [...scans].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+  const base = newest.find(scan => plain(scan.keyword) === plain(keyword)) || newest[0];
+  if (!base) return { unavailable: 'Este cliente ainda não tem análise do Local Radar.' };
+  const date = scan => new Date(new Date(scan.created_at).getTime() - 3 * 3_600_000).toISOString().slice(0, 10), days = new Map(), others = {};
+  for (const scan of newest) {
+    if (setup(scan) !== setup(base)) { (others[scan.keyword] ||= []).push(date(scan)); continue; }
+    // Várias no mesmo dia foram testes: vale a última.
+    if (!days.has(date(scan))) days.set(date(scan), scan);
+  }
+  const list = [...days.values()].slice(0, limit).reverse(), first = list[0], last = list.at(-1);
+  const row = scan => ({ date: date(scan), average_position: scan.summary?.averagePosition ?? null, top3_percent: scan.summary?.top3Percent ?? null, top10_percent: scan.summary?.top10Percent ?? null, not_found_percent: scan.summary?.notFoundPercent ?? null });
+  const compare = (from, to) => {
+    const a = row(from), b = row(to), diff = key => a[key] == null || b[key] == null ? null : Number((b[key] - a[key]).toFixed(2));
+    return { from: a.date, to: b.date, positions_gained: diff('average_position') === null ? null : 0 - diff('average_position'), top3_points: diff('top3_percent'), top10_points: diff('top10_percent'), not_found_points: diff('not_found_percent') };
+  };
+  const result = {
+    keyword: base.keyword, grid_size: Number(base.grid_size), radius_km: Number(base.radius_km), analyses_compared: list.length, analyses: list.map(row),
+    how_to_read: 'Posição menor é melhor; positions_gained positivo é melhora. A média conta só os pontos em que o cliente apareceu, então olhe junto com not_found_percent.',
+    ...(Object.keys(others).length ? { not_comparable: { why: 'Outra busca, outro tamanho de mapa ou outro centro.', searches: others } } : {})
+  };
+  if (list.length < 2) return { ...result, note: 'Só há uma análise comparável. A evolução aparece a partir da próxima.' };
+  const before = new Map((first.points || []).map(point => [`${point.row}|${point.col}`, point.position ?? 61])), moved = { better: 0, worse: 0, same: 0 };
+  for (const point of last.points || []) {
+    const old = before.get(`${point.row}|${point.col}`), current = point.position ?? 61;
+    if (old !== undefined) moved[current < old ? 'better' : current > old ? 'worse' : 'same'] += 1;
+  }
+  const rival = (scan, id) => { const item = (scan.competitors || []).find(entry => entry.placeId === id); return item ? { average_position: item.averagePosition ?? null, appears_in_percent: item.appearancesPercent ?? null } : null; };
+  return {
+    ...result, first_to_last: compare(first, last), previous_to_last: compare(list.at(-2), last),
+    map: { points: moved, first: mapRows(first), last: mapRows(last) },
+    competitors: (last.competitors || []).filter(item => item.placeId).sort((a, b) => (b.appearancesPercent - a.appearancesPercent) || (a.averagePosition - b.averagePosition)).slice(0, 10)
+      .map(item => ({ name: item.name, is_client: Boolean(item.isTarget), first: rival(first, item.placeId), last: rival(last, item.placeId) }))
+  };
+}
+
+const HISTORY_MONTHS = 17; // O Google guarda 18 meses, e o primeiro já vem cortado.
+export function monthlyEvolution({ insights = null, reviews = null, posts = null, photos = null } = {}, now = Date.now()) {
+  const current = new Date(now - 3 * 3_600_000).toISOString().slice(0, 7), months = Array.from({ length: HISTORY_MONTHS + 1 }, (_, index) => monthShift(current, index - HISTORY_MONTHS));
+  const count = (list, date) => list && list.reduce((all, item) => { const month = text(date(item)).slice(0, 7); if (month) all[month] = (all[month] || 0) + 1; return all; }, {});
+  const by = {
+    new_reviews: count(reviews, item => item.created_at), replies: count(reviews, item => item.reply && item.reply.state !== 'REJECTED' ? item.reply.updated_at : ''),
+    posts: count(posts, item => item.created_at), photos: count(photos, item => item.created_at)
+  };
+  // Antes do primeiro mês medido, os insights ficam de fora: zero ali não é queda.
+  const since = insights ? Object.keys(insights).filter(month => insights[month].views > 0).sort()[0] : '';
+  let rows = months.map(month => ({
+    month, ...(month === current ? { in_progress: true } : {}), ...(since && month >= since && month !== current ? insights[month] || { views: 0, calls: 0, directions: 0, website: 0 } : {}),
+    ...Object.fromEntries(Object.entries(by).filter(([, value]) => value).map(([key, value]) => [key, value[month] || 0]))
+  }));
+  const start = rows.findIndex(item => Object.entries(item).some(([key, value]) => key !== 'month' && Number(value) > 0 && key !== 'in_progress'));
+  rows = start < 0 ? [] : rows.slice(start);
+  const KEYS = ['views', 'calls', 'directions', 'website', 'new_reviews'], full = rows.filter(item => !item.in_progress);
+  const total = (from, size = 3) => {
+    const wanted = Array.from({ length: size }, (_, index) => monthShift(from, index)), found = full.filter(item => wanted.includes(item.month));
+    return found.length === size && (!since || wanted[0] >= since) ? { months: `${wanted[0]} a ${wanted.at(-1)}`, ...Object.fromEntries(KEYS.filter(key => found[0][key] !== undefined).map(key => [key, found.reduce((sum, item) => sum + item[key], 0)])) } : null;
+  };
+  const versus = (a, b) => a && b ? { ...b, change_percent: Object.fromEntries(KEYS.filter(key => b[key] !== undefined && a[key] !== undefined).map(key => [key, change(a[key], b[key])])) } : { unavailable: 'Sem meses suficientes para comparar.' };
+  const recent = total(monthShift(current, -3));
+  return { by_month: rows, last_3_months: recent || { unavailable: 'Sem 3 meses completos.' }, previous_3_months: versus(recent, total(monthShift(current, -6))), same_months_last_year: versus(recent, total(monthShift(current, -15))) };
+}
+
+export function termsEvolution(now = [], before = []) {
+  // Abaixo do mínimo o Google só diz "menos de X": entra como texto e fica fora da conta.
+  const label = item => item ? item.value ?? `menos de ${item.threshold}` : 'não apareceu', old = new Map(before.map(item => [plain(item.keyword), item])), current = new Map(now.map(item => [plain(item.keyword), item]));
+  const row = (term, a, b) => ({ term, before: label(b), now: label(a), ...(Number.isFinite(a?.value) && Number.isFinite(b?.value) ? { change_percent: change(a.value, b.value) } : {}) });
+  const size = item => Number(item.value) || 0;
+  return {
+    main: [...now].sort((a, b) => size(b) - size(a)).slice(0, 25).map(item => row(item.keyword, item, old.get(plain(item.keyword)))),
+    disappeared: before.filter(item => size(item) && !current.has(plain(item.keyword))).sort((a, b) => size(b) - size(a)).slice(0, 10).map(item => row(item.keyword, null, item))
+  };
+}
+
 export function radarView(scan, detail = true) {
-  const grid = Number(scan.grid_size) || 0, points = scan.points || [];
-  const line = row => points.filter(point => point.row === row).sort((a, b) => a.col - b.col).map(point => point.position ?? '-').join(' | ');
+  const grid = Number(scan.grid_size) || 0;
   return {
     scan_id: scan.id, keyword: scan.keyword, date: scan.created_at, grid_size: grid, radius_km: Number(scan.radius_km), summary: scan.summary,
     ...(detail ? {
-      map_positions: { how_to_read: 'Cada linha vai do norte para o sul e, dentro dela, do oeste para o leste. "-" quer dizer que não apareceu entre os 60 primeiros.', rows: Array.from({ length: grid }, (_, row) => line(row)) },
+      map_positions: { how_to_read: 'Cada linha vai do norte para o sul e, dentro dela, do oeste para o leste. "-" quer dizer que não apareceu entre os 60 primeiros.', rows: mapRows(scan) },
       competitors: (scan.competitors || []).slice(0, 15).map(item => ({ name: item.name, is_client: Boolean(item.isTarget), average_position: item.averagePosition, best_position: item.bestPosition, appears_in_percent: item.appearancesPercent, top3_percent: item.top3Percent, rating: item.rating, reviews: item.rating_count }))
     } : {})
   };
@@ -319,6 +401,34 @@ export function registerGoogleBusinessMcp(deps) {
   }
 
   const lastScans = async (client, limit = 8) => (await query('SELECT * FROM local_radar_scans WHERE client_id=$1 ORDER BY created_at DESC LIMIT $2', [client.id, limit])).rows;
+
+  async function allPosts(client) {
+    const list = [];
+    for (let page = '', turn = 0; turn < 5; turn += 1) {
+      const { posts: found, next } = await google.readPosts(client, page);
+      list.push(...found);
+      if (!(page = next)) break;
+    }
+    return list.filter(item => item.state === 'LIVE');
+  }
+
+  async function evolution(client, args = {}) {
+    const limit = Math.min(40, Math.max(2, Math.round(Number(args.analyses)) || 20)), { current, previous } = insightPeriods({ months: 3 }, now());
+    const read = (startDate, endDate, searchTerms) => performance({ clientId: client.id, locationName: client.location, locationTitle: client.title, startDate, endDate, persist: false, searchTerms });
+    const [config, scans, history, recent, before, reviewData, postList, photoData] = await Promise.all([
+      radar.config(client.id).catch(() => ({})), lastScans(client, 100), part(read(`${monthShift(current.end.slice(0, 7), 1 - HISTORY_MONTHS)}-01`, current.end, false)),
+      part(read(current.start, current.end, true)), part(read(previous.start, previous.end, true)), part(google.readReviews(client)), part(allPosts(client)), part(google.readPhotos(client))
+    ]);
+    const missing = Object.entries({ Insights: history, 'Termos buscados': recent.unavailable ? recent : before, Postagens: postList, Fotos: photoData, Avaliações: reviewData.reviews?.length || !reviewData.problem ? reviewData : { unavailable: reviewData.problem.message } })
+      .filter(([, value]) => value.unavailable).map(([label, value]) => `${label}: ${value.unavailable}`);
+    return {
+      local_radar: radarEvolution(scans, { keyword: config?.keyword, limit }),
+      months: monthlyEvolution({ insights: history.unavailable ? null : insightTotals(history).by_month, reviews: reviewData.reviews?.length || !reviewData.problem ? reviewData.reviews || null : null, posts: postList.unavailable ? null : postList, photos: photoData.photos || null }, now()),
+      search_terms: recent.unavailable || before.unavailable ? { unavailable: recent.unavailable || before.unavailable } : { periods: { before: previous, now: current }, ...termsEvolution(recent.search_keywords, before.search_keywords) },
+      ...(missing.length ? { unavailable_parts: missing } : {}),
+      notes: 'Postagens e fotos: só as que ainda estão no perfil. Mudanças de categoria, serviços e descrição ainda não têm histórico.'
+    };
+  }
 
   async function radarResult(client, args = {}) {
     if (text(args.job_id)) {
@@ -575,12 +685,12 @@ export function registerGoogleBusinessMcp(deps) {
     return {
       profile: profileData, reviews: { ...reviewData, critical_reviews: critical.reviews || [] }, posts: postData.posts ? { ...postData, posts: postData.posts.slice(0, 8) } : postData,
       photos: photoSummary, insights: insightData, local_radar: radarData,
-      next_steps: 'Para comparar com concorrentes, chame compare_with_competitors. Para ver a qualidade das fotos, get_google_business_photos.'
+      next_steps: 'Para ver a evolução nos relatórios anteriores, chame get_google_business_evolution. Para comparar com concorrentes, chame compare_with_competitors. Para ver a qualidade das fotos, get_google_business_photos.'
     };
   }
 
   const actions = {
-    analyze_google_business: analyze, get_google_business_profile: profile, get_google_business_reviews: reviews, get_google_business_posts: posts, get_google_business_photos: photos,
+    analyze_google_business: analyze, get_google_business_evolution: evolution, get_google_business_profile: profile, get_google_business_reviews: reviews, get_google_business_posts: posts, get_google_business_photos: photos,
     get_google_business_insights: insights, get_local_radar: radarResult, run_local_radar: runRadar, compare_with_competitors: competitors,
     get_pending_actions: pendingFor, create_reply_suggestions_pdf: repliesPdf, save_reply_suggestions: saveReplies, save_post_suggestions: savePosts, publish_approved: publishByNumber,
     open_reply_approval: (client, args, key) => openApproval(client, 'replies', args, key), open_post_approval: (client, args, key) => openApproval(client, 'posts', args, key)

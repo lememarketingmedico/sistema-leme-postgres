@@ -129,3 +129,12 @@ As tabelas são criadas ao iniciar. Nenhuma variável nova é obrigatória. `N8N
 - **Fotos do Google Business**: a capa do perfil vem primeiro, com contorno azul e o selo **Em destaque**.
 - Avisos da página deixaram de aparecer com fundo cinza.
 - Os pedidos do Google Business mandam o ChatGPT usar só o plugin e avisar quando ele estiver desatualizado, em vez de pedir login no sistema.
+
+## V112.75
+
+- **O ChatGPT compara a evolução do cliente** (`get_google_business_evolution`), com o que já está guardado, sem rodar Local Radar novo nem gerar custo:
+  - até 40 análises do Local Radar (padrão: 20), só as feitas com a mesma busca e o mesmo mapa. Várias no mesmo dia contam como uma, a última;
+  - 17 meses de insights, avaliações novas, respostas, postagens e fotos, mês a mês, e os últimos 3 meses contra os 3 anteriores e os mesmos do ano passado;
+  - termos buscados que subiram, caíram ou sumiram, e a mudança de posição de cada concorrente.
+- O botão **Analisar no ChatGPT** já pede essa comparação.
+- Ferramenta nova: clique em **Refresh** no plugin. Não precisa autorizar de novo.

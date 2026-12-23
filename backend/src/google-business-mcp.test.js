@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { GOOGLE_BUSINESS_TOOLS, insightPeriods, insightTotals, pendingActions, postProblem, radarView, replyProblem, registerGoogleBusinessMcp, summarizeReviews } from './google-business-mcp.js';
+import { GOOGLE_BUSINESS_TOOLS, insightPeriods, insightTotals, monthlyEvolution, pendingActions, postProblem, radarEvolution, radarView, termsEvolution, replyProblem, registerGoogleBusinessMcp, summarizeReviews } from './google-business-mcp.js';
 import { originalText } from './google-business.js';
 import { buildRepliesHtml } from './report-layout.js';
 
@@ -39,6 +39,45 @@ test('insights somados por mês e mapa do radar em linhas', () => {
   assert.deepEqual([totals.views_on_maps, totals.views_on_search], [4, 6]);
   const points = [0, 1, 2].flatMap(row => [0, 1, 2].map(col => ({ row, col, position: row === 2 ? null : row * 3 + col + 1 })));
   assert.deepEqual(radarView({ grid_size: 3, points }).map_positions.rows, ['1 | 2 | 3', '4 | 5 | 6', '- | - | -']);
+});
+
+test('evolução do radar: só compara análises iguais, uma por dia, e mostra quem subiu', () => {
+  const scan = (created_at, positions, over = {}) => ({ created_at, keyword: 'Cardiologista', grid_size: 2, radius_km: '3.20', center_lat: -18.9, center_lng: -48.2, points: positions.map((position, i) => ({ row: i >> 1, col: i % 2, position })), summary: { averagePosition: positions.filter(Boolean).reduce((a, b) => a + b, 0) / positions.filter(Boolean).length, top3Percent: 50, top10Percent: 75, notFoundPercent: positions.filter(x => !x).length * 25 }, competitors: [{ placeId: 'a', name: 'Eu', isTarget: true, averagePosition: positions[0], appearancesPercent: 100 }, ...(over.rival ? [{ placeId: 'b', name: 'Outro', averagePosition: 1, appearancesPercent: 90 }] : [])], ...over });
+  const scans = [scan('2026-12-05T03:00:00Z', [2, 2, 4, 9], { rival: true }), scan('2026-10-08T18:00:00Z', [4, 4, 4, null]), scan('2026-10-08T12:00:00Z', [30, 30, 30, 30]), scan('2026-11-05T12:00:00Z', [3, 3, 4, 10]), scan('2026-12-20T12:00:00Z', [1, 1, 1, 1], { keyword: 'Arritmia' }), scan('2026-09-01T12:00:00Z', [9, 9, 9, 9], { radius_km: '7.50' })];
+  const result = radarEvolution(scans, { keyword: 'cardiologista' });
+  assert.deepEqual(result.analyses.map(item => item.date), ['2026-10-08', '2026-11-05', '2026-12-05']);
+  assert.deepEqual(result.not_comparable.searches, { Arritmia: ['2026-12-20'], Cardiologista: ['2026-09-01'] });
+  assert.deepEqual([result.first_to_last.positions_gained, result.first_to_last.not_found_points], [-0.25, -25]);
+  assert.deepEqual(result.map, { points: { better: 3, worse: 0, same: 1 }, first: ['4 | 4', '4 | -'], last: ['2 | 2', '4 | 9'] });
+  assert.deepEqual(result.competitors.map(item => [item.name, item.first?.average_position ?? null, item.last.average_position]), [['Eu', 4, 2], ['Outro', null, 1]]);
+  assert.equal(radarEvolution(scans, { keyword: 'cardiologista', limit: 2 }).analyses.length, 2);
+  assert.match(radarEvolution(scans.slice(0, 1), {}).note, /Só há uma/);
+  assert.ok(radarEvolution([], {}).unavailable);
+});
+
+test('evolução por mês: período igual, ano passado e meses sem medição fora da conta', () => {
+  const insights = {}; for (const [month, views] of [['2025-07', 0], ['2025-09', 100], ['2025-10', 100], ['2025-11', 100], ['2026-06', 50], ['2026-07', 50], ['2026-08', 50], ['2026-09', 60], ['2026-10', 60], ['2026-11', 60]]) insights[month] = { views, calls: 1, directions: 0, website: 0 };
+  const result = monthlyEvolution({ insights, reviews: [{ created_at: '2025-08-02T00:00:00Z', reply: null }, { created_at: '2026-11-02T00:00:00Z', reply: { state: 'APPROVED', updated_at: '2026-12-20T00:00:00Z' } }], posts: [{ created_at: '2026-12-22T00:00:00Z' }], photos: null }, NOW);
+  assert.deepEqual(result.by_month[0], { month: '2025-08', new_reviews: 1, replies: 0, posts: 0 });
+  assert.deepEqual(result.by_month.at(-1), { month: '2026-12', in_progress: true, new_reviews: 0, replies: 1, posts: 1 });
+  assert.deepEqual([result.last_3_months.views, result.previous_3_months.change_percent.views, result.same_months_last_year.change_percent.views], [180, 20, -40]);
+  const young = monthlyEvolution({ insights: { '2026-09': { views: 5, calls: 0, directions: 0, website: 0 } } }, NOW);
+  assert.equal(young.by_month[0].month, '2026-09'); assert.ok(young.previous_3_months.unavailable);
+  assert.deepEqual(monthlyEvolution({}, NOW).by_month, []);
+});
+
+test('evolução dos termos: abaixo do mínimo do Google não vira conta', () => {
+  const result = termsEvolution([{ keyword: 'Cardiologista', value: 30 }, { keyword: 'check up', value: null, threshold: 15 }], [{ keyword: 'cardiologista', value: 20 }, { keyword: 'arritmia', value: 40 }]);
+  assert.deepEqual(result.main, [{ term: 'Cardiologista', before: 20, now: 30, change_percent: 50 }, { term: 'check up', before: 'não apareceu', now: 'menos de 15' }]);
+  assert.deepEqual(result.disappeared, [{ term: 'arritmia', before: 40, now: 'não apareceu' }]);
+});
+
+test('MCP: evolução não roda análise nova, e uma parte com erro não derruba o resto', async () => {
+  const { call, started } = mount({ google: { readPosts: async () => { throw new Error('fora do ar'); }, readPhotos: async () => ({ photos: [], total: 0 }) } });
+  const result = await call('get_google_business_evolution', { client: 'c1' }, { usuario: 'ana', scopes: ['google-business:read'] });
+  assert.equal(started.length, 0);
+  assert.equal(result.local_radar.analyses_compared, 1);
+  assert.ok(result.unavailable_parts.includes('Postagens: fora do ar'));
 });
 
 function mount(over = {}) {

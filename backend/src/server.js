@@ -1167,7 +1167,7 @@ app.get('/api/system-health', async (_req, res) => {
   `);
   const sessions = await query(`SELECT COUNT(*)::int AS ativas FROM user_sessions WHERE revoked_at IS NULL AND expires_at > now()`);
   res.json(ok({
-    version: '112.74.0',
+    version: '112.75.0',
     banco: dbSize.rows[0],
     tabelas: tables.rows,
     sessoes_ativas: sessions.rows[0]?.ativas || 0,
@@ -2199,7 +2199,7 @@ function googleBusinessNormalizePerformance(raw,keywords,meta){
   };
 }
 
-async function googleBusinessFetchPerformance({clientId,locationName,startDate,endDate,locationTitle='',persist=true}){
+async function googleBusinessFetchPerformance({clientId,locationName,startDate,endDate,locationTitle='',persist=true,searchTerms=true}){
   const location=googleBusinessLocationName(locationName);
   const range=googleBusinessDateRange(startDate,endDate);
   const url=new URL('https://businessprofileperformance.googleapis.com/v1/'+location+':fetchMultiDailyMetricsTimeSeries');
@@ -2213,6 +2213,7 @@ async function googleBusinessFetchPerformance({clientId,locationName,startDate,e
   const keywords=[];
   let pageToken='';
   do{
+    if(!searchTerms) break;
     const kwUrl=new URL('https://businessprofileperformance.googleapis.com/v1/'+location+'/searchkeywords/impressions/monthly');
     kwUrl.searchParams.set('monthlyRange.start_month.year',String(range.start.year));
     kwUrl.searchParams.set('monthlyRange.start_month.month',String(range.start.month));
@@ -4191,4 +4192,4 @@ await repairCrudWrapperRows();
 await repairPlaintextPasswords();
 await repairPlaintextClientSecrets();
 await seedIfEmpty();
-app.listen(PORT, () => console.log(`Sistema LEME v112.74.0 rodando na porta ${PORT} com LEME Studio`));
+app.listen(PORT, () => console.log(`Sistema LEME v112.75.0 rodando na porta ${PORT} com LEME Studio`));
