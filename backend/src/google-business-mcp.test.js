@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { GOOGLE_BUSINESS_TOOLS, insightPeriods, insightTotals, pendingActions, radarView, replyProblem, registerGoogleBusinessMcp, summarizeReviews } from './google-business-mcp.js';
+import { GOOGLE_BUSINESS_TOOLS, insightPeriods, insightTotals, pendingActions, postProblem, radarView, replyProblem, registerGoogleBusinessMcp, summarizeReviews } from './google-business-mcp.js';
 import { originalText } from './google-business.js';
 import { buildRepliesHtml } from './report-layout.js';
 
-const NOW = Date.parse('2026-12-23T12:00:00Z'), KEY = { usuario: 'ana', scopes: ['google-business:read'] };
+const NOW = Date.parse('2026-12-23T12:00:00Z'), KEY = { usuario: 'ana', scopes: ['google-business:read', 'google-business:publish'] };
 
 test('tradução do Google sai e o texto original fica', () => {
   assert.equal(originalText('Muito atencioso!\n\n(Translated by Google)\nVery attentive!'), 'Muito atencioso!');
@@ -42,18 +42,23 @@ test('insights somados por mês e mapa do radar em linhas', () => {
 });
 
 function mount(over = {}) {
-  let mounted = null; const started = [], saved = [], pages = [];
+  let mounted = null; const started = [], saved = [], pages = [], sent = [], store = new Map(), drafts = [], approvals = new Map();
   const jobs = new Map(), scan = { id: 's1', client_id: 'c1', place_id: 'ChIeu', keyword: 'Dermatologista', grid_size: 3, radius_km: 3, points: [], summary: {}, created_at: new Date(NOW - 3_600_000), competitors: [{ placeId: 'ChIeu', name: 'Ana', isTarget: true, averagePosition: 2 }, { placeId: 'ChIa', name: 'A', appearancesPercent: 50, averagePosition: 1 }, { placeId: 'ChIb', name: 'B', appearancesPercent: 90, averagePosition: 3 }] };
   const people = [{ id: 'c1', name: 'Dra. Ana Sá', title: 'Dra. Ana', linked: true }, { id: 'c2', name: 'Dra. Ana Luz', title: 'Luz', linked: true }, { id: 'c3', name: 'Sem Perfil', title: '', linked: false }];
   registerGoogleBusinessMcp({
     mountMcp: options => { mounted = options; }, now: () => NOW, radarWaitMs: 0, placesKey: 'k',
     query: async (sql, params) => ({ rows: sql.includes('count(*)') ? [{ total: over.used || 0 }] : sql.includes('FROM local_radar_jobs') ? [] : sql.includes('id=$1 AND client_id=$2') ? [] : params[0] === 'c1' ? [scan] : [] }),
-    google: { listClients: async () => people, clientProfile: async id => ({ ...people.find(item => item.id === id), location: 'locations/1' }), readReviews: async () => ({ average: 5, total: 1, synced_at: null, problem: null, reviews: [{ id: 'r', author: 'Maria Souza Lima', stars: 5, comment: 'Bom', created_at: '2026-12-01T00:00:00Z', reply: null }] }), saveDocument: async (client, name, file, who) => { saved.push([client.id, name, String(file), who]); return { path: '/google-business-pdf/x.pdf', days: 30 }; }, saveSuggestions: async (client, items) => { saved.push(items.map(item => [item.id, item.reply])); }, ...over.google },
+    google: { listClients: async () => people, clientProfile: async id => ({ ...people.find(item => item.id === id), location: 'locations/1' }), readReviews: async () => ({ average: 5, total: 1, synced_at: null, problem: null, reviews: [{ id: 'r', author: 'Maria Souza Lima', stars: 5, comment: 'Bom', created_at: '2026-12-01T00:00:00Z', reply: null }] }), saveDocument: async (client, name, file, who) => { saved.push([client.id, name, String(file), who]); return { path: '/google-business-pdf/x.pdf', days: 30 }; }, saveSuggestions: async (client, items) => { saved.push(items.map(item => [item.id, item.reply])); for (const item of items) store.set(item.id, { id: item.id, text: item.reply, number: store.get(item.id)?.number || null }); },
+      readSuggestions: async () => [...store.values()], numberSuggestions: async (client, ids) => ids.forEach(id => { store.get(id).number = Math.max(0, ...[...store.values()].map(item => item.number || 0)) + 1; }),
+      publishReply: async (client, id, comment, who) => { sent.push([client.id, id, comment, who]); if (over.fail?.[id]) throw over.fail[id]; return { review: { reply: { comment, state: 'PENDING' } } }; },
+      savePostDrafts: async (client, forms) => forms.map((form, index) => { drafts.push({ id: `d${index + 1}`, number: index + 1, form }); return { id: `d${index + 1}`, number: index + 1 }; }), readPostDrafts: async () => drafts,
+      publishPostDraft: async (client, id, changes) => { sent.push([client.id, id, changes]); return { state: changes.schedule_at ? 'SCHEDULED' : 'PROCESSING' }; },
+      openApproval: async (client, kind) => { const id = `lista-${approvals.size + 1}`; approvals.set(id, { client_id: client.id, kind }); return id; }, findApproval: async id => approvals.get(id) || null, ...over.google },
     renderPdf: async html => { pages.push(html); if (over.pdf) throw new Error(over.pdf); return Buffer.from('%PDF-'); },
     radar: { config: async () => ({ keyword: 'Dermatologista', grid_size: 3, radius_km: 3 }), withRatings: async item => item, start: async input => { started.push(input); jobs.set('j1', { id: 'j1', client_id: 'c1', status: 'running', completed: 1, total: 9 }); return { id: 'j1' }; }, job: async id => jobs.get(id) || null },
     performance: async () => ({}), findPlaces: async () => []
   });
-  return { call: (name, args, key = KEY) => mounted.callTool(name, args, key), mounted: () => mounted, started, saved, pages };
+  return { call: (name, args, key = KEY) => mounted.callTool(name, args, key), mounted: () => mounted, started, saved, pages, sent, store };
 }
 
 test('MCP: acha o cliente pelo nome e não adivinha quando há dois', async () => {
@@ -102,9 +107,78 @@ test('MCP: imagem só de endereço do Google, e uma parte com erro não derruba 
   assert.ok(all.profile.unavailable && all.posts.unavailable && all.reviews.average === 5);
 });
 
-test('MCP: nenhuma ferramenta publica; só o radar e o PDF pedem confirmação', () => {
-  assert.deepEqual(GOOGLE_BUSINESS_TOOLS.filter(item => !item.annotations.readOnlyHint).map(item => item.name).sort(), ['create_reply_suggestions_pdf', 'run_local_radar']);
-  assert.ok(!GOOGLE_BUSINESS_TOOLS.some(item => /delete|publish|update|post_/.test(item.name)));
+test('MCP: só duas ferramentas publicam, e as da lista ficam escondidas do modelo', () => {
+  assert.deepEqual(GOOGLE_BUSINESS_TOOLS.filter(item => item.annotations.destructiveHint).map(item => item.name), ['publish_approved', 'approval_publish']);
+  assert.deepEqual(GOOGLE_BUSINESS_TOOLS.filter(item => item._meta?.ui?.visibility).map(item => [item.name, item._meta.ui.visibility]), [['approval_items', ['app']], ['approval_publish', ['app']]]);
+  assert.ok(GOOGLE_BUSINESS_TOOLS.filter(item => item.annotations.destructiveHint).every(item => !item.annotations.readOnlyHint && item.securitySchemes[0].scopes.includes('google-business:publish')));
+});
+
+const three = [{ id: 'a', author: 'Ana Reis', stars: 5, comment: 'Bom', created_at: '2026-12-03T00:00:00Z', reply: null }, { id: 'b', author: 'Beto Luz', stars: 1, comment: 'Ruim', created_at: '2026-12-01T00:00:00Z', reply: null }, { id: 'c', author: 'Caio Sá', stars: 5, comment: '', created_at: '2026-12-02T00:00:00Z', reply: null }];
+const withThree = (over = {}) => { const reviews = structuredClone(three); return mount({ ...over, google: { readReviews: async () => ({ average: 4, total: 3, unanswered: reviews.filter(item => !item.reply).length, problem: over.problem || null, reviews }) } }); };
+const suggest = box => box.call('save_reply_suggestions', { client: 'c1', suggestions: three.map(item => ({ review_id: item.id, reply: `Obrigada, ${item.id}!` })) });
+
+test('aprovação: sem a permissão nova nada abre nem publica, e o ChatGPT sabe que precisa reconectar', async () => {
+  const t = withThree(), old = { usuario: 'ana', scopes: ['google-business:read'] };
+  await suggest(t);
+  for (const [name, args] of [['open_reply_approval', { client: 'c1' }], ['publish_approved', { client: 'c1', kind: 'replies', numbers: [1] }], ['approval_publish', { approval: 'x', items: [{ id: 'a', text: 'x' }] }]])
+    await assert.rejects(t.call(name, args, old), error => error.needsScope && /reconecte/.test(error.message));
+  assert.deepEqual(t.sent, []);
+});
+
+test('lista: críticas primeiro, número fixo, marcações do cliente e código só no _meta', async () => {
+  const t = withThree(); assert.equal((await suggest(t)).still_without_suggestion, 0);
+  const list = await t.call('open_reply_approval', { client: 'c1', rejected_numbers: [1] });
+  assert.deepEqual(list.items.map(item => [item.number, item.name]), [[1, 'Beto'], [2, 'Ana'], [3, 'Caio']]);
+  assert.deepEqual(list.already_marked, [2, 3]);
+  const { _meta, ...visible } = list;
+  assert.ok(_meta.approval && !JSON.stringify(visible).includes(_meta.approval) && !JSON.stringify(list).includes('Reis'));
+  // Reescrever a sugestão não muda o número que o cliente já viu.
+  await t.call('save_reply_suggestions', { client: 'c1', suggestions: [{ review_id: 'a', reply: 'Outra' }] });
+  assert.equal(t.store.get('a').number, 2);
+});
+
+test('lista: publica o texto da tela, não repete respondida e continua depois de um erro', async () => {
+  const t = withThree({ fail: { b: Object.assign(new Error('recusado'), { googleStatus: 400 }) } }); await suggest(t);
+  const { _meta: { approval } } = await t.call('open_reply_approval', { client: 'c1' });
+  const answer = await t.call('approval_publish', { approval, items: [{ id: 'b', text: 'Sentimos muito' }, { id: 'a', text: 'Texto mudado' }, { id: 'c', text: 'Que bom que a consulta ajudou' }, { id: 'zzz', text: 'x' }] });
+  assert.deepEqual(answer.results.map(item => [item.id, item.ok]), [['b', false], ['a', true], ['c', false], ['zzz', false]]);
+  assert.match(answer.results[2].message, /sigilo/);
+  assert.deepEqual(t.sent.at(-1), ['c1', 'a', 'Texto mudado', 'ana pelo ChatGPT']);
+  assert.match((await t.call('approval_publish', { approval, items: [{ id: 'a', text: 'De novo' }] })).results[0].message, /Já está respondida/);
+  assert.equal(t.sent.length, 2);
+  await assert.rejects(t.call('approval_publish', { approval: 'inventado', items: [{ id: 'a', text: 'x' }] }), /venceu/);
+});
+
+test('publicar para quando o Google bloqueia a conta ou não entrega as avaliações', async () => {
+  const quota = withThree({ fail: { b: Object.assign(new Error('limite'), { googleStatus: 429, googleKind: 'quota' }) } }); await suggest(quota);
+  await quota.call('open_reply_approval', { client: 'c1' });
+  const answer = await quota.call('publish_approved', { client: 'c1', kind: 'replies', numbers: [1, 2, 3] });
+  assert.deepEqual([answer.published, answer.pending, quota.sent.length], [0, 3, 1]); assert.match(answer.stopped, /limite/);
+  const stale = withThree({ problem: { message: 'fora do ar' } }); stale.store.set('a', { id: 'a', text: 'Obrigada', number: 1 });
+  await assert.rejects(stale.call('publish_approved', { client: 'c1', kind: 'replies', numbers: [1] }), /Nada foi publicado/);
+  assert.deepEqual(stale.sent, []);
+});
+
+test('pelo chat: só número que existe, e um errado cancela tudo', async () => {
+  const t = withThree(); await suggest(t); await t.call('open_reply_approval', { client: 'c1' });
+  await assert.rejects(t.call('publish_approved', { client: 'c1', kind: 'replies', numbers: [2, 9] }), /esperando aprovação: 9/);
+  await assert.rejects(t.call('publish_approved', { client: 'c1', kind: 'replies', numbers: [] }), /números/);
+  assert.deepEqual(t.sent, []);
+  assert.equal((await t.call('publish_approved', { client: 'c1', kind: 'replies', numbers: [2] })).published, 1);
+  assert.equal(t.sent[0][1], 'a');
+});
+
+test('postagens: guarda, abre, agenda e recusa telefone, hashtag e agência', async () => {
+  const t = mount(), send = posts => t.call('save_post_suggestions', { client: 'c1', posts });
+  await assert.rejects(send([{ text: 'Bom' }, { text: 'Ligue (34) 99999-1111' }]), /Postagem 2.*telefone/s);
+  await assert.rejects(send([{ text: 'x', button: 'BOOK' }]), /Link do botão/);
+  assert.match(postProblem('Veja #saude'), /hashtag/); assert.match(postProblem('A Leme fez'), /agência/); assert.equal(postProblem('Entre 2025 e 2026, 30 minutos por dia.'), '');
+  await send([{ text: 'Cuide do coração.', schedule_at: '2026-12-30T09:00' }]);
+  const list = await t.call('open_post_approval', { client: 'c1' });
+  assert.deepEqual([list._meta.kind, list._meta.items[0].schedule_at], ['posts', '2026-12-30T09:00']);
+  const answer = await t.call('approval_publish', { approval: list._meta.approval, items: [{ id: 'd1', text: 'Cuide bem.', schedule_at: '2026-12-31T09:00' }] });
+  assert.equal(answer.results[0].message, 'Agendada no Google.');
+  assert.deepEqual(t.sent[0], ['c1', 'd1', { summary: 'Cuide bem.', schedule_at: '2026-12-31T09:00' }]);
 });
 
 test('pendências: ordem de prioridade e só o que falta de verdade', () => {
@@ -130,8 +204,8 @@ test('PDF de respostas: usa o texto do sistema, guarda a sugestão e recusa tudo
   const ok = mount(), send = (box, suggestions) => box.call('create_reply_suggestions_pdf', { client: 'c1', suggestions });
   const result = await send(ok, [{ review_id: 'r', reply: 'Muito obrigada, Maria!' }]);
   assert.match(result.download_url, /^https:\/\/[^/]+\/google-business-pdf\/x\.pdf$/);
-  assert.equal(ok.saved[0][1], 'Respostas Google - Dra. Ana Sá - 23-12-2026.pdf');
-  assert.deepEqual(ok.saved[1], [['r', 'Muito obrigada, Maria!']]);
+  assert.equal(ok.saved[1][1], 'Respostas Google - Dra. Ana Sá - 23-12-2026.pdf');
+  assert.deepEqual(ok.saved[0], [['r', 'Muito obrigada, Maria!']]);
   assert.ok(ok.pages[0].includes('Bom') && ok.pages[0].includes('Muito obrigada, Maria!'));
   const wrong = mount();
   await assert.rejects(send(wrong, [{ review_id: 'r', reply: 'Obrigada!' }, { review_id: 'outro', reply: 'Oi' }]), /outro: avaliação não encontrada/);
@@ -140,7 +214,8 @@ test('PDF de respostas: usa o texto do sistema, guarda a sugestão e recusa tudo
   assert.deepEqual([wrong.saved, wrong.pages], [[], []]);
   const down = mount({ pdf: 'O N8N não respondeu' });
   await assert.rejects(send(down, [{ review_id: 'r', reply: 'Obrigada!' }]), /N8N/);
-  assert.deepEqual(down.saved, []);
+  // O texto fica guardado para tentar o PDF de novo; o arquivo, não.
+  assert.equal(down.saved.length, 1);
 });
 
 test('PDF de respostas: críticas primeiro, numeração seguida e nada vira código', () => {

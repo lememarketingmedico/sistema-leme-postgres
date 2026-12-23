@@ -116,6 +116,55 @@
   const failure = () => gb.failure ? `<p class="gbp-failure" role="alert">${e(gb.failure)}</p>` : '';
   const warnings = list => list.map(item => `<p class="gbp-warning">${e(item)}</p>`).join('');
 
+  // ---------- ChatGPT ----------
+  // Abre o projeto do cliente com o pedido escrito. Também copia, caso o ChatGPT não preencha sozinho.
+  const PLUGIN = 'Use o plugin LEME Google Business.';
+  const PROMPTS = {
+    analyze: name => `${PLUGIN}
+
+Analise o Google Business de ${name} e me diga como melhorar.
+
+1. Faça a análise completa: perfil, avaliações, postagens, fotos, insights e Local Radar.
+2. Compare com os concorrentes.
+3. Mostre o que está bom, o que está fraco (com os números) e as ações em ordem de impacto.
+4. No fim, liste o que está pendente e pergunte por onde quero começar.`,
+    replies: name => `${PLUGIN}
+
+Quero responder as avaliações sem resposta de ${name}.
+
+1. Leia todas as avaliações sem resposta, até acabar.
+2. Escreva uma sugestão para cada uma e guarde no sistema.
+3. Gere o PDF com todas as sugestões e me dê o link, para eu mandar ao cliente.
+4. Abra a lista de aprovação, para eu marcar as que estão OK.
+
+Não publique nada antes de eu aprovar.`,
+    approve: name => `${PLUGIN}
+
+Abra a lista de aprovação das respostas de ${name}, para eu marcar as que o cliente aprovou e publicar.`,
+    posts: name => `${PLUGIN}
+
+Sugira 4 postagens para o Google Business de ${name}.
+
+1. Veja as postagens já feitas, os termos que as pessoas buscam e os serviços do perfil.
+2. Escolha temas diferentes dos que já saíram, seguindo as regras do CFM.
+3. Sugira uma data para cada uma, uma por semana, e guarde no sistema.
+4. Abra a lista de aprovação, para eu ajustar e marcar as que estão OK.
+
+Não publique nada antes de eu aprovar.`
+  };
+  const chatButton = (kind, label, main = false) => `<button class="btn ${main ? '' : 'secondary'} small" data-gbp="chat" data-value="${kind}" title="Abre o projeto do cliente no ChatGPT com o pedido pronto">${e(label)}</button>`;
+  async function openChat(kind) {
+    const item = client(), prompt = PROMPTS[kind](item.name), record = getClients().find(row => String(row.id || row.registro_id) === item.id) || {};
+    let target = null;
+    try { target = new URL(getClientChatGPTProjectUrl(record)); if (target.protocol !== 'https:' || !/(^|\.)chatgpt\.com$/.test(target.hostname)) target = null; } catch {}
+    const project = Boolean(target);
+    target ||= new URL('https://chatgpt.com/');
+    target.searchParams.set('prompt', prompt);
+    const copied = await copyTextToClipboard(prompt);
+    window.open(target.toString(), '_blank', 'noopener,noreferrer');
+    toast(`${project ? 'Projeto aberto no ChatGPT.' : 'ChatGPT aberto. Cadastre o projeto em Informações do cliente.'}${copied ? ' Se o pedido não aparecer escrito, use Ctrl+V.' : ''}`);
+  }
+
   // ---------- Avaliações ----------
   function visibleReviews(list) {
     const term = normalize(gb.reviewSearch);
@@ -154,6 +203,12 @@
       ${editing ? composer : item.reply ? '' : `<div class="gbp-actions"><button class="btn small" data-gbp="reply-open" data-id="${a(item.id)}">Responder</button></div>`}
     </article>`;
   }
+  function chatReplies(list) {
+    const open = list.filter(item => !item.reply || item.reply.state === 'REJECTED').length, ready = list.filter(item => item.suggestion).length;
+    if (!open) return '';
+    const text = !ready ? 'O ChatGPT sugere uma resposta para cada avaliação, gera o PDF para o cliente e abre a lista para você aprovar.' : ready < open ? `${ready} de ${open} já têm sugestão. Você aprova e publica pelo ChatGPT.` : 'Todas têm sugestão pronta. Falta aprovar e publicar.';
+    return `<div class="gbp-chat"><p>${text}</p><div class="gbp-actions">${ready < open ? chatButton('replies', 'Sugerir respostas no ChatGPT', true) : ''}${ready ? chatButton('approve', 'Aprovar no ChatGPT', ready === open) : ''}</div></div>`;
+  }
   function reviewsTab() {
     const target = box('reviews'), value = target.value;
     if (!target.loaded && !value) return loading('Buscando as avaliações no Google...');
@@ -174,6 +229,7 @@
         <input class="input" type="search" id="gbp_review_search" aria-label="Buscar nas avaliações" placeholder="Buscar por nome ou texto" value="${a(gb.reviewSearch)}" data-gbp-field="reviewSearch">
       </div>
       ${value?.partial ? '<p class="gbp-note">Este perfil tem muitas avaliações. Aparecem as 1.000 mais recentes.</p>' : ''}
+      ${chatReplies(list)}
       <div class="gbp-list">${shown.slice(0, gb.limit).map(reviewCard).join('') || (list.length ? empty(gb.filter === 'open' ? 'Tudo respondido' : 'Nada encontrado', gb.filter === 'open' && !gb.stars && !gb.reviewSearch ? 'Nenhuma avaliação esperando resposta.' : 'Mude os filtros para ver outras avaliações.') : empty('Nenhuma avaliação ainda', 'Na aba Perfil há um link pronto para pedir avaliações.'))}</div>
       ${shown.length > gb.limit ? `<button class="btn secondary gbp-more" data-gbp="more">Mostrar mais (${shown.length - gb.limit})</button>` : ''}`}`;
   }
@@ -211,10 +267,16 @@
         : `<div class="gbp-actions"><button class="btn" data-gbp="post-confirm" ${busy ? 'disabled' : ''}>${values.schedule_at ? 'Agendar postagem' : 'Publicar postagem'}</button><button class="btn ghost" data-gbp="post-close">Fechar</button></div>`}
       </div><aside class="gbp-preview" aria-label="Prévia"><span class="gbp-label">Prévia</span><div id="gbp_preview">${preview()}</div></aside></section>`;
   }
+  function draftList(list) {
+    if (!list.length) return '';
+    return `<section class="gbp-panel"><h3>Sugeridas pelo ChatGPT</h3><ul class="gbp-drafts">${list.map(({ id, number: position, form: values }) => `<li><div><small>Nº ${position}${values.schedule_at ? `, sugerida para ${dayTime(values.schedule_at)}` : ''}</small>${values.title ? `<strong>${e(values.title)}</strong>` : ''}<p>${e(values.summary)}</p></div>
+      <div class="gbp-actions"><button class="btn small" data-gbp="draft-use" data-id="${a(id)}">Revisar e publicar</button><button class="btn small ghost" data-gbp="draft-drop" data-id="${a(id)}">Descartar</button></div></li>`).join('')}</ul></section>`;
+  }
   function postsTab() {
     const target = box('posts'), list = target.value?.posts || [];
     return `${target.error ? alertCard(target.error, target.kind) : ''}
-      ${gb.formOpen ? postForm() : '<div><button class="btn" data-gbp="post-open">Nova postagem</button></div>'}
+      ${gb.formOpen ? postForm() : `<div class="gbp-actions"><button class="btn" data-gbp="post-open">Nova postagem</button><button class="btn secondary" data-gbp="chat" data-value="posts" title="Abre o projeto do cliente no ChatGPT com o pedido pronto">Sugerir postagens no ChatGPT</button></div>`}
+      ${draftList(target.value?.drafts || [])}
       ${!target.loaded && !target.value ? loading('Buscando as postagens no Google...') : `<div class="gbp-posts">${list.map(item => {
         const [label, css] = POST_STATE[item.state] || ['', ''];
         return `<article class="gbp-post">${item.image ? `<img src="${a(item.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}<div>
@@ -308,7 +370,7 @@
     const target = box(gb.tab), needsLink = !item.linked && gb.tab !== 'radar';
     if (!needsLink && !target.loaded && !target.loading) setTimeout(() => load(gb.tab), 0);
     const count = item.unanswered ? ` <b>${item.unanswered}</b>` : '';
-    return `<header class="gbp-client-head"><div><h2>${e(item.name)}</h2><p>${item.linked ? `No Google: ${e(item.title)}` : 'Perfil do Google ainda não ligado'}</p></div>${needsLink ? '' : `<button class="btn secondary small" data-gbp="refresh" ${target.loading ? 'disabled' : ''}>${target.loading ? 'Atualizando...' : 'Atualizar'}</button>`}</header>
+    return `<header class="gbp-client-head"><div><h2>${e(item.name)}</h2><p>${item.linked ? `No Google: ${e(item.title)}` : 'Perfil do Google ainda não ligado'}</p></div>${needsLink ? '' : `<div class="gbp-actions">${item.linked ? chatButton('analyze', 'Analisar no ChatGPT') : ''}<button class="btn secondary small" data-gbp="refresh" ${target.loading ? 'disabled' : ''}>${target.loading ? 'Atualizando...' : 'Atualizar'}</button></div>`}</header>
       <div class="tabs gbp-tabs">${TABS.map(([key, label]) => `<button class="${gb.tab === key ? 'active' : ''}" aria-pressed="${gb.tab === key}" data-gbp="tab" data-value="${key}">${label}${key === 'reviews' ? count : ''}</button>`).join('')}</div>
       <div class="gbp-content">${needsLink ? linkPanel() : VIEWS[gb.tab]()}</div>`;
   }
@@ -421,6 +483,7 @@
     client: ({ id }) => { selectClient(id); paint(); },
     tab: ({ value }) => { gb.tab = value; paint(); },
     refresh: () => load(gb.tab, true),
+    chat: ({ value }) => openChat(value),
     connect: () => { sessionStorage.setItem('leme_google_return', 'google-business'); localRadarConnectGoogle(); },
     filter: ({ value }) => { gb.filter = value; gb.limit = 20; paint(); },
     more: () => { gb.limit += 20; paint(); },
@@ -459,11 +522,13 @@
     'post-ai': () => { const values = form(); return run('post-ai', async () => { values.summary = (await send(`${base()}/posts/suggest`, 'POST', { topic: values.summary || values.title })).text; toast('Texto pronto. Confira antes de publicar.'); }); },
     'post-send': () => { const clientId = gb.clientId, values = form(); return run('post', async () => {
       const { image_url, ...body } = values, result = await send(`${base(clientId)}/posts`, 'POST', body), target = box('posts', clientId);
-      if (target.value) target.value.posts.unshift(result.post);
+      if (target.value) { target.value.posts.unshift(result.post); target.value.drafts = (target.value.drafts || []).filter(item => item.id !== body.draft_id); }
       gb.forms[clientId] = emptyForm(); gb.formOpen = false; gb.confirmPost = false;
       toast(body.schedule_at ? 'Postagem agendada no Google.' : 'Postagem enviada. O Google pode levar alguns minutos para mostrar.');
     }); },
     'post-copy': ({ id }) => { const item = box('posts').value.posts.find(row => row.id === id); gb.forms[gb.clientId] = { ...emptyForm(), type: item.type === 'EVENT' || item.type === 'OFFER' ? item.type : 'STANDARD', summary: item.summary, title: item.title, button: BUTTONS.some(([key]) => key === item.button) ? item.button : '', button_url: item.button_url }; gb.formOpen = true; gb.confirmPost = false; paint(); document.querySelector('.gbp-post-form')?.scrollIntoView({ block: 'start' }); },
+    'draft-use': ({ id }) => { const values = box('posts').value.drafts.find(row => row.id === id).form; gb.forms[gb.clientId] = { ...emptyForm(), ...values, draft_id: id }; gb.formOpen = true; gb.confirmPost = false; paint(); document.querySelector('.gbp-post-form')?.scrollIntoView({ block: 'start' }); },
+    'draft-drop': ({ id }) => { if (!confirm('Descartar esta sugestão?')) return; const clientId = gb.clientId; return run('draft', async () => { await send(`${base(clientId)}/post-drafts/${encodeURIComponent(id)}`, 'DELETE'); const value = box('posts', clientId).value; value.drafts = value.drafts.filter(item => item.id !== id); }); },
     'post-delete': ({ id }) => { if (!confirm('Excluir esta postagem do Google? Não dá para desfazer.')) return; const clientId = gb.clientId; return run(`post-delete:${id}`, async () => { await send(`${base(clientId)}/posts/${encodeURIComponent(id)}`, 'DELETE'); const value = box('posts', clientId).value; value.posts = value.posts.filter(item => item.id !== id); toast('Postagem excluída.'); }); },
     'photo-delete': ({ id }) => { if (!confirm('Excluir esta foto do Google? Não dá para desfazer.')) return; const clientId = gb.clientId; return run(`photo-delete:${id}`, async () => { await send(`${base(clientId)}/photos/${encodeURIComponent(id)}`, 'DELETE'); const value = box('photos', clientId).value; value.photos = value.photos.filter(item => item.id !== id); toast('Foto excluída.'); }); },
     relink: () => { gb.relink = true; paint(); },

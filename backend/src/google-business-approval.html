@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lista de aprovação</title>
+<style>
+/* Lista que abre dentro do ChatGPT. Não busca nada de fora: tudo passa pela conversa com o servidor MCP. */
+:root { color-scheme: light; --bg: #fff; --card: #fff; --soft: #f3f6f8; --line: #d9e2e8; --text: #0b2235; --muted: #5a6f7e; --accent: #1666c0; --on: #fff; --mark: #eaf3fd; --ok: #0b6b48; --ok-bg: #e8f6ee; --bad: #b3261e; --bad-bg: #fdecea; }
+:root[data-theme="dark"] { color-scheme: dark; --bg: #171b20; --card: #1e242b; --soft: #262e36; --line: #37424d; --text: #eef3f7; --muted: #a6b4c0; --accent: #5aa9f5; --on: #07182a; --mark: #1b3047; --ok: #7ddcab; --ok-bg: #153528; --bad: #ffb0a8; --bad-bg: #42201d; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+h1, h2, p { margin: 0; }
+[hidden] { display: none !important; }
+#app { display: flex; flex-direction: column; }
+.top { display: grid; gap: 10px; padding: 16px 16px 12px; border-bottom: 1px solid var(--line); }
+.title { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+h1 { font-size: 17px; line-height: 1.3; }
+.muted { color: var(--muted); font-size: 13px; }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+button { min-height: 40px; padding: 8px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--soft); color: var(--text); font-family: inherit; font-size: 14px; font-weight: 600; line-height: 1.2; cursor: pointer; }
+button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.title button { flex: 0 0 auto; white-space: nowrap; }
+button:disabled { opacity: .5; cursor: default; }
+button.main { border-color: var(--accent); background: var(--accent); color: var(--on); }
+button[aria-pressed="true"] { border-color: var(--accent); background: var(--mark); }
+.list { display: grid; align-content: start; gap: 10px; max-height: 540px; padding: 12px 16px; overflow-y: auto; }
+.card { display: grid; grid-template-columns: 44px minmax(0, 1fr); border: 1px solid var(--line); border-radius: 14px; background: var(--card); }
+.card.marked { border-color: var(--accent); background: var(--mark); }
+.card.done { opacity: .75; }
+.tick { display: grid; justify-items: center; align-content: start; padding-top: 14px; cursor: pointer; }
+.tick input { width: 22px; height: 22px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.body { display: grid; gap: 8px; min-width: 0; padding: 12px 14px 14px 0; }
+.who { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
+.stars { color: #c98500; letter-spacing: 1px; }
+:root[data-theme="dark"] .stars { color: #f5b731; }
+.tag { padding: 1px 8px; border-radius: 6px; background: var(--soft); color: var(--muted); font-size: 12px; font-weight: 600; }
+.tag.bad { background: var(--bad-bg); color: var(--bad); }
+.said { white-space: pre-wrap; overflow-wrap: anywhere; }
+label.field { display: grid; gap: 4px; color: var(--muted); font-size: 13px; font-weight: 600; }
+textarea, input[type="datetime-local"] { width: 100%; padding: 9px 11px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--text); font-family: inherit; font-size: 14px; line-height: 1.5; }
+textarea { min-height: 64px; overflow: hidden; resize: none; }
+input[type="datetime-local"] { max-width: 230px; }
+.result { padding: 8px 11px; border-radius: 9px; font-size: 13px; }
+.result.ok { background: var(--ok-bg); color: var(--ok); }
+.result.bad { background: var(--bad-bg); color: var(--bad); }
+.bar { display: grid; gap: 10px; padding: 12px 16px 14px; border-top: 1px solid var(--line); background: var(--bg); }
+.bar .row { justify-content: space-between; }
+.empty { padding: 28px 16px; color: var(--muted); text-align: center; }
+.full #app { height: 100vh; }
+.full .list { flex: 1; max-height: none; }
+</style>
+</head>
+<body>
+<main id="app"><p class="empty" id="wait">Abrindo a lista...</p></main>
+<script>
+(() => {
+  const root = document.documentElement, app = document.getElementById('app'), host = window.parent;
+  const S = { approval: '', kind: 'replies', client: '', google: '', items: [], marked: new Set(), text: {}, when: {}, result: {}, filter: 'all', step: 'choose', sent: 0, total: 0, problem: '' };
+  const words = () => S.kind === 'posts' ? ['postagem', 'postagens'] : ['resposta', 'respostas'];
+  const count = n => n + ' ' + words()[n === 1 ? 0 : 1];
+  const el = (tag, props = {}, ...children) => {
+    const node = document.createElement(tag);
+    for (const [key, value] of Object.entries(props)) key in node && key !== 'list' ? node[key] = value : node.setAttribute(key, value);
+    node.append(...children.filter(child => child !== null && child !== undefined && child !== ''));
+    return node;
+  };
+
+  // ---------- Conversa com o ChatGPT (padrão MCP Apps) ----------
+  let sequence = 0, ready = false; const waiting = new Map();
+  const send = message => host.postMessage({ jsonrpc: '2.0', ...message }, '*');
+  const ask = (method, params, limit = 90000) => new Promise((resolve, reject) => {
+    const id = ++sequence, timer = setTimeout(() => { waiting.delete(id); reject(new Error('O ChatGPT não respondeu a tempo.')); }, limit);
+    waiting.set(id, { resolve, reject, timer }); send({ id, method, params });
+  });
+  window.addEventListener('message', event => {
+    const message = event.data;
+    if (event.source !== host || !message || message.jsonrpc !== '2.0') return;
+    if (!message.method) {
+      const pending = waiting.get(message.id);
+      if (!pending) return;
+      waiting.delete(message.id); clearTimeout(pending.timer);
+      return message.error ? pending.reject(new Error(message.error.message || 'O ChatGPT recusou a ação.')) : pending.resolve(message.result);
+    }
+    if (message.method === 'ui/notifications/tool-result') receive(message.params);
+    else if (message.method === 'ui/notifications/host-context-changed') context(message.params);
+    else if (message.id !== undefined) send({ id: message.id, result: {} });
+  });
+  window.addEventListener('openai:set_globals', () => { context(window.openai); receive({ _meta: window.openai?.toolResponseMetadata }); });
+
+  async function tool(name, args) {
+    const answer = ready ? await ask('tools/call', { name, arguments: args }) : await window.openai?.callTool?.(name, args);
+    if (!answer) throw new Error('Não consegui falar com o sistema.');
+    if (answer.isError) throw new Error(answer.content?.[0]?.text || 'O sistema recusou a ação.');
+    return answer.structuredContent || answer;
+  }
+  const canFill = () => Boolean(window.openai?.requestDisplayMode) || S.modes?.includes('fullscreen');
+  function context(data) {
+    if (!data) return;
+    if (data.theme) root.dataset.theme = data.theme === 'dark' ? 'dark' : 'light';
+    if (data.availableDisplayModes) S.modes = data.availableDisplayModes;
+    if (data.displayMode) root.classList.toggle('full', data.displayMode === 'fullscreen');
+  }
+  const fill = () => { const mode = root.classList.contains('full') ? 'inline' : 'fullscreen'; (window.openai?.requestDisplayMode ? window.openai.requestDisplayMode({ mode }) : ask('ui/request-display-mode', { mode })).then(answer => context({ displayMode: answer?.mode || mode })).catch(() => {}); };
+  const remember = () => { try { window.openai?.setWidgetState?.({ privateContent: { approval: S.approval, marked: [...S.marked], text: S.text, when: S.when } }); } catch {} };
+
+  // ---------- Dados ----------
+  // O código que libera a publicação vem só para esta tela: o ChatGPT não o vê.
+  function receive(result) {
+    if (S.approval) return;
+    const found = [result?._meta, result?._meta?._meta, result?._meta?.mcp_tool_result?._meta, result?._meta?.call_tool_result?._meta].find(item => item?.approval);
+    if (!found) return;
+    S.approval = found.approval;
+    const saved = window.openai?.widgetState?.privateContent;
+    S.marked = new Set(saved?.approval === S.approval ? saved.marked : found.marked || []);
+    if (saved?.approval === S.approval) { S.text = saved.text || {}; S.when = saved.when || {}; }
+    load(found); refresh();
+  }
+  function load(data) {
+    Object.assign(S, { kind: data.kind, client: data.client, google: data.google_name });
+    const alive = new Set(data.items.map(item => item.id));
+    for (const item of S.items) if (!alive.has(item.id) && !S.result[item.id]) S.result[item.id] = { ok: true, message: S.kind === 'posts' ? 'Já foi publicada ou descartada.' : 'Já está respondida no Google.' };
+    const known = new Set(S.items.map(item => item.id));
+    S.items = [...S.items, ...data.items.filter(item => !known.has(item.id))];
+    for (const id of S.marked) if (!alive.has(id)) S.marked.delete(id);
+    draw();
+  }
+  const refresh = () => tool('approval_items', { approval: S.approval }).then(load).catch(error => { S.problem = error.message; bar(); });
+
+  // ---------- Tela ----------
+  const open = item => !S.result[item.id]?.ok;
+  const critical = item => S.kind === 'replies' && item.stars > 0 && item.stars <= 3;
+  const shown = item => S.filter === 'all' || (S.filter === 'critical' ? critical(item) : S.filter === 'marked' ? S.marked.has(item.id) : !critical(item));
+  const cards = new Map(); let heading, tools, list, footer;
+
+  function draw() {
+    if (!list) {
+      heading = el('div', { className: 'title' }); tools = el('div', { className: 'row' }); list = el('div', { className: 'list' }); footer = el('div', { className: 'bar' });
+      app.replaceChildren(el('div', { className: 'top' }, heading, tools), list, footer);
+    }
+    for (const item of S.items) if (!cards.has(item.id)) { const node = card(item); cards.set(item.id, node); list.append(node.box); }
+    paint();
+  }
+  function card(item) {
+    const tick = el('input', { type: 'checkbox', onchange: () => { tick.checked ? S.marked.add(item.id) : S.marked.delete(item.id); S.step = 'choose'; paint(); remember(); } });
+    tick.setAttribute('aria-label', 'Aprovar a ' + words()[0] + ' ' + (item.number || '') + (item.author ? ' para ' + item.author : ''));
+    const field = el('textarea', { value: S.text[item.id] ?? item.text, rows: S.kind === 'posts' ? 7 : 3, oninput: () => { S.text[item.id] = field.value; grow(field); S.step = 'choose'; clear(item.id); remember(); } });
+    const when = S.kind === 'posts' ? el('input', { type: 'datetime-local', value: S.when[item.id] ?? item.schedule_at ?? '', oninput: () => { S.when[item.id] = when.value; S.step = 'choose'; clear(item.id); remember(); } }) : null;
+    const note = el('p', { className: 'result', hidden: true, role: 'status' });
+    const box = el('article', { className: 'card' }, el('label', { className: 'tick' }, tick), el('div', { className: 'body' },
+      el('div', { className: 'who' }, item.number ? el('span', { className: 'tag' }, 'nº ' + item.number) : null, el('strong', {}, item.author || item.title || 'Postagem'),
+        item.stars ? el('span', { className: 'stars', role: 'img', 'aria-label': item.stars + ' de 5 estrelas' }, '★'.repeat(item.stars) + '☆'.repeat(5 - item.stars)) : null,
+        item.date ? el('span', { className: 'muted' }, item.date) : null, critical(item) ? el('span', { className: 'tag bad' }, 'Crítica') : null),
+      S.kind === 'replies' ? el('p', { className: item.original ? 'said' : 'muted' }, item.original || 'Só estrelas, sem texto.') : null,
+      el('label', { className: 'field' }, S.kind === 'posts' ? 'Texto da postagem' : 'Resposta sugerida', field),
+      when ? el('label', { className: 'field' }, 'Agendar (vazio publica na hora)', when) : null,
+      item.button ? el('p', { className: 'muted' }, 'Botão: ' + item.button) : null, note));
+    return { box, tick, field, when, note };
+  }
+  // Ninguém aprova um texto cortado: o campo mostra tudo.
+  const grow = field => { field.style.height = 'auto'; field.style.height = field.scrollHeight + 2 + 'px'; };
+  const clear = id => { if (S.result[id] && !S.result[id].ok) delete S.result[id]; paint(); };
+
+  function paint() {
+    const waitingItems = S.items.filter(open), busy = S.step === 'sending';
+    for (const item of S.items) {
+      const node = cards.get(item.id), result = S.result[item.id];
+      node.box.hidden = !shown(item); node.box.classList.toggle('marked', S.marked.has(item.id)); node.box.classList.toggle('done', Boolean(result?.ok));
+      node.tick.checked = S.marked.has(item.id) || Boolean(result?.ok);
+      node.tick.disabled = node.field.disabled = busy || Boolean(result?.ok); if (node.when) node.when.disabled = node.tick.disabled;
+      node.note.hidden = !result; node.note.textContent = result?.message || ''; node.note.className = 'result ' + (result?.ok ? 'ok' : 'bad');
+    }
+    heading.replaceChildren(el('div', {}, el('h1', {}, (S.kind === 'posts' ? 'Postagens' : 'Respostas') + ' para aprovar'), el('p', { className: 'muted' }, S.google + ', ' + count(waitingItems.length) + ' esperando')),
+      ...(canFill() ? [el('button', { onclick: fill }, root.classList.contains('full') ? 'Reduzir' : 'Tela cheia')] : []));
+    const lows = S.items.filter(critical).length, filters = [['all', 'Todas'], ...(lows ? [['good', '4 e 5 estrelas'], ['critical', 'Críticas (' + lows + ')']] : []), ['marked', 'Marcadas']];
+    const inView = waitingItems.filter(shown), every = inView.length > 0 && inView.every(item => S.marked.has(item.id));
+    tools.replaceChildren(...filters.map(([key, label]) => el('button', { onclick: () => { S.filter = key; paint(); list.scrollTop = 0; }, 'aria-pressed': String(S.filter === key) }, label)),
+      el('button', { disabled: busy || !inView.length, onclick: () => { for (const item of inView) every ? S.marked.delete(item.id) : S.marked.add(item.id); S.step = 'choose'; paint(); remember(); } }, every ? 'Desmarcar' : 'Marcar estas ' + inView.length));
+    const place = list.scrollTop;
+    for (const { box, field } of cards.values()) if (!box.hidden) grow(field);
+    list.scrollTop = place;
+    bar();
+  }
+  function bar() {
+    if (!footer) { document.getElementById('wait').textContent = S.problem; return; }
+    const total = S.marked.size, parts = [];
+    if (S.problem) parts.push(el('p', { className: 'result bad', role: 'alert' }, S.problem));
+    if (S.step === 'sending') parts.push(el('strong', { role: 'status' }, 'Enviando ao Google: ' + S.sent + ' de ' + S.total + '. Não feche a conversa.'));
+    else if (S.step === 'confirm') {
+      const now = S.kind === 'posts' ? [...S.marked].filter(id => !cards.get(id).when.value).length : total;
+      parts.push(el('strong', {}, (S.kind === 'posts' ? 'Enviar ' : 'Publicar ') + count(total) + ' em nome de ' + S.google + '?'),
+        el('p', { className: 'muted' }, S.kind === 'posts' ? now + ' na hora e ' + (total - now) + ' com data agendada.' : 'Vão aparecer para todo mundo no Google.'),
+        el('div', { className: 'row' }, el('button', { onclick: () => { S.step = 'choose'; bar(); } }, 'Voltar'), el('button', { className: 'main', onclick: publish }, 'Sim, publicar')));
+    } else {
+      const done = Object.values(S.result).filter(item => item.ok && item.fresh).length;
+      parts.push(el('div', { className: 'row' }, el('span', { className: 'muted', role: 'status' }, (done ? count(done) + (done === 1 ? ' enviada. ' : ' enviadas. ') : '') + (total ? total + (total === 1 ? ' marcada' : ' marcadas') : 'Marque as que estão aprovadas')),
+        el('button', { className: 'main', disabled: !total, onclick: () => { S.step = 'confirm'; S.problem = ''; bar(); } }, 'Publicar marcadas')));
+    }
+    footer.replaceChildren(...parts);
+  }
+
+  async function publish() {
+    const queue = S.items.filter(item => S.marked.has(item.id)).map(item => ({ id: item.id, text: cards.get(item.id).field.value, ...(S.kind === 'posts' ? { schedule_at: cards.get(item.id).when.value } : {}) }));
+    Object.assign(S, { step: 'sending', sent: 0, total: queue.length, problem: '' }); paint();
+    try {
+      while (queue.length) {
+        // O servidor envia o que der tempo e devolve o resultado; o resto vai na próxima volta.
+        const answer = await tool('approval_publish', { approval: S.approval, items: queue.slice(0, 100) });
+        const finished = new Set(answer.results.map(item => item.id));
+        for (const item of answer.results) { S.result[item.id] = { ...item, fresh: item.ok }; if (item.ok) S.marked.delete(item.id); }
+        queue.splice(0, queue.length, ...queue.filter(item => !finished.has(item.id)));
+        S.sent = S.total - queue.length; paint();
+        if (answer.stopped) { S.problem = answer.stopped; break; }
+        if (!finished.size) { S.problem = 'O envio parou. Tente de novo.'; break; }
+      }
+    } catch (error) { S.problem = error.message + ' Conferindo o que já foi enviado.'; await refresh(); }
+    S.step = 'choose'; paint(); remember();
+    const sent = S.items.filter(item => S.result[item.id]?.fresh), failed = S.items.filter(item => S.result[item.id] && !S.result[item.id].ok);
+    if (ready) ask('ui/update-model-context', { content: [{ type: 'text', text: 'Na lista de aprovação, a pessoa enviou ao Google ' + count(sent.length) + (sent.length ? ' (nº ' + sent.map(item => item.number).join(', ') + ')' : '') + '. Com erro: ' + failed.length + '.' }] }).catch(() => {});
+  }
+
+  // ---------- Começo ----------
+  const size = () => { const height = Math.ceil(app.getBoundingClientRect().height); if (root.classList.contains('full')) return; if (ready) send({ method: 'ui/notifications/size-changed', params: { height } }); window.openai?.notifyIntrinsicHeight?.(height); };
+  let width = 0;
+  new ResizeObserver(() => { if (app.clientWidth !== width) { width = app.clientWidth; for (const { field } of cards.values()) grow(field); } size(); }).observe(app);
+  context({ theme: window.openai?.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') }); context(window.openai);
+  receive({ _meta: window.openai?.toolResponseMetadata });
+  ask('ui/initialize', { appInfo: { name: 'leme-aprovacao', version: '1.0.0' }, appCapabilities: {}, protocolVersion: '2026-01-26' }, 15000)
+    .then(answer => { ready = true; context(answer?.hostContext); send({ method: 'ui/notifications/initialized', params: {} }); size(); }).catch(() => {});
+  setTimeout(() => { if (!S.approval) document.getElementById('wait').textContent = 'A lista não carregou. Peça ao ChatGPT para abrir a lista de aprovação de novo.'; }, 20000);
+})();
+</script>
+</body>
+</html>

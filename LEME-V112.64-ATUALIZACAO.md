@@ -110,3 +110,15 @@ As tabelas são criadas ao iniciar. Nenhuma variável nova é obrigatória. `N8N
 - As sugestões aparecem na página **Google Business**, no botão **Responder**, para publicar depois que o cliente aprovar.
 - Se o plugin já estava conectado, clique em **Refresh** nele, no ChatGPT, para aparecerem as funções novas.
 - Tabelas novas, criadas no primeiro uso: `google_business_suggestions` e `google_business_documents`.
+
+## V112.73
+
+- **Botões que levam ao ChatGPT**, na página Google Business: **Analisar no ChatGPT**, **Sugerir respostas**, **Aprovar** e **Sugerir postagens**. Abrem o projeto do cliente com o pedido escrito, que também fica copiado.
+- **Lista de aprovação dentro da conversa** (`open_reply_approval` e `open_post_approval`): avaliação e resposta lado a lado, com edição, marcação e o botão de publicar. O endereço da tela muda sozinho quando ela muda, para o ChatGPT não usar a versão antiga.
+- **Publicar pelo ChatGPT** exige a permissão nova `google-business:publish`. Quem já estava conectado precisa clicar em **Refresh** e reconectar o plugin.
+  - Pela lista: só publica com um código que o ChatGPT não vê, preso ao cliente e válido por 7 dias.
+  - Pelo chat (`publish_approved`): só sugestões já guardadas, pelos números que a pessoa disser. O ChatGPT pede confirmação.
+  - Avaliação já respondida nunca é sobrescrita, e uma postagem não sai duas vezes.
+- As sugestões têm número fixo, o mesmo do PDF. Sugestões guardadas em lotes (`save_reply_suggestions`), então o PDF sai completo, com até 150.
+- Postagens sugeridas aparecem também na aba **Postagens**, onde dá para pôr imagem.
+- Tabelas novas, criadas no primeiro uso: `google_business_post_drafts` e `google_business_approvals`.

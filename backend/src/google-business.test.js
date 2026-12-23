@@ -111,6 +111,12 @@ test('dois cliques não criam duas postagens', async () => {
   assert.equal(t.calls.length, 1);
 });
 
+test('sugestão que já saiu pelo ChatGPT não é enviada de novo pela tela', async () => {
+  const t = setup();
+  await assert.rejects(t.call('post', '/posts', {}, { summary: 'Oi', draft_id: 'd1' }), /já foi publicada/);
+  assert.equal(t.calls.length, 0);
+});
+
 test('sugestão da IA: só o primeiro nome, com as regras de sigilo, e nada é publicado', async () => {
   const t = setup();
   const res = await t.call('post', '/reviews/:reviewId/suggest', { reviewId: 'r1' });

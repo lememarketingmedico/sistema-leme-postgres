@@ -16,6 +16,7 @@ const MCP_RESOURCE_URL = `${PUBLIC_ORIGIN}/mcp/calendar`;
 const OAUTH_ISSUER = PUBLIC_ORIGIN;
 const OAUTH_SCOPES = ['calendar:read', 'calendar:write'];
 export const GOOGLE_MCP_URL = `${PUBLIC_ORIGIN}/mcp/google-business`;
+const SCREEN_TYPE = 'text/html;profile=mcp-app';
 // Cada endereço tem as próprias permissões: a autorização de um não abre o outro.
 const RESOURCES = {
   [MCP_RESOURCE_URL]: {
@@ -25,10 +26,10 @@ const RESOURCES = {
     notice: 'Senhas, contatos, financeiro, CRM e credenciais dos clientes permanecem inacessíveis. O ChatGPT não envia código executável às estações.'
   },
   [GOOGLE_MCP_URL]: {
-    scopes: ['google-business:read'], metadata: '/.well-known/oauth-protected-resource/mcp/google-business', denied: 'Conecte sua conta do Sistema LEME para analisar o Google Business.',
-    page: 'Conectar LEME Google Business', title: 'Conectar o Google Business ao ChatGPT', intro: 'O ChatGPT poderá analisar os perfis do Google dos clientes. Ele não publica nem altera nada no Google.',
-    permissions: ['Ler perfil, avaliações, postagens, fotos e insights', 'Ler as análises do Local Radar e rodar uma nova', 'Comparar com concorrentes, usando dados públicos do Google', 'Guardar sugestões de resposta e gerar o PDF para o cliente'],
-    notice: 'Responder avaliação, postar ou trocar foto continua só no Sistema LEME. Senhas, financeiro, CRM e contatos internos permanecem inacessíveis.'
+    scopes: ['google-business:read', 'google-business:publish'], metadata: '/.well-known/oauth-protected-resource/mcp/google-business', denied: 'Conecte sua conta do Sistema LEME para analisar o Google Business.',
+    page: 'Conectar LEME Google Business', title: 'Conectar o Google Business ao ChatGPT', intro: 'O ChatGPT poderá analisar os perfis do Google dos clientes. Ele só publica respostas e postagens que você aprovar.',
+    permissions: ['Ler perfil, avaliações, postagens, fotos e insights', 'Ler as análises do Local Radar e rodar uma nova', 'Comparar com concorrentes, usando dados públicos do Google', 'Guardar sugestões de respostas e postagens e gerar o PDF para o cliente', 'Publicar no Google as respostas e postagens que você marcar como aprovadas'],
+    notice: 'Excluir, trocar foto ou mudar dados do perfil continua só no Sistema LEME. Senhas, financeiro, CRM e contatos internos permanecem inacessíveis.'
   }
 };
 
@@ -189,6 +190,11 @@ function oauthChallenge(resource) {
   return `Bearer resource_metadata="${PUBLIC_ORIGIN}${RESOURCES[resource].metadata}", scope="${RESOURCES[resource].scopes.join(' ')}"`;
 }
 
+// O ChatGPT mostra o botão de reconectar quando recebe este aviso.
+function missingScope(resource, message) {
+  return `${oauthChallenge(resource)}, error="insufficient_scope", error_description="${message.replace(/["\\]/g, '')}"`;
+}
+
 function jsonRpc(id, result) {
   return { jsonrpc: '2.0', id: id ?? null, result };
 }
@@ -198,6 +204,8 @@ function rpcError(id, code, message, data) {
 }
 
 function contentResult(data, message = '') {
+  // _meta vai só para a tela aberta na conversa; o modelo não lê.
+  if (data?._meta) { const { _meta, ...rest } = data; return { ...contentResult(rest, message), _meta }; }
   const images=[];
   if(Array.isArray(data?.inline_images)) {
     const {inline_images,...rest}=data;data=rest;
@@ -690,7 +698,7 @@ export function registerCalendarMcp(app, deps) {
     res.json({ ok: true, revoked: result.rowCount });
   });
 
-  function mountMcp({ path, resource, serverInfo, instructions, tools, callTool }) {
+  function mountMcp({ path, resource, serverInfo, instructions, tools, callTool, screens = [] }) {
   app.options(path, (_req, res) => res.status(204).end());
   app.all(path, async (req, res) => {
     if (req.method !== 'POST') return res.status(405).set('Allow', 'POST, OPTIONS').json(rpcError(null, -32000, 'Use POST para este endpoint MCP.'));
@@ -709,13 +717,21 @@ export function registerCalendarMcp(app, deps) {
     if (message.method === 'initialize') {
       return res.json(jsonRpc(message.id, {
         protocolVersion: MCP_PROTOCOL_VERSION,
-        capabilities: { tools: { listChanged: false } },
+        capabilities: { tools: { listChanged: false }, ...(screens.length ? { resources: { listChanged: false }, extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: [SCREEN_TYPE] } } } : {}) },
         serverInfo,
         instructions
       }));
     }
     if (message.method === 'ping') return res.json(jsonRpc(message.id, {}));
     if (message.method === 'tools/list') return res.json(jsonRpc(message.id, { tools }));
+    if (screens.length && message.method === 'resources/list') return res.json(jsonRpc(message.id, { resources: screens.map(({ uri, name }) => ({ uri, name, mimeType: SCREEN_TYPE })) }));
+    if (screens.length && message.method === 'resources/templates/list') return res.json(jsonRpc(message.id, { resourceTemplates: [] }));
+    if (screens.length && message.method === 'resources/read') {
+      // Conversa antiga pede o endereço de uma versão anterior: recebe a tela atual.
+      const uri = String(message.params?.uri || ''), screen = screens.find(item => item.uri === uri || (item.family && uri.startsWith(item.family)));
+      if (!screen) return res.json(rpcError(message.id, -32002, 'Tela não encontrada.'));
+      return res.json(jsonRpc(message.id, { contents: [{ uri, mimeType: SCREEN_TYPE, text: screen.html, _meta: { ui: { prefersBorder: true, csp: { connectDomains: [], resourceDomains: [] } }, 'openai/widgetDescription': screen.description } }] }));
+    }
     if (message.method === 'tools/call') {
       const toolName = String(message.params?.name || '');
       try {
@@ -726,6 +742,7 @@ export function registerCalendarMcp(app, deps) {
         await audit(key.id, toolName, false, { error: String(error.message || error).slice(0, 300) });
         return res.json(jsonRpc(message.id, {
           content: [{ type: 'text', text: error.message || String(error) }],
+          ...(error.needsScope ? { _meta: { 'mcp/www_authenticate': [missingScope(resource, error.message)] } } : {}),
           isError: true
         }));
       }
