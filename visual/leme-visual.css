@@ -41,7 +41,7 @@ strong,b{ font-weight:600 !important; }
 .eyebrow{ font-size:12px !important; font-weight:600 !important; letter-spacing:.04em !important; text-transform:none !important; color:var(--acento-texto) !important; margin-bottom:4px !important; }
 small{ color:var(--muted) !important; }
 .topbar{ align-items:center !important; margin-bottom:22px !important; }
-:where(button,a,input,select,textarea,summary,[tabindex]):focus-visible{ outline:2px solid var(--foco) !important; outline-offset:2px !important; }
+:where(button,a,input,select,textarea:not(#leme-chat-input),summary,[tabindex]):focus-visible{ outline:2px solid var(--foco) !important; outline-offset:2px !important; }
 ::selection{ background:var(--acento-forte) !important; color:#fff !important; }
 *{ scrollbar-width:thin !important; scrollbar-color:var(--line-forte) transparent !important; }
 
@@ -145,7 +145,7 @@ small{ color:var(--muted) !important; }
 .client-page-tabs{ flex-wrap:wrap !important; overflow:visible !important; }
 .client-page-tabs .client-approval-tab{ background:var(--ok-forte) !important; color:#fff !important; }
 .client-page-tabs .client-approval-tab:hover:not(:disabled),.client-page-tabs .client-approval-tab.active{ background:var(--ok-forte-2) !important; color:#fff !important; border-color:transparent !important; }
-.client-page-tabs .calendar-prompt-button,.client-page-tabs .calendar-prompt-button:hover:not(:disabled){ margin-left:0 !important; background:var(--acento-forte) !important; border-color:transparent !important; color:#fff !important; }
+.client-page-tabs .calendar-prompt-button,.client-page-tabs .calendar-prompt-button:hover:not(:disabled){ margin-left:auto !important; background:var(--acento-forte) !important; border-color:transparent !important; color:#fff !important; }
 
 /* ---------- Campos ---------- */
 label{ font-weight:500 !important; color:var(--muted) !important; }

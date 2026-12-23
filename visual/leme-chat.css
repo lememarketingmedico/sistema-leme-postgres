@@ -1,0 +1,85 @@
+/* Chat da IA LEME. Usa as cores de leme-visual.css, então acompanha o modo claro e o escuro. */
+.lchat { display: flex; flex-direction: column; min-height: 0; height: calc(100dvh - 90px); max-width: 100%; }
+.lchat svg { width: 18px; height: 18px; flex: 0 0 auto; }
+.lchat-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+.lchat-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+.lchat-head h1 { margin: 0; }
+.lchat-head p { margin: 4px 0 0; color: var(--muted); font-size: 14px; line-height: 1.45; }
+.lchat-head .btn { flex: 0 0 auto; white-space: nowrap; }
+
+.lchat-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scroll-behavior: auto; scrollbar-gutter: stable both-edges; }
+.lchat-column { width: 100%; max-width: 780px; min-height: 100%; box-sizing: border-box; margin: 0 auto; padding: 24px 8px 28px; display: flex; flex-direction: column; gap: 22px; }
+
+.lchat-msg { display: flex; gap: 14px; min-width: 0; }
+.lchat-msg.user { justify-content: flex-end; }
+.lchat-bubble { max-width: min(560px, 85%); padding: 10px 16px; border-radius: 18px 18px 5px 18px; background: var(--acento-forte); color: #fff; font-size: 15px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.lchat-avatar { flex: 0 0 34px; width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; background: var(--surface-3); border: 1px solid var(--line); color: var(--acento-texto); }
+.lchat-avatar::before { content: ""; width: 22px; height: 12px; background: currentColor; -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 2000 462'%3E%3Cpath d='M1,436 32,444 86,452 170,454 248,445 327,426 376,409 416,392 488,354 569,298 633,241 691,297 722,322 768,354 803,375 852,400 935,432 979,444 1025,453 1106,460 1182,456 1229,448 1260,440 1166,410 1076,374 997,334 925,289 848,230 773,159 726,105 659,10 650,3 641,0 626,1 613,9 548,99 506,147 467,186 411,235 344,285 265,334 188,372 93,409ZM1010,329 1084,366 1137,388 1153,392 1215,360 1267,327 1327,281 1370,241 1396,268 1439,306 1510,357 1587,399 1672,432 1712,443 1762,453 1843,460 1919,456 1998,440 1884,403 1811,373 1736,335 1648,279 1576,222 1518,167 1464,106 1397,11 1389,4 1378,0 1361,2 1347,13 1307,71 1277,109 1247,143 1188,201 1104,269 1048,307Z'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 2000 462'%3E%3Cpath d='M1,436 32,444 86,452 170,454 248,445 327,426 376,409 416,392 488,354 569,298 633,241 691,297 722,322 768,354 803,375 852,400 935,432 979,444 1025,453 1106,460 1182,456 1229,448 1260,440 1166,410 1076,374 997,334 925,289 848,230 773,159 726,105 659,10 650,3 641,0 626,1 613,9 548,99 506,147 467,186 411,235 344,285 265,334 188,372 93,409ZM1010,329 1084,366 1137,388 1153,392 1215,360 1267,327 1327,281 1370,241 1396,268 1439,306 1510,357 1587,399 1672,432 1712,443 1762,453 1843,460 1919,456 1998,440 1884,403 1811,373 1736,335 1648,279 1576,222 1518,167 1464,106 1397,11 1389,4 1378,0 1361,2 1347,13 1307,71 1277,109 1247,143 1188,201 1104,269 1048,307Z'/%3E%3C/svg%3E") center / contain no-repeat; }
+.lchat-avatar.big { flex-basis: 60px; width: 60px; height: 60px; border-radius: 18px; }
+.lchat-avatar.big::before { width: 40px; height: 20px; }
+
+.lchat-body { flex: 1 1 auto; min-width: 0; padding-top: 5px; }
+.lchat-text { color: var(--text); font-size: 15px; line-height: 1.65; overflow-wrap: anywhere; }
+.lchat-text > * { margin: 0; }
+.lchat-text > * + * { margin-top: 12px; }
+.lchat-text ul, .lchat-text ol { padding-left: 22px; }
+.lchat-text li + li { margin-top: 5px; }
+.lchat-text li.nested { margin-left: 20px; }
+.lchat-text li::marker { color: var(--muted); }
+.lchat-text a { color: var(--acento-texto); text-decoration: underline; text-underline-offset: 2px; }
+.lchat-text code { padding: 1px 6px; border-radius: 6px; background: var(--surface-3); font-size: 13px; }
+.lchat-title { font-weight: 600; }
+.lchat-msg.failed .lchat-text { display: inline-block; padding: 10px 14px; border: 1px solid var(--perigo-linha); border-radius: 12px; background: var(--perigo-fundo); color: var(--perigo-texto); }
+
+.lchat-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.lchat-links button, .lchat-examples button { border: 1px solid var(--line-forte); border-radius: 12px; background: var(--surface); color: var(--text); font: 500 14px/1.4 var(--fonte); cursor: pointer; transition: background .16s ease, border-color .16s ease; }
+.lchat-links button { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 8px 14px; text-align: left; }
+.lchat-links button:hover, .lchat-examples button:hover { background: var(--surface-3); border-color: var(--acento); }
+
+.lchat-actions { display: flex; align-items: center; gap: 12px; margin-top: 8px; color: var(--muted); font-size: 12px; }
+.lchat-actions button { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; margin-left: -8px; padding: 4px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font: 500 12px/1 var(--fonte); cursor: pointer; transition: background .16s ease, color .16s ease; }
+.lchat-actions button:hover { background: var(--surface-3); color: var(--text); }
+.lchat-actions svg { width: 15px; height: 15px; }
+
+.lchat-typing { display: flex; align-items: center; gap: 5px; min-height: 24px; color: var(--muted); font-size: 14px; }
+.lchat-typing span { margin-left: 7px; }
+.lchat-typing i { width: 6px; height: 6px; border-radius: 50%; background: var(--acento); animation: lchat-dot 1.2s ease-in-out infinite; }
+.lchat-typing i:nth-child(2) { animation-delay: .15s; }
+.lchat-typing i:nth-child(3) { animation-delay: .3s; }
+@keyframes lchat-dot { 0%, 60%, 100% { opacity: .3; transform: none; } 30% { opacity: 1; transform: translateY(-3px); } }
+
+.lchat-empty { margin: auto; padding: 16px 0; display: flex; flex-direction: column; align-items: center; text-align: center; }
+.lchat-empty h2 { margin: 18px 0 0; }
+.lchat-empty p { margin: 0; color: var(--muted); font-size: 14px; }
+.lchat-examples { display: grid; grid-template-columns: repeat(2, minmax(0, 280px)); gap: 10px; margin-top: 26px; }
+.lchat-examples button { min-height: 60px; padding: 12px 16px; text-align: left; }
+
+.lchat-composer { flex: 0 0 auto; width: 100%; max-width: 780px; box-sizing: border-box; margin: 0 auto; padding: 0 8px; }
+.lchat-field { display: flex; align-items: flex-end; gap: 8px; padding: 7px 7px 7px 18px; border: 1px solid var(--line-forte); border-radius: 24px; background: var(--campo); transition: border-color .16s ease, box-shadow .16s ease; }
+.lchat-field:focus-within { border-color: var(--acento); box-shadow: 0 0 0 3px var(--halo); }
+.lchat-field textarea { flex: 1 1 auto; min-width: 0; min-height: 40px; max-height: 160px; box-sizing: border-box; margin: 0; padding: 9px 0; border: 0; outline: 0; resize: none; background: transparent; color: var(--text); font: 400 15px/22px var(--fonte); }
+.lchat-field textarea::placeholder { color: var(--dica); opacity: 1; }
+.lchat-field button { flex: 0 0 40px; width: 40px; height: 40px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%; background: var(--acento-forte); color: #fff; cursor: pointer; transition: background .16s ease; }
+.lchat-field button:hover { background: var(--acento-forte-2); }
+.lchat-field button:disabled { background: var(--surface-4); color: var(--muted); cursor: default; }
+.lchat-composer small { display: block; padding: 8px 0 0; text-align: center; font-size: 12px; }
+
+@media (max-width: 700px) {
+  .lchat-head { padding-bottom: 10px; }
+  .lchat-head p { display: none; }
+  .lchat-column { padding: 18px 2px 20px; gap: 20px; }
+  .lchat-msg { gap: 10px; }
+  .lchat-avatar { flex-basis: 28px; width: 28px; height: 28px; border-radius: 8px; }
+  .lchat-avatar::before { width: 18px; }
+  .lchat-body { padding-top: 2px; }
+  .lchat-examples { grid-template-columns: minmax(0, 1fr); width: 100%; margin-top: 20px; }
+  .lchat-examples button { min-height: 48px; }
+  .lchat-actions button, .lchat-links button { min-height: 44px; }
+  .lchat-composer { padding: 0; }
+  /* Abaixo de 16px o iPhone aproxima a tela sozinho ao tocar no campo. */
+  .lchat-field textarea { font-size: 16px; }
+  .lchat-field button { flex-basis: 44px; width: 44px; height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) { .lchat-typing i { animation: none; opacity: .7; } }

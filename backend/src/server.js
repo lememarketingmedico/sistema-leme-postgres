@@ -17,6 +17,7 @@ import { registerCommentMonitoring } from './social-comments.js';
 import { registerCalendarMcp } from './calendar-mcp.js';
 import { registerLemeStudio, enqueueStudioJobs } from './leme-studio.js';
 import { registerStudioCloud } from './studio-cloud.js';
+import { registerLemeChat } from './leme-chat.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -42,8 +43,7 @@ const DEFAULT_N8N_CHAT_WEBHOOK_URL = 'https://n8n.adati.app.br/webhook/chat-ia-l
 const DEFAULT_N8N_ANALYTICS_REPORT_WEBHOOK = 'https://n8n.adati.app.br/webhook/leme-analytics-report';
 const DEFAULT_N8N_INTEGRATED_REPORT_WEBHOOK = 'https://n8n.adati.app.br/webhook/leme-relatorio-integrado';
 const DEFAULT_N8N_CALENDAR_GENERATION_WEBHOOK = 'https://n8n.adati.app.br/webhook/leme-criar-calendario-mensal';
-// Antes o navegador chamava estes três direto. Agora passam pelo servidor, que exige login.
-const DEFAULT_N8N_PERMALINKS_WEBHOOK = 'https://n8n.adati.app.br/webhook/leme-atualizar-links-permanentes';
+// Antes o navegador chamava estes dois direto. Agora passam pelo servidor, que exige login.
 const DEFAULT_N8N_LEME_CALENDAR_WEBHOOK = 'https://n8n.adati.app.br/webhook/criar-calendario-leme';
 const DEFAULT_N8N_ART_DRIVE_WEBHOOK = 'https://n8n.adati.app.br/webhook/leme-enviar-arte-drive';
 // Senha que vinha escrita no código e ficou pública. Não vale mais como senha de ninguém.
@@ -2837,7 +2837,10 @@ app.post('/webhook/webhook-drive', async (req, res) => {
 app.post('/webhook/enviar-aprovacao', async (req, res) => res.json(await forwardToN8n('aprovacao', req.body, 'N8N_APPROVAL_WEBHOOK_URL')));
 app.post('/webhook/enviar-blog', async (req, res) => res.json(await forwardToN8n('blog', req.body, 'N8N_BLOG_WEBHOOK_URL')));
 app.post('/webhook/enviar-relatorio', async (req, res) => res.json(await forwardToN8n('relatorio', req.body, 'N8N_REPORT_WEBHOOK_URL')));
-app.post('/webhook/chat-ia-leme', async (req, res) => res.json(await forwardToN8n('ia-leme-chat', req.body, 'N8N_CHAT_WEBHOOK_URL')));
+registerLemeChat(app, {
+  query, rateLimit, parseMoney: parseMoneyServer,
+  fallback: async (req, res) => res.json(await forwardToN8n('ia-leme-chat', req.body, 'N8N_CHAT_WEBHOOK_URL'))
+});
 app.post('/webhook/crm-upload-anexo', upload.single('file'), async (req, res) => {
   if (!process.env.N8N_CRM_UPLOAD_WEBHOOK_URL) return res.json({ ok: false, error: 'N8N_CRM_UPLOAD_WEBHOOK_URL não configurada.' });
   const payload = { ...req.body, file_name: req.file?.originalname, mime_type: req.file?.mimetype, file_base64: req.file ? req.file.buffer.toString('base64') : '' };
@@ -2876,13 +2879,6 @@ function sendN8nResult(res, { status, data }) {
 }
 const n8nUnavailable = error => { console.error('Falha ao chamar o n8n:', error.message); fail(error.timedOut ? error.message : 'Não foi possível falar com o n8n. Tente novamente.', 502); };
 
-app.post('/webhook/atualizar-links-permanentes', async (_req, res) => {
-  const url = process.env.N8N_PERMALINKS_WEBHOOK_URL || DEFAULT_N8N_PERMALINKS_WEBHOOK;
-  // O fluxo pode levar minutos. Depois de recebido, ele segue sozinho no n8n.
-  const result = await relayToN8n(url, { method: 'GET', timeoutMs: 20_000 })
-    .catch(error => error.timedOut ? { status: 202, data: {} } : n8nUnavailable(error));
-  return sendN8nResult(res, result);
-});
 app.post('/webhook/criar-calendario-leme', async (req, res) => {
   const url = process.env.N8N_LEME_CALENDAR_WEBHOOK_URL || DEFAULT_N8N_LEME_CALENDAR_WEBHOOK;
   const body = Buffer.from(JSON.stringify(req.body || {}));

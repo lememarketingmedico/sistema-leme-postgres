@@ -76,7 +76,6 @@ const DEFAULT_N8N_WEBHOOKS = {
 
 
 const DAILY_PUBLICATIONS_DRIVE_URL = 'https://drive.google.com/drive/u/2/folders/1ypIAwFY7GYHCly8bUNANcOcecVNlryeh';
-const WORDPRESS_PERMALINKS_UPDATE_WEBHOOK_URL = '/webhook/atualizar-links-permanentes';
 const LEME_CLIENT_ID = 'leme-interno';
 
 const LEME_ART_CONFIG = {
@@ -3804,10 +3803,12 @@ function render(options = {}) {
     if (state.view === 'crm' && typeof window.crmRenderPage === 'function') content = window.crmRenderPage();
     if (state.view === 'config') content = renderConfigPage();
 
+    const previousChat = captureLemeChat();
     document.getElementById('app').innerHTML = appShell(content) + renderModal() + renderCalendarPostContextMenu();
     applyTheme();
     initAutoGrowTextareas();
     initializeLemeArtCanvases();
+    if (state.view === 'ia-leme') mountLemeChat(previousChat);
     if(document.querySelector('[data-studio-psd]')) setTimeout(refreshStudioPsdSlots,0);
     if(state.view==='dashboard'&&!state.dashboardNotes.loaded&&!state.dashboardNotes.loading) setTimeout(()=>loadDashboardNotes(),0);
     if(state.view==='studio'&&!state.studio.loaded&&!state.studio.loading) setTimeout(()=>loadLemeStudio(),0);
@@ -4074,46 +4075,6 @@ function metric(label, value, hint = '') {
   `;
 }
 
-let wordpressPermalinksUpdateRunning = false;
-
-async function triggerWordPressPermalinksUpdate(button) {
-  if (wordpressPermalinksUpdateRunning) return;
-
-  const confirmed = window.confirm(
-    'Deseja atualizar agora os links permanentes dos sites WordPress dos clientes?'
-  );
-
-  if (!confirmed) return;
-
-  wordpressPermalinksUpdateRunning = true;
-  const originalText = button?.textContent || 'Atualizar links permanentes';
-
-  if (button) {
-    button.disabled = true;
-    button.textContent = 'Acionando atualização...';
-    button.setAttribute('aria-busy', 'true');
-  }
-
-  toast('Acionando a atualização dos links permanentes...');
-
-  try {
-    await fetchApiJson(WORDPRESS_PERMALINKS_UPDATE_WEBHOOK_URL, { method: 'POST', cache: 'no-store' });
-
-    toast('Fluxo acionado. O n8n continuará a atualização dos clientes.');
-  } catch (error) {
-    console.error('Não foi possível acionar a atualização dos links permanentes.', error);
-    toast('Não foi possível acionar o fluxo. Tente novamente.');
-  } finally {
-    wordpressPermalinksUpdateRunning = false;
-
-    if (button && document.body.contains(button)) {
-      button.disabled = false;
-      button.textContent = originalText;
-      button.removeAttribute('aria-busy');
-    }
-  }
-}
-
 function renderDashboard() {
   const clients = getClients();
   const events = getEvents();
@@ -4153,12 +4114,6 @@ function renderDashboard() {
       </div>
 
       <div class="dashboard-top-actions">
-        <button
-          type="button"
-          class="btn secondary"
-          onclick="triggerWordPressPermalinksUpdate(this)">
-          Atualizar links permanentes
-        </button>
         <button type="button" class="btn" onclick="openEventModal()">Novo evento</button>
       </div>
     </section>
@@ -11871,159 +11826,278 @@ function addLemeChatMessage(role, content, extra = {}) {
   setLemeChatMessages(messages);
 }
 
+// Estado da tela do chat. Fica fora do HTML para sobreviver quando o sistema redesenha a página.
+const lemeChatView = { pending: false, draft: '', scrollTop: 0, pinned: true };
+const LEME_CHAT_EXAMPLES = [
+  'Quais publicações temos para hoje?',
+  'Quais clientes ainda não pagaram este mês?',
+  'Quais gravações estão marcadas nos próximos 15 dias?',
+  'Quais Registros.br vencem nos próximos 60 dias?'
+];
+const LEME_CHAT_ICONS = {
+  send: '<path d="M12 19V5M5.500 11.500 12 5l6.500 6.500"/>',
+  copy: '<rect x="9" y="9" width="11" height="11" rx="2.500"/><path d="M5 15H4.500A1.500 1.500 0 0 1 3 13.500v-9A1.500 1.500 0 0 1 4.500 3h9A1.500 1.500 0 0 1 15 4.500V5"/>',
+  retry: '<path d="M20 11a8 8 0 1 0-2.300 6.300M20 4v7h-7"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  client: '<path d="M20 21a8 8 0 0 0-16 0"/><circle cx="12" cy="8" r="4.500"/>'
+};
+const lemeChatIcon = name => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${LEME_CHAT_ICONS[name]}</svg>`;
+
 function clearLemeChat() {
-  if (!confirm('Limpar histórico deste chat neste navegador?')) return;
+  if (lemeChatView.pending) return toast('Aguarde a resposta terminar.');
+  if (getLemeChatMessages().length && !confirm('Começar uma conversa nova? O histórico deste navegador será apagado.')) return;
   setLemeChatMessages([]);
+  lemeChatView.pinned = true;
   render({ skipAutoSync: true });
+  document.getElementById('leme-chat-input')?.focus();
 }
+
+// Aceita só o básico: negrito, listas, títulos e links. O texto é escapado antes de virar HTML.
+function formatLemeChatText(content) {
+  const inline = text => escapeHtml(text)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[\s(])\*([^*\s][^*]*)\*(?=[\s).,;:!?]|$)/g, '$1<strong>$2</strong>')
+    .replace(/(^|\s)_([^_]+)_(?=\s|$)/g, '$1<em>$2</em>')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<]+[^\s<.,;:!?)])/g, (_all, label, url, plain) =>
+      `<a href="${url || plain}" target="_blank" rel="noopener noreferrer">${label || plain}</a>`);
+  const html = [];
+  let list = '', paragraph = [];
+  const closeParagraph = () => { if (paragraph.length) html.push(`<p>${paragraph.join('<br>')}</p>`); paragraph = []; };
+  const closeList = () => { if (list) html.push(`</${list}>`); list = ''; };
+  for (const line of String(content || '').split(/\r?\n/)) {
+    const item = line.match(/^\s*(?:([-*•])|(\d+)[.)])\s+(.*)$/);
+    const title = line.match(/^#{1,6}\s+(.*)$/);
+    if (item) {
+      const type = item[1] ? 'ul' : 'ol';
+      closeParagraph();
+      if (list !== type) { closeList(); html.push(type === 'ol' ? `<ol start="${Number(item[2])}">` : '<ul>'); list = type; }
+      html.push(`<li${/^\s{2,}/.test(line) ? ' class="nested"' : ''}>${inline(item[3])}</li>`);
+    } else if (title) { closeParagraph(); closeList(); html.push(`<p class="lchat-title">${inline(title[1])}</p>`); }
+    else if (!line.trim()) { closeParagraph(); }
+    else { closeList(); paragraph.push(inline(line)); }
+  }
+  closeParagraph(); closeList();
+  return html.join('');
+}
+
+function renderLemeChatBubble(message) {
+  const time = formatDateTime(message.created_at);
+  if (message.role === 'user') {
+    return `<article class="lchat-msg user" data-chat-id="${escapeAttr(message.id)}" title="${escapeAttr(time)}"><span class="lchat-sr">Você: </span><div class="lchat-bubble">${escapeHtml(message.content)}</div></article>`;
+  }
+  const failed = Boolean(message.error);
+  return `
+    <article class="lchat-msg assistant ${failed ? 'failed' : ''}" data-chat-id="${escapeAttr(message.id)}">
+      <span class="lchat-avatar" aria-hidden="true"></span>
+      <div class="lchat-body">
+        <span class="lchat-sr">IA LEME: </span>
+        <div class="lchat-text">${formatLemeChatText(message.content)}</div>
+        ${(message.clients || []).length ? `<div class="lchat-links">${message.clients.map(client => `<button type="button" onclick="openLemeChatClient('${escapeAttr(client.id)}')">${lemeChatIcon('client')}<span>Abrir cadastro de ${escapeHtml(client.nome)}</span></button>`).join('')}</div>` : ''}
+        <div class="lchat-actions">
+          ${failed
+            ? `<button type="button" onclick="retryLemeChatMessage('${escapeAttr(message.id)}')">${lemeChatIcon('retry')}<span>Tentar de novo</span></button>`
+            : `<button type="button" onclick="copyLemeChatMessage('${escapeAttr(message.id)}')">${lemeChatIcon('copy')}<span>Copiar</span></button>`}
+          <time>${escapeHtml(time)}</time>
+        </div>
+      </div>
+    </article>`;
+}
+
+const LEME_CHAT_TYPING = `
+  <article class="lchat-msg assistant" id="leme-chat-typing">
+    <span class="lchat-avatar" aria-hidden="true"></span>
+    <div class="lchat-body"><div class="lchat-typing"><i></i><i></i><i></i><span>Consultando o sistema...</span></div></div>
+  </article>`;
 
 function renderLemeChatPage() {
   const messages = getLemeChatMessages();
   return `
-    <section class="ai-chat-page chatgpt-like">
-      <header class="ai-chat-topbar">
+    <section class="lchat" id="leme-chat">
+      <header class="lchat-head">
         <div>
-          <p class="eyebrow">IA LEME</p>
-          <h1>Chat interno</h1>
-          <span>Consulta clientes, acessos, demandas, finanças e rotina usando os dados atuais do Sistema LEME.</span>
+          <h1>IA LEME</h1>
+          <p>Pergunte sobre clientes, publicações, agenda, finanças e CRM.</p>
         </div>
-        <div class="ai-chat-topbar-actions">
-          <button class="btn secondary" onclick="syncFromN8n({ silent:false, render:true })">Atualizar dados</button>
-          <button class="btn secondary" onclick="clearLemeChat()">Limpar chat</button>
-        </div>
+        <button type="button" class="btn secondary" onclick="clearLemeChat()">${lemeChatIcon('plus')}<span>Nova conversa</span></button>
       </header>
-
-      <div class="ai-chat-panel ai-chat-panel-chatgpt">
-        <div class="ai-chat-messages" id="leme-chat-messages">
+      <div class="lchat-scroll" id="leme-chat-messages" tabindex="0" role="log" aria-live="polite" aria-label="Conversa com a IA LEME">
+        <div class="lchat-column" id="leme-chat-list">
           ${messages.length ? messages.map(renderLemeChatBubble).join('') : `
-            <div class="ai-chat-empty chatgpt-empty">
-              <div class="ai-chat-empty-logo">IA</div>
-              <strong>Como posso ajudar na rotina da LEME?</strong>
-              <span>Digite sua pergunta sobre clientes, acessos, demandas, financeiro ou CRM.</span>
-            </div>
-          `}
-        </div>
-
-        <div class="ai-chat-composer-wrap">
-          <div class="ai-chat-composer">
-            <textarea id="leme-chat-input" class="input" rows="1" placeholder="Pergunte à IA LEME..." onkeydown="handleLemeChatKeydown(event)" oninput="autoGrowSingleTextarea(this)"></textarea>
-            <button class="btn ai-chat-send-btn" id="leme-chat-send" onclick="sendLemeChatMessage()" title="Enviar">Enviar</button>
-          </div>
-          <small class="ai-chat-note">Dados sensíveis. Use apenas internamente.</small>
+            <div class="lchat-empty">
+              <span class="lchat-avatar big" aria-hidden="true"></span>
+              <h2>Como posso ajudar?</h2>
+              <p>Respondo com os dados atuais do sistema.</p>
+              <div class="lchat-examples">${LEME_CHAT_EXAMPLES.map(text => `<button type="button" onclick="useLemeChatExample(this.textContent)">${escapeHtml(text)}</button>`).join('')}</div>
+            </div>`}
+          ${lemeChatView.pending ? LEME_CHAT_TYPING : ''}
         </div>
       </div>
+      <form class="lchat-composer" onsubmit="event.preventDefault(); sendLemeChatMessage()">
+        <div class="lchat-field">
+          <textarea id="leme-chat-input" rows="1" maxlength="4000" aria-label="Sua pergunta" placeholder="Pergunte à IA LEME" onkeydown="handleLemeChatKeydown(event)" oninput="handleLemeChatInput(this)">${escapeHtml(lemeChatView.draft)}</textarea>
+          <button type="submit" id="leme-chat-send" aria-label="Enviar pergunta" ${lemeChatView.pending || !lemeChatView.draft.trim() ? 'disabled' : ''}>${lemeChatIcon('send')}</button>
+        </div>
+        <small>A IA pode errar. Confira informações importantes antes de usar.</small>
+      </form>
     </section>
   `;
 }
 
-function renderLemeChatBubble(message) {
-  const isUser = message.role === 'user';
-  return `
-    <div class="ai-chat-bubble ${isUser ? 'user' : 'assistant'}">
-      <div class="ai-chat-bubble-head">
-        <strong>${isUser ? 'Você' : 'IA LEME'}</strong>
-        <small>${formatDateTime(message.created_at)}</small>
-      </div>
-      <div class="ai-chat-bubble-text">${escapeHtml(message.content).replace(/\n/g, '<br>')}</div>
-    </div>
-  `;
+// O sistema redesenha a página inteira ao sincronizar. Estas duas funções guardam e devolvem
+// a posição da conversa, o texto digitado e o cursor, para a tela não pular.
+function captureLemeChat() {
+  const input = document.getElementById('leme-chat-input');
+  if (!input) return null;
+  return { focused: document.activeElement === input, start: input.selectionStart, end: input.selectionEnd };
+}
+function mountLemeChat(previous) {
+  const box = document.getElementById('leme-chat-messages');
+  const input = document.getElementById('leme-chat-input');
+  if (!box || !input) return;
+  fitLemeChat();
+  autoGrowSingleTextarea(input);
+  if (!previous) lemeChatView.pinned = true;
+  box.scrollTop = lemeChatView.pinned ? box.scrollHeight : lemeChatView.scrollTop;
+  box.addEventListener('scroll', () => {
+    lemeChatView.scrollTop = box.scrollTop;
+    lemeChatView.pinned = box.scrollHeight - box.scrollTop - box.clientHeight < 48;
+  }, { passive: true });
+  if (previous?.focused) {
+    input.focus({ preventScroll: true });
+    input.setSelectionRange(previous.start, previous.end);
+  }
+}
+function fitLemeChat() {
+  const page = document.getElementById('leme-chat');
+  if (!page) return;
+  const top = page.getBoundingClientRect().top + window.scrollY;
+  const bottom = parseFloat(getComputedStyle(page.closest('.main') || page.parentElement).paddingBottom) || 0;
+  page.style.height = `${Math.max(380, (window.visualViewport?.height || window.innerHeight) - top - bottom)}px`;
+}
+function refitLemeChat() {
+  const box = document.getElementById('leme-chat-messages');
+  if (!box) return;
+  fitLemeChat();
+  if (lemeChatView.pinned) box.scrollTop = box.scrollHeight;
+}
+window.addEventListener('resize', refitLemeChat);
+window.visualViewport?.addEventListener('resize', refitLemeChat);
+
+function appendLemeChat(html) {
+  const list = document.getElementById('leme-chat-list');
+  if (!list) return;
+  list.querySelector('.lchat-empty')?.remove();
+  document.getElementById('leme-chat-typing')?.remove();
+  list.insertAdjacentHTML('beforeend', html);
+}
+// Mostra a resposta desde o começo: se ela for maior que a tela, a pergunta fica no topo.
+function scrollLemeChatToAnswer() {
+  const box = document.getElementById('leme-chat-messages');
+  const question = [...document.querySelectorAll('#leme-chat-list .lchat-msg.user')].at(-1);
+  if (!box || !question) return;
+  const top = question.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - 12;
+  box.scrollTop = Math.min(top, box.scrollHeight);
+}
+function updateLemeChatSend() {
+  const button = document.getElementById('leme-chat-send');
+  if (button) button.disabled = lemeChatView.pending || !lemeChatView.draft.trim();
 }
 
 function useLemeChatExample(text) {
-  const input = document.getElementById('leme-chat-input');
-  if (!input) return;
-  input.value = text;
-  input.focus();
+  lemeChatView.draft = String(text || '').trim();
+  sendLemeChatMessage();
 }
-
+function handleLemeChatInput(input) {
+  lemeChatView.draft = input.value;
+  autoGrowSingleTextarea(input);
+  updateLemeChatSend();
+}
 function autoGrowSingleTextarea(textarea) {
   if (!textarea) return;
   textarea.style.height = 'auto';
   textarea.style.height = `${Math.min(textarea.scrollHeight, 160)}px`;
 }
-
-function scrollLemeChatToBottom(delay = 20) {
-  setTimeout(() => {
-    const box = document.getElementById('leme-chat-messages');
-    if (box) box.scrollTop = box.scrollHeight;
-  }, delay);
-}
-
 function handleLemeChatKeydown(event) {
-  if (event.key !== 'Enter') return;
-  if (event.shiftKey) return;
-
+  if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
   event.preventDefault();
-  sendLemeChatMessage();
+  if (!event.repeat) sendLemeChatMessage();
+}
+function openLemeChatClient(id) {
+  if (!getClients().some(client => String(client.id) === String(id))) return toast('Cliente não encontrado neste navegador. Clique em Atualizar dados.');
+  openClient(id);
+  setClientTab('infos');
+}
+async function copyLemeChatMessage(id) {
+  const message = getLemeChatMessages().find(item => item.id === id);
+  if (!message) return;
+  try { await navigator.clipboard.writeText(message.content.replace(/\*\*/g, '')); toast('Resposta copiada.'); }
+  catch { toast('Não foi possível copiar.'); }
+}
+function retryLemeChatMessage(id) {
+  if (lemeChatView.pending) return;
+  const messages = getLemeChatMessages();
+  const index = messages.findIndex(item => item.id === id);
+  const question = messages.slice(0, index).reverse().find(item => item.role === 'user');
+  if (!question) return;
+  setLemeChatMessages(messages.filter(item => item.id !== id && item.id !== question.id));
+  document.querySelectorAll('#leme-chat-list .lchat-msg').forEach(item => { if ([id, question.id].includes(item.dataset.chatId)) item.remove(); });
+  askLemeChat(question.content);
 }
 
-async function sendLemeChatMessage() {
+function sendLemeChatMessage() {
+  const message = lemeChatView.draft.trim();
+  if (!message || lemeChatView.pending) return;
   const input = document.getElementById('leme-chat-input');
-  const button = document.getElementById('leme-chat-send');
-  const message = String(input?.value || '').trim();
-  if (!message) return toast('Digite uma pergunta para a IA LEME.');
+  lemeChatView.draft = '';
+  if (input) { input.value = ''; autoGrowSingleTextarea(input); }
+  askLemeChat(message);
+}
 
-  const settings = getSettings();
-  const url = settings.lemeChatWebhook || '/webhook/chat-ia-leme';
+async function askLemeChat(message) {
   const user = currentUser() || {};
-  const history = getLemeChatMessages().slice(-12);
+  // Erros e conteúdo interno não voltam para a IA, só a conversa.
+  const history = getLemeChatMessages().filter(item => !item.error).slice(-10).map(({ role, content }) => ({ role, content }));
+  const show = extra => {
+    appendLemeChat(renderLemeChatBubble(getLemeChatMessages().at(-1)) + (extra || ''));
+    scrollLemeChatToAnswer();
+  };
 
+  lemeChatView.pending = true;
   addLemeChatMessage('user', message);
-  if (input) input.value = '';
-  render({ skipAutoSync: true });
-  scrollLemeChatToBottom(30);
+  show(LEME_CHAT_TYPING);
+  updateLemeChatSend();
 
-  const sendButton = document.getElementById('leme-chat-send');
-  if (sendButton) {
-    sendButton.disabled = true;
-    sendButton.textContent = 'Respondendo...';
-  }
-
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 120000);
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 120000);
-    const response = await fetch(url, {
+    const response = await fetch(getSettings().lemeChatWebhook || '/webhook/chat-ia-leme', {
       method: 'POST',
       headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
-        action: 'leme_ai_chat',
-        source: 'sistema_leme',
-        message,
-        pergunta: message,
-        history,
-        user: {
-          id: user.id || user.registro_id || '',
-          nome: user.nome || user.usuario || 'Usuário',
-          cargo: user.cargo || ''
-        },
-        page: 'ia-leme',
-        triggered_at: new Date().toISOString()
+        action: 'leme_ai_chat', source: 'sistema_leme', message, pergunta: message, history,
+        user: { id: user.id || user.registro_id || '', nome: user.nome || user.usuario || 'Usuário', cargo: user.cargo || '' },
+        page: 'ia-leme', triggered_at: new Date().toISOString()
       }),
       signal: controller.signal
     });
-    clearTimeout(timeout);
-
     if (await handleAuthResponse(response)) return;
     const data = await response.json().catch(() => ({}));
-    if (!response.ok || data?.ok === false) {
-      throw new Error(data?.error || data?.message || `Erro ${response.status}`);
-    }
-
-    const answer = data.answer || data.resposta || data.output || data.text || data.message || 'Não recebi uma resposta em texto do n8n.';
-    addLemeChatMessage('assistant', answer, { raw: data });
-    render({ skipAutoSync: true });
-    scrollLemeChatToBottom(30);
+    if (!response.ok || data?.ok === false) throw new Error(data?.error || data?.message || `Erro ${response.status}`);
+    const answer = data.answer || data.resposta || data.output || data.text || data.message;
+    if (!answer) throw new Error('A resposta veio vazia.');
+    lemeChatView.pending = false;
+    addLemeChatMessage('assistant', answer, Array.isArray(data.clients) && data.clients.length ? { clients: data.clients } : {});
   } catch (error) {
     console.error(error);
-    addLemeChatMessage('assistant', error?.name === 'AbortError' ? 'O n8n demorou para responder. Tente novamente.' : `Erro ao consultar a IA LEME: ${error.message || error}`);
-    render({ skipAutoSync: true });
+    lemeChatView.pending = false;
+    addLemeChatMessage('assistant', error?.name === 'AbortError' ? 'A resposta demorou demais.' : (error?.message || 'Não foi possível responder.'), { error: true });
   } finally {
-    const finalButton = document.getElementById('leme-chat-send');
-    if (finalButton) {
-      finalButton.disabled = false;
-      finalButton.textContent = 'Enviar';
-    }
+    clearTimeout(timeout);
+    lemeChatView.pending = false;
   }
+  show();
+  updateLemeChatSend();
 }
 
 async function createCalendarMcpKey() {
