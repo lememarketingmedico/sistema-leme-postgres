@@ -10373,6 +10373,25 @@ function renderConfigPage() {
         </div>
         <small>Essa integração não acessa senhas, contatos, credenciais, CRM nem demais informações cadastrais dos clientes.</small>
       </div>
+      <div class="client-form-section full" style="margin-bottom:22px;">
+        <div class="client-section-title">
+          <span>MCP do Google Business</span>
+          <small>O ChatGPT analisa perfil, avaliações, postagens, fotos, insights, Local Radar e concorrentes. Ele não publica nem altera nada.</small>
+        </div>
+        <div class="client-section-grid">
+          <label>Endpoint MCP
+            <div style="display:flex;gap:8px;">
+              <input class="input" id="google_mcp_endpoint" readonly value="${escapeAttr(`${location.origin}/mcp/google-business`)}">
+              <button class="btn secondary" type="button" onclick="copyCalendarMcpValue('google_mcp_endpoint','Endpoint')">Copiar</button>
+            </div>
+          </label>
+          <div><strong>Como conectar</strong><p style="margin:8px 0 0;">Em Plugins, no ChatGPT, clique em <b>+</b> e em <b>Add custom MCP server</b>. Cole o endpoint, escolha <b>OAuth</b> e autorize com seu login do sistema.</p></div>
+        </div>
+        <div class="actions" style="justify-content:flex-start;">
+          <button class="btn" type="button" onclick="window.open('https://chatgpt.com/plugins','_blank','noopener')">Abrir Plugins no ChatGPT</button>
+        </div>
+        <small>Cada nova análise do Local Radar usa consultas pagas do Google Maps. O ChatGPT pode rodar até 20 por dia.</small>
+      </div>
       <div class="form-grid">
         <label>Modo da API
           <select class="select" id="set_apiMode"><option value="local" ${s.apiMode==='local'?'selected':''}>Local</option><option value="webhook" ${s.apiMode==='webhook'?'selected':''}>API própria / PostgreSQL</option></select>

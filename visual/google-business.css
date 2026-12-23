@@ -64,6 +64,7 @@
 .gbp-review header { display: flex; align-items: center; gap: 12px; }
 .gbp-review header > div { flex: 1 1 auto; display: grid; gap: 3px; min-width: 0; }
 .gbp-review header strong { font-size: 15px; overflow-wrap: anywhere; }
+.gbp-note { padding: 2px 8px; border-radius: 6px; background: var(--surface-4); color: var(--muted); font-size: 12px; }
 .gbp-review header small { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .gbp-avatar { flex: 0 0 38px; height: 38px; display: grid; place-items: center; border-radius: 50%; background: var(--surface-4); font-weight: 600; }
 .gbp-comment { font-size: 15px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -165,5 +166,6 @@
   .gbp-segment { width: 100%; box-sizing: border-box; }
   .gbp-segment button { flex: 1 1 auto; min-height: 44px; }
   .gbp-review header { flex-wrap: wrap; }
+  .gbp-review header > div { flex-basis: 140px; }
   .gbp-actions .btn { flex: 1 1 auto; }
 }

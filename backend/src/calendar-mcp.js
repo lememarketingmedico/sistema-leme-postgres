@@ -15,6 +15,22 @@ const PUBLIC_ORIGIN = String(process.env.PUBLIC_BASE_URL || 'https://sistema.lem
 const MCP_RESOURCE_URL = `${PUBLIC_ORIGIN}/mcp/calendar`;
 const OAUTH_ISSUER = PUBLIC_ORIGIN;
 const OAUTH_SCOPES = ['calendar:read', 'calendar:write'];
+export const GOOGLE_MCP_URL = `${PUBLIC_ORIGIN}/mcp/google-business`;
+// Cada endereço tem as próprias permissões: a autorização de um não abre o outro.
+const RESOURCES = {
+  [MCP_RESOURCE_URL]: {
+    scopes: OAUTH_SCOPES, metadata: '/.well-known/oauth-protected-resource', denied: 'Conecte sua conta do Sistema LEME para usar os calendários.',
+    page: 'Conectar LEME Calendários e Studio', title: 'Conectar calendários e Studio ao ChatGPT', intro: 'O ChatGPT solicita acesso somente à área editorial e à pré-produção de PSDs.',
+    permissions: ['Consultar calendários, publicações e responsáveis', 'Consultar identidades e referências visuais', 'Criar e editar conteúdos editoriais', 'Enviar instruções declarativas para a fila de PSDs', 'Acompanhar geração e solicitar reprocessamento'],
+    notice: 'Senhas, contatos, financeiro, CRM e credenciais dos clientes permanecem inacessíveis. O ChatGPT não envia código executável às estações.'
+  },
+  [GOOGLE_MCP_URL]: {
+    scopes: ['google-business:read'], metadata: '/.well-known/oauth-protected-resource/mcp/google-business', denied: 'Conecte sua conta do Sistema LEME para analisar o Google Business.',
+    page: 'Conectar LEME Google Business', title: 'Conectar o Google Business ao ChatGPT', intro: 'O ChatGPT poderá analisar os perfis do Google dos clientes. Ele não publica nem altera nada.',
+    permissions: ['Ler perfil, avaliações, postagens, fotos e insights', 'Ler as análises do Local Radar e rodar uma nova', 'Comparar com concorrentes, usando dados públicos do Google'],
+    notice: 'Responder avaliação, postar ou trocar foto continua só no Sistema LEME. Senhas, financeiro, CRM e contatos internos permanecem inacessíveis.'
+  }
+};
 
 const TOOLS = [
   {
@@ -152,9 +168,10 @@ function pkceChallenge(value) {
   return crypto.createHash('sha256').update(String(value || '')).digest('base64url');
 }
 
-function scopesFrom(value) {
-  const scopes = [...new Set(String(value || '').split(/\s+/).map(item => item.trim()).filter(Boolean))];
-  if (!scopes.length || scopes.some(scope => !OAUTH_SCOPES.includes(scope))) throw new Error('Escopo OAuth inválido.');
+function scopesFrom(value, resource) {
+  // O ChatGPT pode pedir a lista inteira do servidor; só vale o que é deste endereço.
+  const scopes = [...new Set(String(value || '').split(/\s+/))].filter(scope => RESOURCES[resource].scopes.includes(scope));
+  if (!scopes.length) throw new Error('Escopo OAuth inválido.');
   return scopes;
 }
 
@@ -168,8 +185,8 @@ function safeChatGptRedirect(value) {
   }
 }
 
-function oauthChallenge() {
-  return `Bearer resource_metadata="${PUBLIC_ORIGIN}/.well-known/oauth-protected-resource", scope="${OAUTH_SCOPES.join(' ')}"`;
+function oauthChallenge(resource) {
+  return `Bearer resource_metadata="${PUBLIC_ORIGIN}${RESOURCES[resource].metadata}", scope="${RESOURCES[resource].scopes.join(' ')}"`;
 }
 
 function jsonRpc(id, result) {
@@ -182,6 +199,10 @@ function rpcError(id, code, message, data) {
 
 function contentResult(data, message = '') {
   const images=[];
+  if(Array.isArray(data?.inline_images)) {
+    const {inline_images,...rest}=data;data=rest;
+    for(const item of inline_images) images.push({type:'text',text:item.label},{type:'image',mimeType:item.mimeType,data:item.data});
+  }
   if(Array.isArray(data?.references)) data={...data,references:data.references.map(({preview_data_url,...ref})=>{
     const match=/^data:(image\/(?:png|jpeg));base64,([A-Za-z0-9+/=]+)$/.exec(preview_data_url||'');
     if(match&&images.length<3) {images.push({type:'text',text:`Prévia autorizada: ${ref.name} (${ref.id})`},{type:'image',mimeType:match[1],data:match[2]});return {...ref,preview_included:true};}
@@ -310,7 +331,7 @@ export function registerCalendarMcp(app, deps) {
     )`);
   }
 
-  async function authenticate(req) {
+  async function authenticate(req, resource) {
     await ensureTables();
     const auth = String(req.headers.authorization || '');
     const token = auth.toLowerCase().startsWith('bearer ')
@@ -319,11 +340,13 @@ export function registerCalendarMcp(app, deps) {
     if (!token) return null;
     const oauth = await query(`SELECT id,client_id,scopes,colaborador_id,usuario
       FROM calendar_mcp_oauth_access_tokens
-      WHERE token_hash=$1 AND resource=$2 AND revoked_at IS NULL AND expires_at>now() LIMIT 1`, [keyHash(token), MCP_RESOURCE_URL]);
+      WHERE token_hash=$1 AND resource=$2 AND revoked_at IS NULL AND expires_at>now() LIMIT 1`, [keyHash(token), resource]);
     if (oauth.rows[0]) {
       const row = oauth.rows[0];
       return { id: `oauth:${row.id}`, label: 'ChatGPT Web', type: 'oauth', scopes: row.scopes || [], colaborador_id: row.colaborador_id, usuario: row.usuario };
     }
+    // A chave manual antiga é só dos calendários.
+    if (resource !== MCP_RESOURCE_URL) return null;
     const found = await query('SELECT id, label FROM calendar_mcp_keys WHERE key_hash=$1 AND revoked_at IS NULL LIMIT 1', [keyHash(token)]);
     const key = found.rows[0] || null;
     if (key) await query('UPDATE calendar_mcp_keys SET last_used_at=now() WHERE id=$1', [key.id]);
@@ -492,11 +515,11 @@ export function registerCalendarMcp(app, deps) {
     throw new Error(`Ferramenta desconhecida: ${name}`);
   }
 
-  app.get('/.well-known/oauth-protected-resource', (_req, res) => {
+  for (const [resource, { metadata, scopes }] of Object.entries(RESOURCES)) app.get(metadata, (_req, res) => {
     res.json({
-      resource: MCP_RESOURCE_URL,
+      resource,
       authorization_servers: [OAUTH_ISSUER],
-      scopes_supported: OAUTH_SCOPES,
+      scopes_supported: scopes,
       resource_documentation: `${PUBLIC_ORIGIN}/#config`
     });
   });
@@ -511,7 +534,7 @@ export function registerCalendarMcp(app, deps) {
       grant_types_supported: ['authorization_code', 'refresh_token'],
       token_endpoint_auth_methods_supported: ['none'],
       code_challenge_methods_supported: ['S256'],
-      scopes_supported: OAUTH_SCOPES
+      scopes_supported: Object.values(RESOURCES).flatMap(item => item.scopes)
     });
   });
 
@@ -545,12 +568,12 @@ export function registerCalendarMcp(app, deps) {
     const challenge = String(input.code_challenge || '');
     if (input.response_type !== 'code') throw new Error('response_type inválido.');
     if (input.code_challenge_method !== 'S256' || !challenge) throw new Error('PKCE S256 é obrigatório.');
-    if (resource !== MCP_RESOURCE_URL) throw new Error('Recurso OAuth inválido.');
+    if (!Object.hasOwn(RESOURCES, resource)) throw new Error('Recurso OAuth inválido.');
     const client = await query('SELECT redirect_uris FROM calendar_mcp_oauth_clients WHERE client_id=$1 LIMIT 1', [clientId]);
     if (!client.rows[0] || !(client.rows[0].redirect_uris || []).includes(redirectUri) || !safeChatGptRedirect(redirectUri)) {
       throw new Error('Cliente ou callback OAuth inválido.');
     }
-    const scopes = scopesFrom(input.scope);
+    const scopes = scopesFrom(input.scope, resource);
     return { clientId, redirectUri, resource, challenge, scopes, state: String(input.state || '') };
   }
 
@@ -567,10 +590,11 @@ export function registerCalendarMcp(app, deps) {
       resource: request.resource, code_challenge: request.challenge, code_challenge_method: 'S256',
       scope: request.scopes.join(' '), state: request.state
     }).replace(/</g, '\\u003c');
+    const about = RESOURCES[request.resource];
     res.set('X-Frame-Options', 'DENY');
     res.set('Cache-Control', 'no-store');
-    res.type('html').send(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Conectar LEME Calendários e Studio</title><style>
-      :root{color-scheme:dark}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b1622;color:#fff;font-family:Inter,system-ui,sans-serif}.card{width:min(560px,calc(100% - 40px));background:#132334;border:1px solid #29445f;border-radius:20px;padding:32px;box-shadow:0 24px 80px #0008}.brand{color:#79bff0;font-weight:800;letter-spacing:.08em;text-transform:uppercase;font-size:12px}h1{margin:10px 0 8px;font-size:28px}.muted{color:#b9cee0;line-height:1.55}.permissions{margin:24px 0;padding:18px;background:#0d1b29;border-radius:14px}.permissions strong{display:block;margin-bottom:10px}.permissions li{margin:8px 0;color:#d9e8f4}.notice{font-size:13px;color:#9fb7ca}.actions{display:flex;gap:12px;margin-top:24px}.btn{border:0;border-radius:12px;padding:13px 18px;font-weight:800;cursor:pointer}.primary{background:#2698d4;color:#fff}.secondary{background:#24394d;color:#fff}.btn:disabled{opacity:.45;cursor:not-allowed}.error{color:#ff9b9b;margin-top:14px;min-height:20px}a{color:#79bff0}</style></head><body><main class="card"><div class="brand">LEME Marketing Médico</div><h1>Conectar calendários e Studio ao ChatGPT</h1><p class="muted">O ChatGPT solicita acesso somente à área editorial e à pré-produção de PSDs.</p><div class="permissions"><strong>Permissões solicitadas</strong><ul><li>Consultar calendários, publicações e responsáveis</li><li>Consultar identidades e referências visuais</li><li>Criar e editar conteúdos editoriais</li><li>Enviar instruções declarativas para a fila de PSDs</li><li>Acompanhar geração e solicitar reprocessamento</li></ul></div><p class="notice">Senhas, contatos, financeiro, CRM e credenciais dos clientes permanecem inacessíveis. O ChatGPT não envia código executável às estações.</p><div class="actions"><button id="approve" class="btn primary">Autorizar acesso</button><button class="btn secondary" onclick="window.close()">Cancelar</button></div><div id="status" class="error"></div></main><script>
+    res.type('html').send(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${about.page}</title><style>
+      :root{color-scheme:dark}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b1622;color:#fff;font-family:Inter,system-ui,sans-serif}.card{width:min(560px,calc(100% - 40px));background:#132334;border:1px solid #29445f;border-radius:20px;padding:32px;box-shadow:0 24px 80px #0008}.brand{color:#79bff0;font-weight:800;letter-spacing:.08em;text-transform:uppercase;font-size:12px}h1{margin:10px 0 8px;font-size:28px}.muted{color:#b9cee0;line-height:1.55}.permissions{margin:24px 0;padding:18px;background:#0d1b29;border-radius:14px}.permissions strong{display:block;margin-bottom:10px}.permissions li{margin:8px 0;color:#d9e8f4}.notice{font-size:13px;color:#9fb7ca}.actions{display:flex;gap:12px;margin-top:24px}.btn{border:0;border-radius:12px;padding:13px 18px;font-weight:800;cursor:pointer}.primary{background:#2698d4;color:#fff}.secondary{background:#24394d;color:#fff}.btn:disabled{opacity:.45;cursor:not-allowed}.error{color:#ff9b9b;margin-top:14px;min-height:20px}a{color:#79bff0}</style></head><body><main class="card"><div class="brand">LEME Marketing Médico</div><h1>${about.title}</h1><p class="muted">${about.intro}</p><div class="permissions"><strong>Permissões solicitadas</strong><ul>${about.permissions.map(item => `<li>${item}</li>`).join('')}</ul></div><p class="notice">${about.notice}</p><div class="actions"><button id="approve" class="btn primary">Autorizar acesso</button><button class="btn secondary" onclick="window.close()">Cancelar</button></div><div id="status" class="error"></div></main><script>
       const oauth=${payload};const button=document.getElementById('approve');const status=document.getElementById('status');let session=null;try{session=JSON.parse(localStorage.getItem('lemeflow_session_v1')||'null')}catch{}if(!session?.token){button.disabled=true;status.innerHTML='Entre primeiro no <a href="/" target="_blank">Sistema LEME</a> em outra aba e depois recarregue esta página.'}button.onclick=async()=>{button.disabled=true;status.textContent='Autorizando…';try{const response=await fetch('/oauth/authorize/approve',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+session.token},body:JSON.stringify(oauth)});const data=await response.json();if(!response.ok)throw new Error(data.error_description||data.error||'Falha ao autorizar.');location.href=data.redirect}catch(error){status.textContent=error.message;button.disabled=false}};
     </script></body></html>`);
   });
@@ -620,7 +644,7 @@ export function registerCalendarMcp(app, deps) {
     const grantType = String(req.body?.grant_type || '');
     const clientId = String(req.body?.client_id || '');
     const resource = String(req.body?.resource || '');
-    if (resource !== MCP_RESOURCE_URL) return res.status(400).json({ error: 'invalid_target', error_description: 'Recurso OAuth inválido.' });
+    if (!Object.hasOwn(RESOURCES, resource)) return res.status(400).json({ error: 'invalid_target', error_description: 'Recurso OAuth inválido.' });
     if (grantType === 'authorization_code') {
       const code = await query(`SELECT * FROM calendar_mcp_oauth_codes
         WHERE code_hash=$1 AND client_id=$2 AND redirect_uri=$3 AND resource=$4
@@ -666,15 +690,16 @@ export function registerCalendarMcp(app, deps) {
     res.json({ ok: true, revoked: result.rowCount });
   });
 
-  app.options('/mcp/calendar', (_req, res) => res.status(204).end());
-  app.all('/mcp/calendar', async (req, res) => {
+  function mountMcp({ path, resource, serverInfo, instructions, tools, callTool }) {
+  app.options(path, (_req, res) => res.status(204).end());
+  app.all(path, async (req, res) => {
     if (req.method !== 'POST') return res.status(405).set('Allow', 'POST, OPTIONS').json(rpcError(null, -32000, 'Use POST para este endpoint MCP.'));
-    const key = await authenticate(req);
+    const key = await authenticate(req, resource);
     if (!key) {
-      const challenge = oauthChallenge();
+      const challenge = oauthChallenge(resource);
       res.set('WWW-Authenticate', challenge);
       return res.status(401).json({
-        ...rpcError(req.body?.id, -32001, 'Conecte sua conta do Sistema LEME para usar os calendários.'),
+        ...rpcError(req.body?.id, -32001, RESOURCES[resource].denied),
         _meta: { 'mcp/www_authenticate': [challenge] }
       });
     }
@@ -685,12 +710,12 @@ export function registerCalendarMcp(app, deps) {
       return res.json(jsonRpc(message.id, {
         protocolVersion: MCP_PROTOCOL_VERSION,
         capabilities: { tools: { listChanged: false } },
-        serverInfo: MCP_SERVER_INFO,
-        instructions: 'Acesso restrito aos calendários editoriais da LEME. Nunca fornece senhas, contatos, tokens, pastas privadas ou demais dados cadastrais.'
+        serverInfo,
+        instructions
       }));
     }
     if (message.method === 'ping') return res.json(jsonRpc(message.id, {}));
-    if (message.method === 'tools/list') return res.json(jsonRpc(message.id, { tools: TOOLS }));
+    if (message.method === 'tools/list') return res.json(jsonRpc(message.id, { tools }));
     if (message.method === 'tools/call') {
       const toolName = String(message.params?.name || '');
       try {
@@ -707,4 +732,11 @@ export function registerCalendarMcp(app, deps) {
     }
     return res.status(400).json(rpcError(message.id, -32601, `Método MCP não suportado: ${message.method || 'vazio'}`));
   });
+  }
+
+  mountMcp({
+    path: '/mcp/calendar', resource: MCP_RESOURCE_URL, serverInfo: MCP_SERVER_INFO, tools: TOOLS, callTool,
+    instructions: 'Acesso restrito aos calendários editoriais da LEME. Nunca fornece senhas, contatos, tokens, pastas privadas ou demais dados cadastrais.'
+  });
+  return { mountMcp };
 }

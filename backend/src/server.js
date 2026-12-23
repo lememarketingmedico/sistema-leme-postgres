@@ -20,7 +20,8 @@ import { registerStudioCloud } from './studio-cloud.js';
 import { registerLemeChat, askOpenAi } from './leme-chat.js';
 import { registerMonthlyReports } from './monthly-reports.js';
 import { explainGoogleError } from './google-errors.js';
-import { registerGoogleBusiness } from './google-business.js';
+import { originalText, registerGoogleBusiness } from './google-business.js';
+import { registerGoogleBusinessMcp } from './google-business-mcp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1166,7 +1167,7 @@ app.get('/api/system-health', async (_req, res) => {
   `);
   const sessions = await query(`SELECT COUNT(*)::int AS ativas FROM user_sessions WHERE revoked_at IS NULL AND expires_at > now()`);
   res.json(ok({
-    version: '112.70.0',
+    version: '112.71.0',
     banco: dbSize.rows[0],
     tabelas: tables.rows,
     sessoes_ativas: sessions.rows[0]?.ativas || 0,
@@ -2394,7 +2395,7 @@ async function googleBusinessReviewsSnapshotForClient(clientId,startDate,endDate
       unanswered_reviews:reviews.filter(review=>!review.reviewReply).length,
       star_distribution:distribution,
       sample:reviews.slice(0,20).map(review=>({
-        review_id:review.reviewId||'',star_rating:googleBusinessStarNumber(review.starRating),comment:String(review.comment||'').slice(0,1200),
+        review_id:review.reviewId||'',star_rating:googleBusinessStarNumber(review.starRating),comment:originalText(review.comment).slice(0,1200),
         create_time:review.createTime||'',update_time:review.updateTime||'',has_reply:Boolean(review.reviewReply),reply_time:review.reviewReply?.updateTime||''
       })),
       fetched_at:nowIso()
@@ -3215,9 +3216,8 @@ async function processLocalRadarJob(jobId){
   }
 }
 
-app.post('/api/local-radar/scan/start',async(req,res)=>{
+async function startLocalRadarJob(input={}){
   await ensureLocalRadarTables();
-  const input=asJson(req.body);
   const clientId=String(input.client_id||'');
   let cfg=null;
   if(clientId) cfg=await radarGetConfig(clientId);
@@ -3245,10 +3245,11 @@ app.post('/api/local-radar/scan/start',async(req,res)=>{
     [jobId,clientId||null,source,JSON.stringify(jobInput),grid,radius,keyword,includeCompetitors,grid*grid,JSON.stringify([])]
   );
 
-  const row=await localRadarJobRow(jobId);
-  res.status(202).json(ok({job:await publicLocalRadarJob(row)}));
   setTimeout(()=>processLocalRadarJob(jobId).catch(console.error),0);
-});
+  return publicLocalRadarJob(await localRadarJobRow(jobId));
+}
+
+app.post('/api/local-radar/scan/start',async(req,res)=>res.status(202).json(ok({job:await startLocalRadarJob(asJson(req.body))})));
 
 app.get('/api/local-radar/scan/jobs/:jobId',async(req,res)=>{
   await ensureLocalRadarTables();
@@ -3987,7 +3988,7 @@ setTimeout(()=>runLocalRadarMonthlyAutomation().catch(console.error),20000);
 setInterval(()=>runLocalRadarMonthlyAutomation().catch(console.error),30*60*1000);
 
 // Página Google Business (avaliações, postagens, fotos e perfil): google-business.js
-registerGoogleBusiness(app, {
+const googleBusiness = registerGoogleBusiness(app, {
   query, upload, rateLimit, askAi: askOpenAi, ensureLocalRadarTables,
   googleJson: googleBusinessAuthorizedJson, locationName: googleBusinessLocationName, listLocations: googleBusinessListLocations,
   profileSnapshot: googleBusinessProfileSnapshotForClient, connectionState: googleBusinessConnectionState, publicOrigin: googleBusinessPublicOrigin
@@ -4002,13 +4003,25 @@ const monthlyReports = registerMonthlyReports(app, {
   radarRunScan, localRadarCanonicalizeScan, localRadarBuildMonthlySnapshot, fetchLocalRadarStaticMap, localRadarStaticMapPoint, radarAddRatings
 });
 
-registerCalendarMcp(app, {
+const { mountMcp } = registerCalendarMcp(app, {
   query,
   upsertPublicacao,
   upsertCliente,
   upsertLemeProfile,
   broadcastRealtime,
   queueCalendarMonth
+});
+
+registerGoogleBusinessMcp({
+  mountMcp, query, google: googleBusiness, performance: googleBusinessFetchPerformance, findPlaces: radarFindPlaces, placesKey: LOCAL_RADAR_GOOGLE_KEY,
+  radar: {
+    config: radarGetConfig, start: startLocalRadarJob,
+    job: async id => publicLocalRadarJob(await localRadarJobRow(id)),
+    async withRatings(scan) {
+      const clean = await localRadarCanonicalizeScan(scan);
+      return { ...clean, competitors: await radarAddRatings(clean.competitors, clean.id) };
+    }
+  }
 });
 
 registerLemeStudio(app, {
@@ -4177,4 +4190,4 @@ await repairCrudWrapperRows();
 await repairPlaintextPasswords();
 await repairPlaintextClientSecrets();
 await seedIfEmpty();
-app.listen(PORT, () => console.log(`Sistema LEME v112.70.0 rodando na porta ${PORT} com LEME Studio`));
+app.listen(PORT, () => console.log(`Sistema LEME v112.71.0 rodando na porta ${PORT} com LEME Studio`));

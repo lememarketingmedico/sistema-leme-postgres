@@ -88,3 +88,14 @@ As tabelas são criadas ao iniciar. Nenhuma variável nova é obrigatória. `N8N
 - As avaliações são conferidas sozinhas a cada 6 horas.
 - **Precisa ativar a Google My Business API** no Google Cloud, no mesmo projeto das outras. Sem ela, avaliações, postagens e fotos não abrem, e a página mostra o botão para ativar.
 - As tabelas `google_business_reviews`, `google_business_actions` e `google_business_images` são criadas no primeiro uso. Nenhuma variável nova. `PUBLIC_APP_URL` precisa ser o endereço público do sistema, porque é dele que o Google busca a imagem das postagens.
+
+## V112.71
+
+- **Google Business no ChatGPT**: conexão MCP nova em `/mcp/google-business`, separada da dos calendários. O ChatGPT lê perfil, avaliações, postagens, fotos e insights, consulta e roda o Local Radar e compara com concorrentes. Só leitura: publicar continua só na tela do sistema.
+  - Para conectar: **Configurações**, bloco **MCP do Google Business**. Usa o login do colaborador, sem chave manual.
+  - Das avaliações sai só o primeiro nome de quem avaliou.
+  - Local Radar pelo ChatGPT: uma análise igual das últimas 24 horas é reaproveitada, e o limite é de 20 novas por dia, porque cada uma usa consultas pagas do Google Maps.
+  - Concorrentes: dados públicos do Google Maps (`GOOGLE_MAPS_BACKEND_KEY`). Insights e postagens deles não são públicos.
+- Avaliações: a tradução em inglês que o Google junta ao texto não aparece mais, nem nos relatórios. "Só estrelas, sem texto" virou uma etiqueta cinza ao lado da data.
+- Menu: **Google Business** sem o destaque de fundo; o logo e o número de pendentes continuam.
+- Nenhuma variável nova.

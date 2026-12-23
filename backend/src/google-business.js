@@ -15,6 +15,13 @@ const ACCOUNT_PROBLEMS = ['api_disabled', 'quota', 'quota_zero', 'scope', 'expir
 const bad = (message, status = 400) => { throw Object.assign(new Error(message), { status }); };
 const text = value => String(value ?? '').trim();
 
+// O Google junta a tradução em inglês ao texto original. Só o original interessa.
+export function originalText(value) {
+  const full = text(value), tag = /\((?:Translated by Google|Traduzido pelo Google)\)/i;
+  const original = full.match(/^\((?:Translated by|Traduzido pelo) Google\)[\s\S]*?\((?:Original|Texto original)\)\s*([\s\S]*)$/i);
+  return text(original ? original[1] : full.search(tag) > 0 ? full.slice(0, full.search(tag)) : full.replace(tag, ''));
+}
+
 export function normalizeReview(raw = {}) {
   const reply = raw.reviewReply;
   return {
@@ -22,11 +29,11 @@ export function normalizeReview(raw = {}) {
     author: raw.reviewer?.isAnonymous ? 'Pessoa anônima' : text(raw.reviewer?.displayName) || 'Usuário do Google',
     photo: /^https:\/\//.test(raw.reviewer?.profilePhotoUrl || '') ? raw.reviewer.profilePhotoUrl : '',
     stars: STARS[raw.starRating] || 0,
-    comment: text(raw.comment),
+    comment: originalText(raw.comment),
     created_at: raw.createTime || raw.updateTime || '',
     updated_at: raw.updateTime || raw.createTime || '',
     images: (raw.reviewMediaItems || []).map(item => item?.thumbnailUrl || item?.googleUrl || '').filter(url => /^https:\/\//.test(url)).slice(0, 6),
-    reply: reply ? { comment: text(reply.comment), updated_at: reply.updateTime || '', state: text(reply.reviewReplyState), violation: text(reply.policyViolation) } : null
+    reply: reply ? { comment: originalText(reply.comment), updated_at: reply.updateTime || '', state: text(reply.reviewReplyState), violation: text(reply.policyViolation) } : null
   };
 }
 
@@ -229,6 +236,16 @@ export function registerGoogleBusiness(app, deps) {
   // Se o cliente trocou de perfil, o que está guardado é de outra empresa e não pode aparecer.
   const cached = async client => (await query('SELECT * FROM google_business_reviews WHERE client_id=$1 AND location_name=$2', [client.id, client.location])).rows[0] || null;
 
+  async function readReviews(client, refresh) {
+    let row = await cached(client), failure = null;
+    const age = row?.synced_at ? now() - new Date(row.synced_at).getTime() : Infinity;
+    if (refresh || age > FRESH_MS || row?.error) {
+      try { await syncReviews(client); } catch (error) { failure = problem(error); }
+      row = await cached(client);
+    }
+    return { average: row?.average === null || row?.average === undefined ? null : Number(row.average), total: Number(row?.total || 0), unanswered: Number(row?.unanswered || 0), partial: Boolean(row?.partial), synced_at: row?.synced_at || null, problem: failure, reviews: row?.reviews || [] };
+  }
+
   // Só colaboradores com login: a chave do N8N não publica nada no perfil de ninguém.
   app.use('/api/google-business', (req, res, next) => req.auth?.type === 'session' ? next() : res.status(403).json({ ok: false, error: 'Esta ação exige o login de um colaborador.' }));
 
@@ -238,39 +255,33 @@ export function registerGoogleBusiness(app, deps) {
     res.json(ok({ unanswered: row.total }));
   });
 
-  app.get('/api/google-business/overview', async (_req, res) => {
+  async function listClients() {
     await ensureTables();
-    const connection = await connectionState();
     const rows = (await query(`SELECT c.registro_id,c.nome_cliente,c.especialidade,c.data->>'logo_url' AS logo_url,r.gbp_account_name,r.gbp_location_name,r.gbp_location_title,
         g.average,g.total,g.unanswered,g.partial,g.error,g.error_kind,g.synced_at
       FROM clientes c LEFT JOIN local_radar_configs r ON r.client_id=c.registro_id
       LEFT JOIN google_business_reviews g ON g.client_id=c.registro_id AND g.location_name=r.gbp_location_name
       WHERE COALESCE(c.status,'Ativo') <> 'Encerrado' ORDER BY lower(c.nome_cliente)`)).rows;
-    res.json(ok({
-      connection: { state: connection.state, message: connection.message || '', account_email: connection.account_email || '' },
-      clients: rows.map(row => ({
-        id: row.registro_id, name: row.nome_cliente || 'Cliente', specialty: row.especialidade || '',
-        linked: Boolean(row.gbp_location_name && row.gbp_account_name), title: row.gbp_location_title || '',
-        average: row.average === null || row.average === undefined ? null : Number(row.average), total: Number(row.total || 0), unanswered: Number(row.unanswered || 0), partial: Boolean(row.partial),
-        synced_at: row.synced_at || null, error: row.error || '', error_kind: row.error_kind || ''
-      }))
+    return rows.map(row => ({
+      id: row.registro_id, name: row.nome_cliente || 'Cliente', specialty: row.especialidade || '',
+      linked: Boolean(row.gbp_location_name && row.gbp_account_name), title: row.gbp_location_title || '',
+      average: row.average === null || row.average === undefined ? null : Number(row.average), total: Number(row.total || 0), unanswered: Number(row.unanswered || 0), partial: Boolean(row.partial),
+      synced_at: row.synced_at || null, error: row.error || '', error_kind: row.error_kind || ''
     }));
+  }
+  app.get('/api/google-business/overview', async (_req, res) => {
+    const connection = await connectionState();
+    res.json(ok({ connection: { state: connection.state, message: connection.message || '', account_email: connection.account_email || '' }, clients: await listClients() }));
   });
 
   app.get('/api/google-business/clients/:clientId/reviews', async (req, res) => {
     const client = await clientProfile(req.params.clientId);
-    let row = await cached(client), failure = null;
-    const age = row?.synced_at ? now() - new Date(row.synced_at).getTime() : Infinity;
-    if (req.query.refresh === '1' || age > FRESH_MS || row?.error) {
-      try { await syncReviews(client); } catch (error) { failure = problem(error); }
-      row = await cached(client);
-    }
+    const data = await readReviews(client, req.query.refresh === '1');
     const authors = (await query("SELECT DISTINCT ON (target) target,action,author,created_at FROM google_business_actions WHERE client_id=$1 AND action IN ('reply','reply_delete') ORDER BY target,created_at DESC", [client.id])).rows;
     const by = new Map(authors.filter(item => item.action === 'reply').map(item => [item.target, item]));
     res.json(ok({
-      title: client.title, average: row?.average === null || row?.average === undefined ? null : Number(row.average), total: Number(row?.total || 0), unanswered: Number(row?.unanswered || 0),
-      partial: Boolean(row?.partial), synced_at: row?.synced_at || null, problem: failure,
-      reviews: (row?.reviews || []).map(review => review.reply && by.has(review.id) ? { ...review, reply: { ...review.reply, by: by.get(review.id).author } } : review)
+      ...data, title: client.title,
+      reviews: data.reviews.map(review => review.reply && by.has(review.id) ? { ...review, reply: { ...review.reply, by: by.get(review.id).author } } : review)
     }));
   });
 
@@ -309,12 +320,15 @@ export function registerGoogleBusiness(app, deps) {
   });
 
   // ---------- Postagens ----------
+  async function readPosts(client, pageToken = '') {
+    const url = new URL(`${API}${client.parent}/localPosts`); url.searchParams.set('pageSize', '50');
+    if (text(pageToken)) url.searchParams.set('pageToken', text(pageToken));
+    const page = await googleJson(url);
+    return { posts: (page.localPosts || []).map(normalizePost), next: text(page.nextPageToken) };
+  }
   app.get('/api/google-business/clients/:clientId/posts', async (req, res) => {
     const client = await clientProfile(req.params.clientId);
-    const url = new URL(`${API}${client.parent}/localPosts`); url.searchParams.set('pageSize', '50');
-    if (text(req.query.page)) url.searchParams.set('pageToken', text(req.query.page));
-    const page = await googleJson(url);
-    res.json(ok({ title: client.title, posts: (page.localPosts || []).map(normalizePost), next: text(page.nextPageToken) }));
+    res.json(ok({ title: client.title, ...await readPosts(client, req.query.page) }));
   });
 
   async function imageFor(req, client, imageId) {
@@ -378,12 +392,12 @@ export function registerGoogleBusiness(app, deps) {
   });
 
   const normalizePhoto = raw => ({ id: String(raw.name || '').split('/').pop(), url: [raw.thumbnailUrl, raw.googleUrl].find(url => /^https:\/\//.test(url || '')) || '', full: /^https:\/\//.test(raw.googleUrl || '') ? raw.googleUrl : '', category: raw.locationAssociation?.category || '', format: raw.mediaFormat || 'PHOTO', created_at: raw.createTime || '', views: Number(raw.insights?.viewCount || 0) });
-  app.get('/api/google-business/clients/:clientId/photos', async (req, res) => {
-    const client = await clientProfile(req.params.clientId);
+  async function readPhotos(client) {
     const url = new URL(`${API}${client.parent}/media`); url.searchParams.set('pageSize', '100');
     const page = await googleJson(url);
-    res.json(ok({ photos: (page.mediaItems || []).map(normalizePhoto), total: Number(page.totalMediaItemCount || page.mediaItems?.length || 0) }));
-  });
+    return { photos: (page.mediaItems || []).map(normalizePhoto), total: Number(page.totalMediaItemCount || page.mediaItems?.length || 0) };
+  }
+  app.get('/api/google-business/clients/:clientId/photos', async (req, res) => res.json(ok(await readPhotos(await clientProfile(req.params.clientId)))));
   app.post('/api/google-business/clients/:clientId/photos', async (req, res) => {
     const client = await clientProfile(req.params.clientId), category = text(req.body?.category) || 'ADDITIONAL';
     if (!PHOTO_CATEGORIES.includes(category)) bad('Escolha o tipo da foto.');
@@ -401,15 +415,16 @@ export function registerGoogleBusiness(app, deps) {
   });
 
   // ---------- Perfil ----------
-  app.get('/api/google-business/clients/:clientId/profile', async (req, res) => {
-    const client = await clientProfile(req.params.clientId), profile = await profileSnapshot(client.id), row = await cached(client);
+  async function readProfile(client) {
+    const profile = await profileSnapshot(client.id), row = await cached(client);
     const placeId = text(profile.metadata?.placeId || client.place_id), given = text(profile.metadata?.newReviewUri);
-    res.json(ok({
+    return {
       profile, checklist: profile.available ? profileChecklist(profile, { average: row?.average ?? null, total: Number(row?.total || 0), unanswered: Number(row?.unanswered || 0), reviewsKnown: Boolean(row?.synced_at) }) : null,
       review_link: /^https:\/\//.test(given) ? given : placeId ? `https://search.google.com/local/writereview?placeid=${encodeURIComponent(placeId)}` : '',
       maps_link: /^https:\/\//.test(profile.metadata?.mapsUri || '') ? profile.metadata.mapsUri : ''
-    }));
-  });
+    };
+  }
+  app.get('/api/google-business/clients/:clientId/profile', async (req, res) => res.json(ok(await readProfile(await clientProfile(req.params.clientId)))));
 
   app.put('/api/google-business/clients/:clientId/profile', async (req, res) => {
     const client = await clientProfile(req.params.clientId, { required: false }), wanted = text(req.body?.location_name);
@@ -453,5 +468,5 @@ export function registerGoogleBusiness(app, deps) {
     setTimeout(() => syncDue().catch(console.error), 2 * 60_000).unref();
     setInterval(() => syncDue().catch(console.error), 30 * 60_000).unref();
   }
-  return { syncDue };
+  return { syncDue, listClients, clientProfile, readReviews, readPosts, readPhotos, readProfile };
 }

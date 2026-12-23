@@ -142,9 +142,9 @@
       </div>`;
     return `<article class="gbp-review" id="gbp_review_${a(item.id)}">
       <header><span class="gbp-avatar" aria-hidden="true">${e(item.author.charAt(0).toUpperCase())}</span>
-        <div><strong>${e(item.author)}</strong><small>${stars(item.stars)} ${day(item.created_at)}${item.updated_at && day(item.updated_at) !== day(item.created_at) ? ', editada em ' + day(item.updated_at) : ''}</small></div>
+        <div><strong>${e(item.author)}</strong><small>${stars(item.stars)} ${day(item.created_at)}${item.updated_at && day(item.updated_at) !== day(item.created_at) ? ', editada em ' + day(item.updated_at) : ''}${item.comment ? '' : '<span class="gbp-note">Só estrelas, sem texto</span>'}</small></div>
         ${item.reply && item.reply.state !== 'REJECTED' ? '<span class="gbp-chip ok">Respondida</span>' : '<span class="gbp-chip bad">Sem resposta</span>'}</header>
-      ${item.comment ? `<p class="gbp-comment">${e(item.comment)}</p>` : '<p class="gbp-comment muted">Só deu as estrelas, sem texto.</p>'}
+      ${item.comment ? `<p class="gbp-comment">${e(item.comment)}</p>` : ''}
       ${item.images?.length ? `<div class="gbp-review-images">${item.images.map(url => `<img src="${a(url)}" alt="Foto enviada na avaliação" loading="lazy" referrerpolicy="no-referrer">`).join('')}</div>` : ''}
       ${item.reply && !editing ? `<div class="gbp-reply"><div><strong>${e(title)}</strong>${state}<small>${day(item.reply.updated_at)}${item.reply.by ? `, enviada pelo sistema por ${e(item.reply.by)}` : ''}</small></div><p>${e(item.reply.comment)}</p>
         <div class="gbp-actions"><button class="btn small secondary" data-gbp="reply-open" data-id="${a(item.id)}">Editar</button><button class="btn small ghost" data-gbp="reply-delete" data-id="${a(item.id)}" ${busy ? 'disabled' : ''}>Excluir resposta</button></div></div>` : ''}

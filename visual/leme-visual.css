@@ -106,8 +106,6 @@ small{ color:var(--muted) !important; }
 .workspace-tab:hover{ transform:none !important; background:var(--surface-2) !important; box-shadow:none !important; }
 .workspace-tab.active{ background:transparent !important; border-bottom-color:var(--acento) !important; color:var(--text) !important; }
 .workspace-tab-label{ font-size:13px !important; font-weight:500 !important; }
-.nav button[onclick="go('google-business')"]{ background:rgba(66,133,244,.13) !important; border:1px solid rgba(123,170,247,.3) !important; color:#fff !important; }
-.nav button[onclick="go('google-business')"]:hover,.nav button[onclick="go('google-business')"].active{ background:rgba(66,133,244,.26) !important; }
 .nav button[onclick="go('google-business')"]::before{ flex-basis:20px !important; width:20px !important; height:20px !important; margin-left:-1px !important; background:url(/assets/google-business.svg) center/contain no-repeat !important; -webkit-mask:none !important; mask:none !important; }
 .gbp-nav-badge{ margin-left:auto; flex:0 0 auto; margin-right:-4px; min-width:12px; padding:1px 6px; border-radius:99px; background:#c93a3a; color:#fff; font-size:12px; font-weight:600; line-height:18px; text-align:center; }
 .gbp-nav-badge[hidden]{ display:none !important; }
