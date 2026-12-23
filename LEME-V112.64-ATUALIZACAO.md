@@ -154,3 +154,10 @@ As tabelas são criadas ao iniciar. Nenhuma variável nova é obrigatória. `N8N
 - **Mapa do Google** de verdade, antes e agora, lado a lado. Sem a imagem, sai o quadro de posições.
 - **Mês a mês**: aparições, contatos e o trabalho feito na mesma régua de meses.
 - **Texto inteiro**: o que o ChatGPT escreve tem limite por campo (`INTERNAL_LIMITS`). Se passar, a ferramenta recusa e pede uma frase menor, em vez de cortar.
+
+## V112.78 — Cartão das demandas no calendário
+
+- **Volta do cartão anterior**: status em uma faixa colorida embaixo, formato em etiqueta com contorno e fundo na cor do status, no escuro e no claro.
+- **Dias do mês vizinho**: o número fica apagado, mas a demanda continua legível.
+- **Celular**: colunas mais largas, para o formato e o status caberem inteiros.
+- Só aparência (`visual/leme-visual.css`). Clicar, arrastar e selecionar continuam iguais.

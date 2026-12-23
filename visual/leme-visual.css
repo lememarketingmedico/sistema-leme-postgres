@@ -210,10 +210,32 @@ label{ font-weight:500 !important; color:var(--muted) !important; }
 .calendar-add{ background:transparent !important; border:1px solid transparent !important; color:var(--muted) !important; border-radius:8px !important; box-shadow:none !important; }
 .calendar-cell:hover .calendar-add{ border-color:var(--line-forte) !important; }
 .calendar-add:hover{ background:var(--acento-forte) !important; color:#fff !important; }
-.calendar-cell .cal-post{ padding:9px 10px !important; border-radius:10px !important; background:color-mix(in srgb,var(--st,var(--st-ideia)) var(--tinta-2),var(--surface)) !important; border:1px solid color-mix(in srgb,var(--st,var(--st-ideia)) 38%,transparent) !important; color:var(--text) !important; box-shadow:none !important; transition:border-color .16s ease !important; }
-.calendar-cell .cal-post:hover{ border-color:var(--st,var(--st-ideia)) !important; }
-.calendar-cell .cal-post strong{ color:var(--text) !important; font-size:13px !important; font-weight:600 !important; line-height:1.35 !important; }
+/* Cartão da demanda: fundo e borda na cor do status, formato em etiqueta e o status na faixa de baixo. */
+.calendar-cell .cal-post,.calendar-cell .cal-post[class]{ position:relative !important; overflow:hidden !important; padding:11px 11px 36px !important; border-radius:13px !important; background:var(--cartao) !important; border:1px solid var(--borda) !important; color:var(--text) !important; box-shadow:var(--sombra) !important; transition:border-color .16s ease,box-shadow .16s ease !important; }
+.calendar-cell .cal-post{ --faixa:#dfe5ea; --faixa-texto:#3f4d5a; --cartao:#f3f5f7; --borda:#c6cfd8; --sombra:0 3px 10px rgba(20,41,58,.07); }
+.calendar-cell .cal-post.status-em-andamento{ --faixa:#f4d35e; --faixa-texto:#533d00; --cartao:#fff6d6; --borda:#e5bf45; }
+.calendar-cell .cal-post.status-concluidos{ --faixa:#9566b6; --faixa-texto:#fff; --cartao:#f5ecfa; --borda:#bf93da; }
+.calendar-cell .cal-post.status-publicado{ --faixa:#2f8a60; --faixa-texto:#fff; --cartao:#e6f5ec; --borda:#6fbf90; }
+body.dark-theme .calendar-cell .cal-post{ --faixa:#3a4b5b; --faixa-texto:#eef4f9; --cartao:#182737; --borda:#4a6075; --sombra:0 8px 20px rgba(0,0,0,.2); }
+body.dark-theme .calendar-cell .cal-post.status-em-andamento{ --faixa:#d3a033; --faixa-texto:#1f1600; --cartao:#2b2718; --borda:#c4932b; }
+body.dark-theme .calendar-cell .cal-post.status-concluidos{ --faixa:#9a6abb; --faixa-texto:#fff; --cartao:#261c35; --borda:#a274c2; }
+body.dark-theme .calendar-cell .cal-post.status-publicado{ --faixa:#38966a; --faixa-texto:#fff; --cartao:#163222; --borda:#55ad7b; }
+.calendar-cell .cal-post:hover{ box-shadow:0 0 0 1px var(--borda) !important; }
+.calendar-cell .cal-post.selected{ box-shadow:0 0 0 4px var(--halo) !important; outline-color:var(--foco) !important; }
+.calendar-cell .cal-post strong{ color:var(--text) !important; font-size:13px !important; font-weight:700 !important; line-height:1.35 !important; margin-bottom:0 !important; }
+body.dark-theme .calendar-cell .cal-post strong{ color:#fff !important; }
 .calendar-cell .cal-post small{ color:var(--muted) !important; }
+.calendar-cell .cal-post .status-chip{ position:absolute !important; inset:auto 0 0 !important; display:flex !important; align-items:center !important; justify-content:center !important; width:auto !important; min-height:25px !important; padding:3px 8px !important; border:0 !important; border-radius:0 !important; background:var(--faixa) !important; color:var(--faixa-texto) !important; font-size:12px !important; font-weight:700 !important; line-height:1.2 !important; }
+.calendar-cell .cal-post .format-chip{ padding:4px 9px !important; font-size:11px !important; font-weight:700 !important; line-height:1.2 !important; background:var(--f1,#e3e8ec) !important; border:1px solid var(--f2,#82909d) !important; color:var(--f3,#354656) !important; }
+.format-post-unico{ --f1:#d3f0e1; --f2:#38996c; --f3:#145b3d; }.format-carrossel{ --f1:#d3e9f8; --f2:#438fc4; --f3:#174f76; }.format-reels{ --f1:#f7d7e8; --f2:#c25592; --f3:#78214f; }.format-stories{ --f1:#f9dadb; --f2:#c84f53; --f3:#7b2024; }
+body.dark-theme .format-outro{ --f1:#34434f; --f2:#8fa2b2; --f3:#e6eef4; }
+body.dark-theme .format-post-unico{ --f1:#174f3a; --f2:#4fc28b; --f3:#c9f5df; }body.dark-theme .format-carrossel{ --f1:#184a6c; --f2:#61b4ec; --f3:#d6efff; }body.dark-theme .format-reels{ --f1:#6b2a4c; --f2:#e17db7; --f3:#ffdcef; }body.dark-theme .format-stories{ --f1:#6b2b2e; --f2:#e87579; --f3:#ffdfe0; }
+/* Dia de outro mês: o número e o fundo recuam, mas a demanda continua legível. */
+.calendar-cell.muted{ opacity:1 !important; background:var(--fds) !important; }
+.calendar-cell.muted .cell-top{ opacity:.5 !important; }
+.calendar-cell.muted .cal-post:not(.is-dragging){ opacity:.74 !important; }
+/* Celular: colunas um pouco mais largas, para o formato e o status caberem inteiros. */
+@media (max-width:760px){ .calendar-grid{ min-width:860px !important; } .calendar-cell .cal-post,.calendar-cell .cal-post[class]{ padding:9px 8px 33px !important; } .calendar-cell .cal-post .status-chip{ padding:3px 4px !important; font-size:11.5px !important; white-space:nowrap !important; } .calendar-cell .cal-post .format-chip{ padding:4px 8px !important; } }
 .calendar-context-menu{ background:var(--surface-2) !important; border-color:var(--line-forte) !important; border-radius:12px !important; }
 .calendar-context-menu button{ color:var(--text) !important; }
 .calendar-context-menu button:hover{ background:var(--surface-4) !important; }
@@ -285,12 +307,7 @@ label{ font-weight:500 !important; color:var(--muted) !important; }
 .switch-toggle.active span{ transform:translateX(16px) !important; }
 .btn:disabled,.btn.disabled{ background:transparent !important; border:1px dashed var(--line-forte) !important; color:var(--muted) !important; opacity:.8 !important; }
 .calendar-title h2{ margin:0 !important; }
-.calendar-cell .cal-post,.calendar-cell .cal-post[class]{ padding-bottom:9px !important; overflow:hidden !important; }
-.calendar-cell .cal-post .status-chip{ position:static !important; width:auto !important; border-radius:999px !important; padding:3px 8px !important; font-size:11.5px !important; justify-content:center !important; }
 .format-chip{ font-size:11.5px !important; padding:3px 8px !important; }
-/* No calendário a etiqueta é cheia e o cartão continua suave. */
-.calendar-cell .cal-post .status-chip{ background:var(--st,var(--st-ideia)) !important; border-color:transparent !important; color:#0b1620 !important; }
-.calendar-cell .cal-post .format-chip{ background:var(--fm,#8fa2b2) !important; border-color:transparent !important; color:#0b1620 !important; font-weight:600 !important; }
 .calendar-context-menu button:disabled{ color:var(--muted) !important; background:transparent !important; cursor:not-allowed; }
 .tabs button:disabled{ background:transparent !important; border-color:transparent !important; opacity:.45 !important; }
 .client-page-tabs button{ padding:8px 11px !important; font-size:13.5px !important; }
