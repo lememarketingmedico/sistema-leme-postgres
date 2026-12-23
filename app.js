@@ -10376,7 +10376,7 @@ function renderConfigPage() {
       <div class="client-form-section full" style="margin-bottom:22px;">
         <div class="client-section-title">
           <span>MCP do Google Business</span>
-          <small>O ChatGPT analisa perfil, avaliações, postagens, fotos, insights, Local Radar e concorrentes. Ele não publica nem altera nada.</small>
+          <small>O ChatGPT analisa perfil, avaliações, postagens, fotos, insights, Local Radar e concorrentes, aponta o que falta fazer e gera o PDF com sugestões de resposta. Ele não publica nada no Google.</small>
         </div>
         <div class="client-section-grid">
           <label>Endpoint MCP

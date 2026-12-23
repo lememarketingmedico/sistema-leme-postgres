@@ -99,3 +99,14 @@ As tabelas são criadas ao iniciar. Nenhuma variável nova é obrigatória. `N8N
 - Avaliações: a tradução em inglês que o Google junta ao texto não aparece mais, nem nos relatórios. "Só estrelas, sem texto" virou uma etiqueta cinza ao lado da data.
 - Menu: **Google Business** sem o destaque de fundo; o logo e o número de pendentes continuam.
 - Nenhuma variável nova.
+
+## V112.72
+
+- **ChatGPT aponta o que falta fazer** (`get_pending_actions`): avaliações sem resposta, críticas, postagens paradas, perfil incompleto, fotos e Local Radar, por prioridade. De um cliente ou de todos.
+- **PDF com sugestões de resposta** (`create_reply_suggestions_pdf`): o ChatGPT escreve, o sistema monta o PDF com a identidade da LEME e devolve um link para baixar. O texto da avaliação vem sempre do sistema.
+  - Usa o mesmo fluxo do N8N que já converte os relatórios em PDF. Nada mudou no N8N.
+  - O link abre sem login, tem endereço impossível de adivinhar e vence em 30 dias.
+  - O sistema recusa sugestão que cite a agência, dê a entender que a pessoa foi atendida ou tenha link, telefone ou hashtag.
+- As sugestões aparecem na página **Google Business**, no botão **Responder**, para publicar depois que o cliente aprovar.
+- Se o plugin já estava conectado, clique em **Refresh** nele, no ChatGPT, para aparecerem as funções novas.
+- Tabelas novas, criadas no primeiro uso: `google_business_suggestions` e `google_business_documents`.

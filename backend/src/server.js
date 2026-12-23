@@ -1167,7 +1167,7 @@ app.get('/api/system-health', async (_req, res) => {
   `);
   const sessions = await query(`SELECT COUNT(*)::int AS ativas FROM user_sessions WHERE revoked_at IS NULL AND expires_at > now()`);
   res.json(ok({
-    version: '112.71.0',
+    version: '112.72.0',
     banco: dbSize.rows[0],
     tabelas: tables.rows,
     sessoes_ativas: sessions.rows[0]?.ativas || 0,
@@ -4014,6 +4014,7 @@ const { mountMcp } = registerCalendarMcp(app, {
 
 registerGoogleBusinessMcp({
   mountMcp, query, google: googleBusiness, performance: googleBusinessFetchPerformance, findPlaces: radarFindPlaces, placesKey: LOCAL_RADAR_GOOGLE_KEY,
+  renderPdf: (html, clientId) => monthlyReports.renderPdf({ html, key: 'respostas|' + clientId, client_id: clientId, competence: localRadarClosedCompetenceKey() }, 60000),
   radar: {
     config: radarGetConfig, start: startLocalRadarJob,
     job: async id => publicLocalRadarJob(await localRadarJobRow(id)),
@@ -4190,4 +4191,4 @@ await repairCrudWrapperRows();
 await repairPlaintextPasswords();
 await repairPlaintextClientSecrets();
 await seedIfEmpty();
-app.listen(PORT, () => console.log(`Sistema LEME v112.71.0 rodando na porta ${PORT} com LEME Studio`));
+app.listen(PORT, () => console.log(`Sistema LEME v112.72.0 rodando na porta ${PORT} com LEME Studio`));

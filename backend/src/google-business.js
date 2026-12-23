@@ -171,6 +171,8 @@ export function registerGoogleBusiness(app, deps) {
       await query("CREATE TABLE IF NOT EXISTS google_business_actions (id bigserial PRIMARY KEY, client_id text NOT NULL REFERENCES clientes(registro_id) ON DELETE CASCADE, action text NOT NULL, target text NOT NULL DEFAULT '', content text NOT NULL DEFAULT '', author text NOT NULL DEFAULT '', created_at timestamptz NOT NULL DEFAULT now())");
       await query('CREATE INDEX IF NOT EXISTS idx_google_business_actions_client ON google_business_actions(client_id, created_at DESC)');
       await query("CREATE TABLE IF NOT EXISTS google_business_images (id text PRIMARY KEY, client_id text NOT NULL REFERENCES clientes(registro_id) ON DELETE CASCADE, mime text NOT NULL, content bytea NOT NULL, created_at timestamptz NOT NULL DEFAULT now())");
+      await query("CREATE TABLE IF NOT EXISTS google_business_suggestions (client_id text NOT NULL REFERENCES clientes(registro_id) ON DELETE CASCADE, review_id text NOT NULL, content text NOT NULL, created_by text NOT NULL DEFAULT '', created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (client_id, review_id))");
+      await query("CREATE TABLE IF NOT EXISTS google_business_documents (id text PRIMARY KEY, client_id text NOT NULL REFERENCES clientes(registro_id) ON DELETE CASCADE, file_name text NOT NULL, content bytea NOT NULL, created_by text NOT NULL DEFAULT '', created_at timestamptz NOT NULL DEFAULT now())");
     })().catch(error => { ready = null; throw error; });
     return ready;
   }
@@ -279,9 +281,13 @@ export function registerGoogleBusiness(app, deps) {
     const data = await readReviews(client, req.query.refresh === '1');
     const authors = (await query("SELECT DISTINCT ON (target) target,action,author,created_at FROM google_business_actions WHERE client_id=$1 AND action IN ('reply','reply_delete') ORDER BY target,created_at DESC", [client.id])).rows;
     const by = new Map(authors.filter(item => item.action === 'reply').map(item => [item.target, item]));
+    const drafts = new Map((await query('SELECT review_id,content,created_at FROM google_business_suggestions WHERE client_id=$1', [client.id])).rows.map(item => [item.review_id, { text: item.content, created_at: item.created_at }]));
     res.json(ok({
       ...data, title: client.title,
-      reviews: data.reviews.map(review => review.reply && by.has(review.id) ? { ...review, reply: { ...review.reply, by: by.get(review.id).author } } : review)
+      reviews: data.reviews.map(review => ({
+        ...review, ...(review.reply && by.has(review.id) ? { reply: { ...review.reply, by: by.get(review.id).author } } : {}),
+        ...(needsReply(review) && drafts.has(review.id) ? { suggestion: drafts.get(review.id) } : {})
+      }))
     }));
   });
 
@@ -296,6 +302,7 @@ export function registerGoogleBusiness(app, deps) {
     const client = await clientProfile(req.params.clientId), reviewId = itemId(req.params.reviewId), body = replyBody(req.body?.comment);
     const saved = await post(`${API}${client.parent}/reviews/${reviewId}/reply`, body, 'PUT').catch(error => explain(error, 'Esta avaliação não existe mais no Google. Atualize a lista.'));
     await record(client.id, 'reply', reviewId, body.comment, author(req));
+    await query('DELETE FROM google_business_suggestions WHERE client_id=$1 AND review_id=$2', [client.id, reviewId]);
     const result = await changeReply(client, reviewId, { comment: text(saved.comment) || body.comment, updated_at: saved.updateTime || new Date(now()).toISOString(), state: text(saved.reviewReplyState), violation: text(saved.policyViolation) });
     if (result.review) result.review = { ...result.review, reply: { ...result.review.reply, by: author(req) } };
     res.json(ok(result));
@@ -317,6 +324,29 @@ export function registerGoogleBusiness(app, deps) {
     const first = /^(Pessoa anônima|Usuário do Google)$/.test(review.author) ? '' : review.author.split(/\s+/)[0];
     const answer = await askAi({ instructions: REPLY_RULES, input: JSON.stringify({ perfil: client.title, especialidade: client.specialty, primeiro_nome: first, estrelas: review.stars, avaliacao: review.comment.slice(0, 4000) || '(sem texto, só as estrelas)', pedido_da_equipe: text(req.body?.hint).slice(0, 300) }) });
     res.json(ok({ text: answer }));
+  });
+
+  // Sugestões feitas no ChatGPT: vão no PDF do cliente e esperam na tela de resposta. Nada é publicado.
+  const DOCUMENT_DAYS = 30;
+  async function saveDocument(client, fileName, content, who) {
+    await query(`DELETE FROM google_business_documents WHERE created_at < now() - interval '${DOCUMENT_DAYS} days'`);
+    const id = crypto.randomBytes(24).toString('hex');
+    await query('INSERT INTO google_business_documents (id,client_id,file_name,content,created_by) VALUES ($1,$2,$3,$4,$5)', [id, client.id, fileName, content, who]);
+    return { path: `/google-business-pdf/${id}.pdf`, days: DOCUMENT_DAYS };
+  }
+  async function saveSuggestions(client, items, who) {
+    for (const item of items) await query(`INSERT INTO google_business_suggestions (client_id,review_id,content,created_by) VALUES ($1,$2,$3,$4)
+      ON CONFLICT (client_id,review_id) DO UPDATE SET content=$3,created_by=$4,created_at=now()`, [client.id, item.id, item.reply, who]);
+  }
+  // Abre direto do link que o ChatGPT mostra, sem login. O endereço não pode ser adivinhado e vence.
+  app.get('/google-business-pdf/:file', async (req, res) => {
+    const id = (text(req.params.file).match(/^([a-f0-9]{48})\.pdf$/) || [])[1];
+    await ensureTables();
+    const row = id && (await query(`SELECT file_name,content FROM google_business_documents WHERE id=$1 AND created_at > now() - interval '${DOCUMENT_DAYS} days'`, [id])).rows[0];
+    if (!row) return res.status(404).type('text').send('Este PDF não existe ou o link venceu. Peça um novo no ChatGPT.');
+    res.attachment(row.file_name); res.type('application/pdf');
+    res.setHeader('X-Robots-Tag', 'noindex'); res.setHeader('Referrer-Policy', 'no-referrer'); res.setHeader('Cache-Control', 'private, no-store');
+    return res.send(row.content);
   });
 
   // ---------- Postagens ----------
@@ -468,5 +498,5 @@ export function registerGoogleBusiness(app, deps) {
     setTimeout(() => syncDue().catch(console.error), 2 * 60_000).unref();
     setInterval(() => syncDue().catch(console.error), 30 * 60_000).unref();
   }
-  return { syncDue, listClients, clientProfile, readReviews, readPosts, readPhotos, readProfile };
+  return { syncDue, listClients, clientProfile, readReviews, readPosts, readPhotos, readProfile, saveDocument, saveSuggestions };
 }

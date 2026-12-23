@@ -301,6 +301,32 @@ export function buildReportHtml({ client = {}, competence = '', sources = {}, pr
   return `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>${esc('Relatório - ' + clientName)}</title><style>${CSS}</style></head><body>${cover ? coverPage(clientName, label, keys, starts) : ''}${html}</body></html>`;
 }
 
+// Avaliações sem resposta com a sugestão de cada uma, para o cliente aprovar.
+// O tamanho dos textos varia muito, então aqui a página quebra sozinha e o cabeçalho se repete.
+export function buildRepliesHtml({ clientName = 'Cliente', average = null, total = 0, unanswered = 0, items = [], date = '' }) {
+  const star = '<svg viewBox="0 0 24 24"><path d="m12 2 3 6.500 7 .8-5.200 4.800 1.400 7L12 17.600 5.800 21.100l1.400-7L2 9.300l7-.8z"/></svg>';
+  const stars = count => `<span class="stars">${[1, 2, 3, 4, 5].map(index => index <= count ? star : star.replace('<svg', '<svg class="off"')).join('')}</span>`;
+  const critical = items.filter(item => item.stars && item.stars <= 3), good = items.filter(item => !critical.includes(item));
+  let number = 0;
+  const card = item => `<tr><td><article class="reply-card${item.stars && item.stars <= 3 ? ' care' : ''}"><b class="n">${number += 1}</b><div><header><strong>${esc(item.author)}</strong>${stars(item.stars)}<span>${esc(item.date)}</span></header>${item.text ? `<p class="said">${esc(item.text)}</p>` : '<p class="said none">Só estrelas, sem texto</p>'}<div class="answer"><small>Sugestão de resposta</small><p>${esc(item.reply)}</p></div></div></article></td></tr>`;
+  const group = (title, note, entries) => entries.length ? `<tr class="group"><td><h2>${title}</h2><p>${note}</p></td></tr>${entries.map(card).join('')}` : '';
+  const kpis = [['Nota média', average ? format(average, 1) : '—'], ['Avaliações no perfil', num(total)], ['Sem resposta', num(unanswered)], ['Neste documento', num(items.length)]];
+  return `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>${esc('Respostas - ' + clientName)}</title><style>${CSS}${REPLIES_CSS}</style></head><body class="google_business replies"><table><thead><tr><td><div class="mast"><span class="icon">${CHANNELS.google_business.icon}</span><div class="heading"><h1>Respostas às avaliações</h1><p>Sugestões para o seu perfil no Google</p></div><div class="who"><img src="${LOGO}" alt="LEME"><b>${esc(clientName)}</b><span>${esc(date)}</span></div></div></td></tr></thead><tfoot><tr><td><div class="foot-space"></div></td></tr></tfoot><tbody>
+<tr><td><div class="kpis">${kpis.map(([label, value]) => `<div class="kpi"><small>${label}</small><strong>${value}</strong></div>`).join('')}</div><div class="how"><h3>Como aprovar</h3><p>Leia cada sugestão e nos diga quais podemos publicar. Se quiser mudar alguma, é só citar o número. A resposta aparece no Google com o nome do seu perfil.</p><p>Os textos não confirmam que a pessoa foi atendida, por causa do sigilo médico.</p></div></td></tr>
+${group('Merecem mais atenção', 'Avaliações de 3 estrelas ou menos.', critical)}${group(critical.length ? 'Demais avaliações' : 'Avaliações', 'Responder mostra cuidado para quem está pesquisando.', good)}</tbody></table><footer><span>LEME Marketing Médico</span><span>${esc(clientName)}</span></footer></body></html>`;
+}
+
+const REPLIES_CSS = `
+.replies table{width:210mm;border-collapse:collapse;table-layout:fixed}.replies td{padding:0 44px}.replies thead td{padding:0 0 18px}.replies .foot-space{height:50px}
+.replies tr{break-inside:avoid}.replies .group{break-after:avoid}.replies>footer{position:fixed;left:0;right:0;bottom:0;background:#fff}
+.replies .kpi strong{margin-bottom:0}.how{margin-top:12px;padding:14px 18px;border-radius:15px;background:#eaf2fd}.how h3{font-size:12.5px;font-weight:800;margin-bottom:3px}.how p{font-size:11px;color:#2c4456}
+.group h2{font-size:16px;font-weight:800;letter-spacing:-.3px;margin-top:20px}.group p{color:#5d7282;margin-bottom:10px}
+.reply-card{display:flex;gap:14px;padding:15px 18px;margin-bottom:11px;border:1px solid #dfe8ed;border-radius:15px}.reply-card>div{flex:1;min-width:0}.reply-card .n{flex:none;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;background:#1a73e8;color:#fff;font-size:11px;font-weight:800}.care .n{background:#c2412f}
+.reply-card header{display:flex;flex-wrap:wrap;align-items:center;gap:3px 10px;min-height:26px}.reply-card header strong{font-size:13px;font-weight:800}.reply-card header>span:last-child{color:#5d7282;font-size:10.5px}
+.stars{display:inline-flex;gap:1px}.stars svg{width:13px;height:13px;fill:#f2a60c}.stars .off{fill:#d5dfe5}
+.said{font-size:11.5px;line-height:1.55;margin-top:4px;white-space:pre-wrap;overflow-wrap:anywhere}.said.none{display:inline-block;padding:2px 9px;border-radius:6px;background:#eef2f5;color:#5d7282;font-size:10.5px}
+.answer{margin-top:11px;padding:11px 14px;border-radius:12px;background:#eef8f2}.answer small{font-size:10px;font-weight:800;color:#0b6b48}.answer p{font-size:11.5px;line-height:1.55;margin-top:2px;white-space:pre-wrap;overflow-wrap:anywhere}`;
+
 const CSS = `@font-face{font-family:Manrope;src:url(${FONT}) format('woff2');font-weight:400 800}
 @page{size:A4 portrait;margin:0}*{box-sizing:border-box;margin:0;padding:0}
 html,body{font-family:Manrope,Arial,sans-serif;color:#10283a;background:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact}

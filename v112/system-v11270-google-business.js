@@ -127,14 +127,17 @@
       return !term || normalize(`${item.author} ${item.comment}`).includes(term);
     });
   }
+  // O que está no campo: o que a pessoa digitou, a sugestão feita no ChatGPT ou a resposta publicada.
+  const draftOf = (id, item = findReview(id)) => gb.drafts[id] ?? item?.suggestion?.text ?? item?.reply?.comment ?? '';
   function reviewCard(item) {
-    const editing = gb.openReply === item.id, draft = gb.drafts[item.id] ?? item.reply?.comment ?? '', busy = gb.busy.endsWith(`:${item.id}`);
+    const editing = gb.openReply === item.id, draft = draftOf(item.id, item), busy = gb.busy.endsWith(`:${item.id}`);
     const state = item.reply?.state === 'PENDING' ? '<span class="gbp-chip wait">Em análise no Google</span>' : item.reply?.state === 'REJECTED' ? '<span class="gbp-chip bad">Recusada pelo Google</span>' : '';
     const title = client()?.title || client()?.name || '';
     const composer = `
       <div class="gbp-composer">
         <label for="gbp_reply_${a(item.id)}">${item.reply ? 'Editar resposta' : 'Resposta'} de ${e(title)}</label>
         <textarea class="textarea" id="gbp_reply_${a(item.id)}" data-gbp-draft="${a(item.id)}" rows="4" placeholder="Escreva como se fosse o próprio cliente falando." ${busy ? 'disabled' : ''}>${e(draft)}</textarea>
+        ${item.suggestion ? `<p><span class="gbp-note">Sugestão feita no ChatGPT em ${day(item.suggestion.created_at)}</span></p>` : ''}
         ${gb.confirmReply === item.id ? `
           <div class="gbp-confirm"><strong>Publicar no Google agora?</strong><p>Vai aparecer para todos como <b>Resposta do proprietário</b>, em nome de <b>${e(title)}</b>.</p>${warnings(replyWarnings(draft))}${failure()}
             <div class="gbp-actions"><button class="btn" data-gbp="reply-send" data-id="${a(item.id)}" ${busy ? 'disabled' : ''}>${busy ? 'Publicando...' : 'Publicar agora'}</button><button class="btn secondary" data-gbp="reply-back" ${busy ? 'disabled' : ''}>Voltar e editar</button></div></div>` : `
@@ -142,7 +145,7 @@
       </div>`;
     return `<article class="gbp-review" id="gbp_review_${a(item.id)}">
       <header><span class="gbp-avatar" aria-hidden="true">${e(item.author.charAt(0).toUpperCase())}</span>
-        <div><strong>${e(item.author)}</strong><small>${stars(item.stars)} ${day(item.created_at)}${item.updated_at && day(item.updated_at) !== day(item.created_at) ? ', editada em ' + day(item.updated_at) : ''}${item.comment ? '' : '<span class="gbp-note">Só estrelas, sem texto</span>'}</small></div>
+        <div><strong>${e(item.author)}</strong><small>${stars(item.stars)} ${day(item.created_at)}${item.updated_at && day(item.updated_at) !== day(item.created_at) ? ', editada em ' + day(item.updated_at) : ''}${item.comment ? '' : '<span class="gbp-note">Só estrelas, sem texto</span>'}${item.suggestion ? '<span class="gbp-note">Tem sugestão pronta</span>' : ''}</small></div>
         ${item.reply && item.reply.state !== 'REJECTED' ? '<span class="gbp-chip ok">Respondida</span>' : '<span class="gbp-chip bad">Sem resposta</span>'}</header>
       ${item.comment ? `<p class="gbp-comment">${e(item.comment)}</p>` : ''}
       ${item.images?.length ? `<div class="gbp-review-images">${item.images.map(url => `<img src="${a(url)}" alt="Foto enviada na avaliação" loading="lazy" referrerpolicy="no-referrer">`).join('')}</div>` : ''}
@@ -437,10 +440,10 @@
     'reply-open': ({ id }) => { gb.openReply = id; gb.confirmReply = ''; paint(); document.getElementById(`gbp_reply_${id}`)?.focus(); },
     'reply-cancel': ({ id }) => { delete gb.drafts[id]; gb.openReply = ''; gb.confirmReply = ''; paint(); },
     'reply-back': () => { gb.confirmReply = ''; paint(); },
-    'reply-confirm': ({ id }) => { if (!String(gb.drafts[id] ?? findReview(id)?.reply?.comment ?? '').trim()) return toast('Escreva a resposta antes de publicar.'); gb.confirmReply = id; gb.failure = ''; paint(); },
+    'reply-confirm': ({ id }) => { if (!draftOf(id).trim()) return toast('Escreva a resposta antes de publicar.'); gb.confirmReply = id; gb.failure = ''; paint(); },
     'reply-ai': ({ id }) => run(`ai:${id}`, async () => { gb.drafts[id] = (await send(`${base()}/reviews/${encodeURIComponent(id)}/suggest`, 'POST')).text; toast('Sugestão pronta. Confira antes de publicar.'); }),
     'reply-send': ({ id }) => { const clientId = gb.clientId; return run(`reply:${id}`, async () => {
-      const result = await send(`${base(clientId)}/reviews/${encodeURIComponent(id)}/reply`, 'PUT', { comment: gb.drafts[id] ?? findReview(id)?.reply?.comment });
+      const result = await send(`${base(clientId)}/reviews/${encodeURIComponent(id)}/reply`, 'PUT', { comment: draftOf(id) });
       applyReply(clientId, result.review); delete gb.drafts[id]; gb.openReply = ''; gb.confirmReply = '';
       toast('Resposta enviada ao Google em nome do cliente.');
     }); },

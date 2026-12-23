@@ -26,8 +26,8 @@ const RESOURCES = {
   },
   [GOOGLE_MCP_URL]: {
     scopes: ['google-business:read'], metadata: '/.well-known/oauth-protected-resource/mcp/google-business', denied: 'Conecte sua conta do Sistema LEME para analisar o Google Business.',
-    page: 'Conectar LEME Google Business', title: 'Conectar o Google Business ao ChatGPT', intro: 'O ChatGPT poderá analisar os perfis do Google dos clientes. Ele não publica nem altera nada.',
-    permissions: ['Ler perfil, avaliações, postagens, fotos e insights', 'Ler as análises do Local Radar e rodar uma nova', 'Comparar com concorrentes, usando dados públicos do Google'],
+    page: 'Conectar LEME Google Business', title: 'Conectar o Google Business ao ChatGPT', intro: 'O ChatGPT poderá analisar os perfis do Google dos clientes. Ele não publica nem altera nada no Google.',
+    permissions: ['Ler perfil, avaliações, postagens, fotos e insights', 'Ler as análises do Local Radar e rodar uma nova', 'Comparar com concorrentes, usando dados públicos do Google', 'Guardar sugestões de resposta e gerar o PDF para o cliente'],
     notice: 'Responder avaliação, postar ou trocar foto continua só no Sistema LEME. Senhas, financeiro, CRM e contatos internos permanecem inacessíveis.'
   }
 };
