@@ -1,0 +1,36 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { reportDecision, reportWindow, sectionState, splitSections } from './monthly-reports.js';
+
+const config = { enabled: true, report_day: 6, report_time: '10:00' };
+const s = (...states) => Object.fromEntries(['instagram', 'google_business', 'local_radar', 'site_analytics'].map((key, i) => [key, { state: states[i], reason: 'motivo' }]));
+const decide = (day, sections, extra = {}) => reportDecision({ day, time: '10:00', config: { ...config, ...extra }, sections });
+
+test('fonte sem acesso não segura o envio', () => {
+  assert.equal(decide(6, s('ready', 'not_connected', 'not_connected', 'off')), 'send');
+});
+test('fonte conectada que falta espera até o prazo e depois sai sem ela', () => {
+  const sections = s('ready', 'failed', 'ready', 'waiting');
+  assert.equal(decide(6, sections), 'waiting');
+  assert.equal(decide(9, sections), 'waiting');
+  assert.equal(decide(10, sections), 'send');
+  assert.deepEqual(splitSections(sections).missing.map(item => item.key), ['google_business', 'site_analytics']);
+});
+test('cliente sem nenhum dado não recebe PDF vazio', () => {
+  assert.equal(decide(12, s('not_connected', 'not_connected', 'not_connected', 'not_connected')), 'empty');
+  assert.equal(decide(12, s('failed', 'not_connected', 'not_connected', 'off')), 'empty');
+});
+test('só envia dentro da janela e com o automático ligado', () => {
+  const ready = s('ready', 'ready', 'ready', 'ready');
+  assert.equal(decide(5, ready), 'out_of_window');
+  assert.equal(decide(16, ready), 'out_of_window');
+  assert.equal(decide(6, ready, { enabled: false }), 'off');
+  assert.equal(reportDecision({ day: 6, time: '09:59', config, sections: ready }), 'out_of_window');
+  assert.deepEqual(reportWindow(28), { start: 28, deadline: 28, end: 28 });
+});
+test('situação da fonte', () => {
+  assert.equal(sectionState({ selected: false, available: true, connected: true }), 'off');
+  assert.equal(sectionState({ selected: true, available: true, connected: false }), 'ready');
+  assert.equal(sectionState({ selected: true, available: false, connected: false, status: 'failed' }), 'not_connected');
+  assert.equal(sectionState({ selected: true, available: false, connected: true, status: 'failed' }), 'failed');
+});

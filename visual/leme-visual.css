@@ -90,6 +90,7 @@ small{ color:var(--muted) !important; }
 .nav button[onclick="go('gravacoes')"]{--ico:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2.500' y='6' width='13' height='12' rx='2.500'/%3E%3Cpath d='m15.500 11 6-3.500v9l-6-3.500'/%3E%3C/svg%3E")}
 .nav button[onclick="go('prompts')"]{--ico:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 12a8.500 8.500 0 0 1-12.500 7.500L3 21l1.500-5.500A8.500 8.500 0 1 1 21 12Z'/%3E%3C/svg%3E")}
 .nav button[onclick="go('trafego')"]{--ico:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 17 9 11l4 4 8-8M15 7h6v6'/%3E%3C/svg%3E")}
+.nav button[onclick="go('relatorios-mes')"]{--ico:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14 3H6v18h12V7zM14 3v4h4M9 17v-3M12 17v-6M15 17v-2'/%3E%3C/svg%3E")}
 .nav button[onclick="go('financeiro')"]{--ico:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='6' width='18' height='13' rx='2.500'/%3E%3Cpath d='M3 10.500h18M16 15h2'/%3E%3C/svg%3E")}
 .nav button[onclick="go('crm')"]{--ico:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4h18l-7 8.500V19l-4 2v-8.500L3 4Z'/%3E%3C/svg%3E")}
 .sidebar-ai-link{--ico:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3l2 6.500 6.500 2.500-6.500 2.500L12 21l-2-6.500L3.500 12 10 9.500 12 3Z'/%3E%3C/svg%3E")}
@@ -361,4 +362,25 @@ pre{ background:var(--surface-2) !important; border:1px solid var(--line) !impor
 .nav button{ white-space:normal !important; gap:8px !important; padding-inline:8px !important; }
 }
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{ animation-duration:.01ms !important; transition-duration:.01ms !important; scroll-behavior:auto !important; }}
+
+/* ---------- Relatório completo ---------- */
+.integrated-source{ background:var(--surface-2) !important; border-color:var(--line) !important; }
+.integrated-source.disabled{ opacity:1 !important; background:transparent !important; }
+.integrated-source.disabled strong{ color:var(--muted) !important; }
+.integrated-source p{ font-size:12px !important; }
+.integrated-source small{ font-size:12px !important; font-weight:600 !important; color:var(--muted) !important; }
+.integrated-source.ready small{ color:var(--ok-texto) !important; }
+.integrated-source.failed small,.integrated-source.failed em{ color:var(--perigo-texto) !important; }
+.integrated-source em{ font-size:12px !important; color:var(--muted) !important; }
+.integrated-checks label{ background:var(--surface-2) !important; border-color:var(--line) !important; }
+.integrated-note{ font-size:12px !important; }
+.integrated-hero-badge{ background:var(--surface-3) !important; border-color:var(--line) !important; }
+.integrated-hero-badge span,.integrated-readiness{ font-size:12px !important; }
+.integrated-hero-badge span{ color:var(--muted) !important; }
+.integrated-readiness{ font-weight:600 !important; }
+.integrated-readiness.ready{ color:var(--ok-texto) !important; background:var(--surface-3) !important; }
+.integrated-readiness.waiting{ color:var(--text) !important; background:var(--surface-3) !important; }
+.monthly-report-status.ready strong{ color:var(--ok-texto) !important; }
+.monthly-report-status.waiting strong{ color:var(--text) !important; }
+.monthly-report-status.failed strong{ color:var(--perigo-texto) !important; }
 }

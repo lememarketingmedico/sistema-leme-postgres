@@ -1,0 +1,34 @@
+# Sistema LEME V112.64 — Relatório completo do mês
+
+## Regra
+
+Entra no relatório o que o cliente tem conectado. O que não está conectado fica de fora e não impede o envio.
+Fonte conectada que ainda não chegou é esperada até o prazo. Passado o prazo, o relatório sai com o que existe e a legenda avisa o que faltou.
+
+## Calendário
+
+| Quando | O que acontece |
+| --- | --- |
+| Todo dia, 07:15 | N8N guarda o histórico de seguidores |
+| Dias 3 a 10, 10h | N8N fecha o Instagram de quem ainda falta. Do dia 8 em diante aceita número incompleto, com aviso |
+| A cada 30 minutos | O sistema coleta o que falta de site, Local Radar e Google |
+| Dia do relatório (padrão 6) | Sai o relatório de quem já tem tudo |
+| Até o dia 10 (padrão) | Sai o restante, com o que existir |
+
+## No sistema
+
+- Página **Relatórios do mês**: situação de cada cliente e de cada fonte.
+- **Coletar novamente**: refaz uma fonte. No Instagram, atualiza os números e não envia PDF individual.
+- **Gerar com o que já tem**: não espera o prazo.
+- Na primeira inicialização, o envio automático é ligado uma única vez para todos os clientes ativos, com todas as seções. Depois disso vale o que estiver marcado em cada cliente.
+- Coleta incompleta não apaga números completos já guardados.
+- Falha clara é tentada de novo. Envio sem confirmação do WhatsApp não é repetido sozinho, para não duplicar no grupo.
+
+## Fluxos do N8N
+
+Já publicados no N8N com o nome de versão V112.64: Instagram, Relatório Integrado e Local Radar.
+O histórico de versões do N8N permite voltar à anterior. Os arquivos `.json` antigos deste repositório **não** têm essas correções: não importe por cima.
+
+## Deploy
+
+As tabelas são criadas ao iniciar. Nenhuma variável nova é obrigatória. `N8N_API_KEY` e `N8N_LEME_SECRET` continuam as mesmas.

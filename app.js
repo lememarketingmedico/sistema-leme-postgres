@@ -240,6 +240,7 @@ let state = {
   clientIntegrations: {},
   siteAnalytics: {},
   integratedReports: {},
+  monthlyReports: { competence: '', loading: false, loaded: false, clients: [], error: '' },
   dashboardNotes: { loaded: false, loading: false, items: [] },
   metaAssets: { loaded: false, loading: false, configured: false, items: [], error: '' },
   studio: {
@@ -396,6 +397,7 @@ function workspaceTabTitle(tab) {
   if (view === 'publicacoes-hoje') return 'Publicações do dia';
   if (view === 'colaboradores') return 'Colaboradores';
   if (view === 'trafego') return 'Tráfego pago';
+  if (view === 'relatorios-mes') return 'Relatórios do mês';
   if (view === 'crm') return 'CRM de Prospecção';
   if (view === 'config') return 'Configurações';
 
@@ -3669,6 +3671,7 @@ function appShell(content) {
     ['gravacoes', 'Gravações'],
     ['prompts', 'Prompts'],
     ['trafego', 'Tráfego pago'],
+    ['relatorios-mes', 'Relatórios do mês'],
     ['financeiro', 'Finanças'],
     ['crm', 'CRM de Prospecção']
   ];
@@ -3797,6 +3800,7 @@ function render(options = {}) {
     if (state.view === 'colaboradores') content = renderCollaboratorsPage();
     if (state.view === 'colaborador') content = renderCollaboratorPage();
     if (state.view === 'trafego') content = renderPaidTrafficPage();
+    if (state.view === 'relatorios-mes') content = renderMonthlyReportsPage();
     if (state.view === 'financeiro') content = renderFinancePage();
     if (state.view === 'ia-leme') content = renderLemeChatPage();
     if (state.view === 'studio') content = renderLemeStudioPage();
@@ -7269,8 +7273,8 @@ function getIntegratedReportBucket(clientId = '') {
   const id = String(clientId || '');
   if (!state.integratedReports[id]) {
     state.integratedReports[id] = {
-      competence: integratedDefaultCompetence(), loading: false, loaded: false,
-      config: null, availability: {}, reports: [], ready: false, missing: [], error: ''
+      competence: integratedDefaultCompetence(), loading: false, loaded: false, clientId: id,
+      config: null, availability: {}, reports: [], ready: false, canSend: false, missing: [], error: ''
     };
   }
   return state.integratedReports[id];
@@ -7288,7 +7292,7 @@ async function loadIntegratedReport(clientId, options = {}) {
     const response = await fetchApiJson(`/api/clients/${encodeURIComponent(id)}/integrated-report?competence=${encodeURIComponent(bucket.competence)}`);
     Object.assign(bucket, {
       loading: false, loaded: true, config: response.config || {}, availability: response.availability || {},
-      reports: response.reports || [], ready: Boolean(response.ready), missing: response.missing || [], error: ''
+      reports: response.reports || [], ready: Boolean(response.ready), canSend: Boolean(response.can_send), missing: response.missing || [], error: ''
     });
   } catch (error) {
     Object.assign(bucket, { loading: false, loaded: true, error: error.message || String(error) });
@@ -7296,13 +7300,38 @@ async function loadIntegratedReport(clientId, options = {}) {
   if (state.view === 'cliente' && state.selectedClientId === id && state.clientTab === 'integrado') render({ skipAutoSync: true });
 }
 
+const INTEGRATED_STATE_LABELS = { ready: 'Pronto', waiting: 'Aguardando coleta', failed: 'Falhou, vai tentar de novo', not_connected: 'Sem acesso, fica de fora', off: 'Não incluído' };
+const INTEGRATED_STATE_CLASS = { ready: 'ready', waiting: 'waiting', failed: 'failed', not_connected: 'disabled', off: 'disabled' };
+
 function integratedSourceCard(key, title, description, bucket) {
   const source = bucket.availability?.[key] || {};
-  const selected = source.selected !== false;
-  const available = Boolean(source.available);
-  const stateClass = !selected ? 'disabled' : (available ? 'ready' : 'waiting');
-  const label = !selected ? 'Não incluído' : (available ? 'Dados prontos' : 'Aguardando dados');
-  return `<article class="integrated-source ${stateClass}"><div><span class="integrated-source-dot"></span><strong>${escapeHtml(title)}</strong></div><p>${escapeHtml(description)}</p><small>${escapeHtml(label)}</small>${selected && !available && source.reason ? `<em>${escapeHtml(source.reason)}</em>` : ''}</article>`;
+  const sourceState = source.state || 'waiting';
+  const label = source.running ? 'Coletando agora...' : INTEGRATED_STATE_LABELS[sourceState];
+  const detail = source.reason || source.warning || '';
+  const canCollect = bucket.loaded && !source.running && ['ready', 'waiting', 'failed'].includes(sourceState);
+  return `<article class="integrated-source ${INTEGRATED_STATE_CLASS[sourceState]}"><div><span class="integrated-source-dot"></span><strong>${escapeHtml(title)}</strong></div><p>${escapeHtml(description)}</p><small>${escapeHtml(label)}</small>${detail ? `<em>${escapeHtml(detail)}</em>` : ''}${canCollect ? `<button class="btn small secondary integrated-collect" onclick="collectIntegratedSource('${escapeAttr(bucket.clientId || '')}','${key}',this)">Coletar novamente</button>` : ''}</article>`;
+}
+
+async function collectIntegratedSource(clientId, source, button) {
+  if (source === 'local_radar' && !window.confirm('Rodar o Local Radar de novo faz uma nova pesquisa paga no Google. Continuar?')) return;
+  const bucket = getIntegratedReportBucket(clientId);
+  if (button) { button.disabled = true; button.textContent = 'Coletando...'; }
+  try {
+    const response = await fetchApiJson(`/api/clients/${encodeURIComponent(clientId)}/integrated-report/collect`, { method: 'POST', body: JSON.stringify({ competence: bucket.competence, source }) });
+    const result = response.result || response;
+    toast(result.running ? 'Coleta iniciada. A tela avisa quando terminar.' : (result.ok ? 'Dados atualizados.' : (result.detail || 'Não foi possível coletar agora.')));
+  } catch (error) { toast(error.message || 'Não foi possível coletar agora.'); }
+  await loadIntegratedReport(clientId);
+  watchIntegratedCollection(clientId);
+}
+
+// Acompanha uma coleta demorada enquanto a tela estiver aberta.
+function watchIntegratedCollection(clientId, tries = 0) {
+  const bucket = getIntegratedReportBucket(clientId);
+  const busy = Object.values(bucket.availability || {}).some(item => item.running);
+  const open = state.view === 'cliente' && state.selectedClientId === clientId && state.clientTab === 'integrado';
+  if (!busy || !open || tries >= 40) return;
+  setTimeout(async () => { await loadIntegratedReport(clientId); watchIntegratedCollection(clientId, tries + 1); }, 8000);
 }
 
 function renderIntegratedReportHistory(reports = []) {
@@ -7317,15 +7346,15 @@ function renderIntegratedReportPage(client) {
   const clientId = String(client.id || client.registro_id || '');
   const bucket = getIntegratedReportBucket(clientId);
   if (!bucket.loaded && !bucket.loading) setTimeout(() => loadIntegratedReport(clientId, { renderLoading: true }), 0);
-  const config = bucket.config || { enabled: false, report_day: 6, report_time: '10:00', include_instagram: true, include_google_business: true, include_local_radar: true, include_site_analytics: true };
+  const config = bucket.config || { enabled: true, report_day: 6, report_time: '10:00', include_instagram: true, include_google_business: true, include_local_radar: true, include_site_analytics: true };
   return `
     <section class="card integrated-hero">
       <div><p class="eyebrow">Relatório mensal integrado</p><h2>Um único PDF para ${escapeHtml(client.nome_cliente)}</h2><p>Instagram, Google Business, Local Radar e Analytics do Site reunidos no mesmo layout. Os relatórios individuais continuam funcionando normalmente.</p></div>
       <div class="integrated-hero-badge"><strong>PDF completo</strong><span>WhatsApp + Google Drive</span></div>
     </section>
     <section class="card integrated-controls">
-      <div class="section-title"><div><h2>Competência e cobertura</h2><small>O envio só acontece quando todas as seções selecionadas estiverem disponíveis.</small></div><button class="btn secondary" onclick="loadIntegratedReport('${escapeAttr(clientId)}',{renderLoading:true})">Atualizar dados</button></div>
-      <div class="integrated-period"><label>Mês do relatório<input class="input" type="month" value="${escapeAttr(bucket.competence)}" onchange="changeIntegratedCompetence('${escapeAttr(clientId)}',this.value)"></label><span class="integrated-readiness ${bucket.ready ? 'ready' : 'waiting'}">${bucket.ready ? 'Tudo pronto para gerar' : 'Aguardando fontes selecionadas'}</span></div>
+      <div class="section-title"><div><h2>Competência e cobertura</h2><small>Entra no PDF tudo o que o cliente tem conectado. O que não tem acesso fica de fora sem travar o envio.</small></div><button class="btn secondary" onclick="loadIntegratedReport('${escapeAttr(clientId)}',{renderLoading:true})">Atualizar dados</button></div>
+      <div class="integrated-period"><label>Mês do relatório<input class="input" type="month" value="${escapeAttr(bucket.competence)}" onchange="changeIntegratedCompetence('${escapeAttr(clientId)}',this.value)"></label><span class="integrated-readiness ${bucket.ready ? 'ready' : 'waiting'}">${bucket.ready ? 'Tudo pronto para gerar' : (bucket.canSend ? `Falta: ${escapeHtml((bucket.missing || []).map(item => item.label).join(', '))}` : 'Ainda sem dados deste mês')}</span></div>
       ${bucket.loading ? '<div class="analytics-loading-card"><div class="analytics-spinner"></div><strong>Conferindo todas as fontes...</strong></div>' : ''}
       ${bucket.error ? `<div class="analytics-error-card"><strong>Não foi possível carregar</strong><p>${escapeHtml(bucket.error)}</p></div>` : ''}
       <div class="integrated-source-grid">
@@ -7348,8 +7377,8 @@ function renderIntegratedReportPage(client) {
         <label><span>Dia do mês</span><input class="input" id="integrated_day" type="number" min="1" max="28" value="${Number(config.report_day || 6)}"></label>
         <label><span>Horário</span><input class="input" id="integrated_time" type="time" value="${escapeAttr(config.report_time || '10:00')}"></label>
       </div>
-      <p class="integrated-note">Padrão recomendado: dia 6 às 10:00, depois das coletas do Instagram e do Google Business. O arquivo será salvo na pasta do mês do cliente e enviado ao WhatsApp configurado no fluxo.</p>
-      <div class="actions"><button class="btn secondary" onclick="saveIntegratedReportConfig('${escapeAttr(clientId)}',this)">Salvar configuração</button><button class="btn" ${bucket.ready && !bucket.loading ? '' : 'disabled'} onclick="requestIntegratedReport('${escapeAttr(clientId)}',this)">Gerar, salvar e enviar PDF</button></div>
+      <p class="integrated-note">O sistema coleta sozinho no começo do mês e tenta de novo o que falhar. No dia escolhido, o PDF sai se estiver completo; se faltar algo conectado, espera até o dia ${Number(config.deadline_day || 10)} e então sai com o que houver, avisando o que ficou de fora.</p>
+      <div class="actions"><button class="btn secondary" onclick="saveIntegratedReportConfig('${escapeAttr(clientId)}',this)">Salvar configuração</button><button class="btn" ${bucket.canSend && !bucket.loading ? '' : 'disabled'} onclick="requestIntegratedReport('${escapeAttr(clientId)}',this)">${bucket.canSend && !bucket.ready ? 'Gerar com o que já tem' : 'Gerar, salvar e enviar PDF'}</button></div>
     </section>
     <section class="card"><div class="section-title"><div><h2>Histórico do relatório completo</h2><small>Os PDFs individuais permanecem em suas abas originais.</small></div></div>${renderIntegratedReportHistory(bucket.reports || [])}</section>
   `;
@@ -7384,17 +7413,110 @@ async function saveIntegratedReportConfig(clientId, button) {
 
 async function requestIntegratedReport(clientId, button) {
   const bucket = getIntegratedReportBucket(clientId);
-  if (!window.confirm(`Gerar o relatório completo de ${bucket.competence.split('-').reverse().join('/')} e enviar pelo WhatsApp?`)) return;
+  const missing = (bucket.missing || []).map(item => item.label).join(', ');
+  if (!window.confirm(`Gerar o relatório de ${bucket.competence.split('-').reverse().join('/')} e enviar pelo WhatsApp?${missing ? `\n\nVai sair sem: ${missing}.` : ''}`)) return;
   const original = button?.textContent || 'Gerar, salvar e enviar PDF';
   if (button) { button.disabled = true; button.textContent = 'Solicitando...'; }
   try {
-    await fetchApiJson(`/api/clients/${encodeURIComponent(clientId)}/integrated-report/request`, { method: 'POST', body: JSON.stringify({ competence: bucket.competence }) });
-    toast('PDF completo em processamento. Ele será salvo no Drive e enviado pelo WhatsApp.');
+    const response = await fetchApiJson(`/api/clients/${encodeURIComponent(clientId)}/integrated-report/request`, { method: 'POST', body: JSON.stringify({ competence: bucket.competence, allow_partial: true }) });
+    toast(response.message || 'PDF em processamento.');
     await loadIntegratedReport(clientId);
     setTimeout(() => loadIntegratedReport(clientId), 8000);
     setTimeout(() => loadIntegratedReport(clientId), 22000);
   } catch (error) { toast(error.message || 'Não foi possível gerar o relatório completo.'); }
   finally { if (button) { button.disabled = false; button.textContent = original; } }
+}
+
+async function loadMonthlyReports(options = {}) {
+  const box = state.monthlyReports;
+  if (box.loading) return;
+  if (!box.competence) box.competence = integratedDefaultCompetence();
+  const requested = box.competence;
+  box.loading = true; box.error = '';
+  if (options.renderLoading) render({ skipAutoSync: true });
+  try {
+    const response = await fetchApiJson(`/api/integrated-reports/overview?competence=${encodeURIComponent(requested)}`);
+    box.clients = response.clients || [];
+  } catch (error) { box.error = error.message || String(error); }
+  box.loading = false; box.loaded = true;
+  if (box.competence !== requested) return loadMonthlyReports({ renderLoading: true });
+  if (state.view === 'relatorios-mes') render({ skipAutoSync: true });
+}
+
+function changeMonthlyReportsCompetence(value) {
+  const box = state.monthlyReports;
+  box.competence = /^\d{4}-\d{2}$/.test(String(value || '')) ? value : integratedDefaultCompetence();
+  box.clients = [];
+  loadMonthlyReports({ renderLoading: true });
+}
+
+function watchMonthlyReports(tries = 0) {
+  const busy = state.monthlyReports.clients.some(client => Object.values(client.sections || {}).some(item => item.running));
+  if (state.view !== 'relatorios-mes' || tries >= 60 || (!busy && tries > 2)) return;
+  setTimeout(async () => { await loadMonthlyReports(); watchMonthlyReports(tries + 1); }, 8000);
+}
+
+async function collectMissingMonthlyReports(button) {
+  const box = state.monthlyReports;
+  const radars = box.clients.filter(client => ['waiting', 'failed'].includes(client.sections?.local_radar?.state)).length;
+  if (radars && !window.confirm(`Isso inclui ${radars} análise(s) do Local Radar, que é uma pesquisa paga no Google. Continuar?`)) return;
+  if (button) { button.disabled = true; button.textContent = 'Iniciando...'; }
+  try {
+    const response = await fetchApiJson('/api/integrated-reports/collect-missing', { method: 'POST', body: JSON.stringify({ competence: box.competence }) });
+    toast(response.started ? `Coletando ${response.started} fonte(s). A tela se atualiza sozinha.` : 'Não há nada faltando para coletar.');
+  } catch (error) { toast(error.message || 'Não foi possível iniciar a coleta.'); }
+  await loadMonthlyReports();
+  watchMonthlyReports();
+}
+
+function openMonthlyReportClient(clientId) {
+  const bucket = getIntegratedReportBucket(clientId);
+  bucket.competence = state.monthlyReports.competence;
+  bucket.loaded = false;
+  pushNavigationHistory();
+  state.clientTab = 'integrado';
+  openClient(clientId, { preserveTab: true, skipHistory: true });
+}
+
+function monthlyReportSummary(client) {
+  const delivery = client.delivery;
+  if (delivery?.status === 'sent') return { css: 'ready', text: `Enviado em ${formatDateTime(delivery.sent_at)}`, detail: (delivery.missing || []).length ? `Saiu sem ${delivery.missing.map(item => item.label).join(', ')}` : '' };
+  if (['pending', 'processing'].includes(delivery?.status)) return { css: 'waiting', text: 'Gerando o PDF', detail: '' };
+  if (delivery?.status === 'failed') return { css: 'failed', text: 'O envio falhou', detail: delivery.error_message };
+  if (!client.config?.enabled) return { css: 'disabled', text: 'Envio automático desligado', detail: '' };
+  if (client.ready) return { css: 'ready', text: 'Pronto para enviar', detail: `Sai no dia ${client.config.report_day}` };
+  if ((client.missing || []).length) return { css: 'waiting', text: 'Esperando dados', detail: `Falta ${client.missing.map(item => item.label).join(', ')}` };
+  return { css: 'disabled', text: 'Nada conectado', detail: 'Sem acesso a nenhuma fonte' };
+}
+
+function renderMonthlyReportsPage() {
+  const box = state.monthlyReports;
+  if (!box.loaded && !box.loading) setTimeout(() => loadMonthlyReports({ renderLoading: true }), 0);
+  const columns = [['instagram', 'Instagram'], ['google_business', 'Google'], ['local_radar', 'Local Radar'], ['site_analytics', 'Site']];
+  const shortLabels = { ready: 'Pronto', waiting: 'Aguardando', failed: 'Falhou', not_connected: 'Sem acesso', off: 'Desligado' };
+  const total = key => box.clients.filter(client => monthlyReportSummary(client).css === key).length;
+  return `
+    <section class="topbar"><div><h1>Relatórios do mês</h1><p>O que já está pronto, o que falta e o que foi enviado de cada cliente.</p></div></section>
+    <section class="card integrated-controls">
+      <div class="integrated-period">
+        <label>Mês do relatório<input class="input" type="month" value="${escapeAttr(box.competence || integratedDefaultCompetence())}" max="${escapeAttr(integratedDefaultCompetence())}" onchange="changeMonthlyReportsCompetence(this.value)"></label>
+        <div class="actions"><button class="btn secondary" onclick="loadMonthlyReports({renderLoading:true})">Atualizar</button><button class="btn" onclick="collectMissingMonthlyReports(this)">Coletar o que falta</button></div>
+      </div>
+      ${box.loading && !box.clients.length ? '<div class="analytics-loading-card"><div class="analytics-spinner"></div><strong>Conferindo todos os clientes...</strong></div>' : ''}
+      ${box.error ? `<div class="analytics-error-card"><strong>Não foi possível carregar</strong><p>${escapeHtml(box.error)}</p></div>` : ''}
+      ${box.clients.length ? `<p class="integrated-note">${total('ready')} pronto(s) ou enviado(s), ${total('waiting')} em andamento, ${total('failed')} com falha. "Sem acesso" fica de fora do PDF e não trava o envio.</p>` : ''}
+      <div class="monthly-report-list">${box.clients.map(client => {
+        const summary = monthlyReportSummary(client);
+        return `<article class="monthly-report-row">
+          <button class="monthly-report-name" onclick="openMonthlyReportClient('${escapeAttr(client.id)}')"><strong>${escapeHtml(client.name)}</strong><small>Abrir relatório</small></button>
+          <div class="monthly-report-sources">${columns.map(([key, label]) => {
+            const item = client.sections?.[key] || {};
+            return `<div class="integrated-source ${INTEGRATED_STATE_CLASS[item.state] || 'waiting'}" title="${escapeAttr(item.reason || item.warning || '')}"><div><span class="integrated-source-dot"></span><strong>${label}</strong></div><small>${item.running ? 'Coletando' : (shortLabels[item.state] || '—')}</small></div>`;
+          }).join('')}</div>
+          <div class="monthly-report-status ${summary.css}"><strong>${escapeHtml(summary.text)}</strong>${summary.detail ? `<small>${escapeHtml(summary.detail)}</small>` : ''}</div>
+        </article>`;
+      }).join('')}</div>
+    </section>`;
 }
 
 function siteAnalyticsRange(preset = '30d') {

@@ -583,3 +583,31 @@ CREATE TABLE IF NOT EXISTS studio_editorial_identities (
   client_id text PRIMARY KEY REFERENCES clientes(registro_id) ON DELETE CASCADE,
   content jsonb NOT NULL DEFAULT '{}'::jsonb, updated_at timestamptz NOT NULL DEFAULT now()
 );
+
+-- Relatório mensal completo: situação de cada fonte, Google separado do Local Radar e novas tentativas.
+CREATE TABLE IF NOT EXISTS integrated_google_snapshots (
+  client_id TEXT NOT NULL REFERENCES clientes(registro_id) ON DELETE CASCADE,
+  competence TEXT NOT NULL,
+  data JSONB NOT NULL DEFAULT '{}'::jsonb,
+  is_final BOOLEAN NOT NULL DEFAULT false,
+  updated_at TIMESTAMPTZ DEFAULT now(),
+  PRIMARY KEY (client_id, competence)
+);
+CREATE TABLE IF NOT EXISTS integrated_source_status (
+  client_id TEXT NOT NULL REFERENCES clientes(registro_id) ON DELETE CASCADE,
+  competence TEXT NOT NULL,
+  source TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT '',
+  detail TEXT NOT NULL DEFAULT '',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_attempt_at TIMESTAMPTZ,
+  updated_at TIMESTAMPTZ DEFAULT now(),
+  PRIMARY KEY (client_id, competence, source)
+);
+ALTER TABLE integrated_report_deliveries ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE integrated_report_deliveries ADD COLUMN IF NOT EXISTS missing JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE integrated_report_configs ALTER COLUMN enabled SET DEFAULT true;
+-- Uma única vez: liga o envio mensal com todas as seções. O que não estiver conectado fica de fora sozinho.
+ALTER TABLE integrated_report_configs ADD COLUMN IF NOT EXISTS monthly_default_applied BOOLEAN NOT NULL DEFAULT false;
+UPDATE integrated_report_configs SET enabled=true, include_instagram=true, include_google_business=true, include_local_radar=true, include_site_analytics=true, monthly_default_applied=true WHERE monthly_default_applied=false;
+ALTER TABLE integrated_report_configs ALTER COLUMN monthly_default_applied SET DEFAULT true;
