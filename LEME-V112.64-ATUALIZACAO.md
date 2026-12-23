@@ -42,3 +42,9 @@ As tabelas são criadas ao iniciar. Nenhuma variável nova é obrigatória. `N8N
 
 - O motivo de cada recusa do Google aparece na tela (API desativada e em qual projeto, cota zerada, falta de permissão, conta sem perfis, credencial errada), em **Relatórios do mês** e em **GBP LEME > Insights**.
 - A situação da conta é conferida pedindo a lista de perfis, e não só pela existência da conexão.
+
+## V112.67
+
+- **Relatórios do mês** confere a cada abertura o que pode atrapalhar o próximo envio: conexão do Google, prazo para ela vencer, N8N parado, cliente que perdeu um acesso que tinha no mês passado, dado que falta e envio que falhou.
+- `GET /api/automations/integrated-reports/health` devolve o mesmo resultado para o N8N, que pode avisar o grupo uma vez por dia, só quando há problema.
+- Relatório que falhou antes por falta de dados, mas agora está completo, aparece como **Pronto para enviar**.

@@ -1,6 +1,7 @@
 // Relatório mensal completo: coleta cada fonte por conta própria, tenta de novo o que falhou
 // e entrega um único PDF com tudo o que o cliente tem conectado.
 import crypto from 'crypto';
+import { healthText, reportHealth } from './report-health.js';
 
 export const REPORT_SOURCES = {
   instagram: 'Instagram',
@@ -560,8 +561,11 @@ export function registerMonthlyReports(app, deps) {
     res.json(ok({ result: await task }));
   });
 
-  app.get('/api/integrated-reports/overview', async (req, res) => {
-    const range = reportRange(String(req.query.competence || '')), clients = [];
+  // Última vez que o N8N perguntou o que enviar. Depois de reiniciar, conta a partir da subida.
+  let n8nSeenAt = Date.now();
+
+  async function clientsOverview(range) {
+    const clients = [];
     const latest = await query('SELECT DISTINCT ON (client_id) * FROM integrated_report_deliveries WHERE competence=$1 ORDER BY client_id, created_at DESC', [range.competence]);
     const deliveries = new Map(latest.rows.map(row => [row.client_id, deliveryPublic(row)]));
     for (const row of await activeClients()) {
@@ -571,13 +575,42 @@ export function registerMonthlyReports(app, deps) {
         can_send: source.ready.length > 0, ready: source.ready.length > 0 && !source.missing.length, delivery: deliveries.get(row.registro_id) || null
       });
     }
+    return clients;
+  }
+
+  // Confere sempre o mês que acabou de fechar, que é o próximo a sair.
+  async function healthCheck(google, known = null) {
+    const range = reportRange(localRadarClosedCompetenceKey());
+    const before = reportRange(localRadarShiftMonthKey(range.competence, -1));
+    const [clients, sent, instagram, googleBefore, site] = await Promise.all([
+      known || clientsOverview(range),
+      query("SELECT DISTINCT client_id FROM integrated_report_deliveries WHERE competence=$1 AND status='sent'", [range.competence]),
+      query('SELECT client_id FROM integrated_instagram_snapshots WHERE competence=$1', [before.competence]),
+      query('SELECT client_id FROM integrated_google_snapshots WHERE competence=$1', [before.competence]),
+      query('SELECT DISTINCT client_id FROM analytics_snapshots WHERE start_date=$1 AND end_date=$2', [before.startDate, before.endDate])
+    ]);
+    const ids = result => new Set(result.rows.map(row => row.client_id));
+    const already = ids(sent), had = { instagram: ids(instagram), google_business: ids(googleBefore), site_analytics: ids(site) };
+    const problems = reportHealth({
+      day: saoPauloParts().day, google, n8nSeenAt,
+      clients: clients.map(client => ({
+        name: client.name, enabled: client.config.enabled, window: reportWindow(client.config.report_day), sent: already.has(client.id), delivery: client.delivery,
+        ...splitSections(client.sections),
+        lost: Object.keys(had).filter(key => client.sections[key].state === 'not_connected' && had[key].has(client.id)).map(key => ({ label: REPORT_SOURCES[key] }))
+      }))
+    });
+    return { problems, checked_at: nowIso() };
+  }
+
+  app.get('/api/integrated-reports/overview', async (req, res) => {
+    const range = reportRange(String(req.query.competence || '')), clients = await clientsOverview(range);
     const { day } = saoPauloParts(), current = range.competence === localRadarClosedCompetenceKey();
     for (const client of clients) {
       const window = reportWindow(client.config.report_day);
       client.auto_send = !current || day > window.end ? 'past' : day < window.start ? 'scheduled' : 'open';
     }
     const google = await googleBusinessConnectionState();
-    res.json(ok({ competence: range.competence, clients, google: { state: google.state, message: google.message || '', account_email: google.account_email || '' } }));
+    res.json(ok({ competence: range.competence, clients, google: { state: google.state, message: google.message || '', account_email: google.account_email || '' }, health: await healthCheck(google, current ? clients : null) }));
   });
 
   app.post('/api/integrated-reports/collect-missing', async (req, res) => {
@@ -633,7 +666,13 @@ export function registerMonthlyReports(app, deps) {
     res.json(ok({ saved }));
   });
 
-  app.get('/api/automations/integrated-reports/due-reports', async (_req, res) => res.json(ok(await dueReports())));
+  app.get('/api/automations/integrated-reports/due-reports', async (_req, res) => { n8nSeenAt = Date.now(); res.json(ok(await dueReports())); });
+
+  // O N8N pergunta uma vez por dia e avisa o grupo só quando há problema.
+  app.get('/api/automations/integrated-reports/health', async (_req, res) => {
+    const { problems } = await healthCheck(await googleBusinessConnectionState());
+    res.json(ok({ alert: problems.length > 0, text: healthText(problems), problems }));
+  });
 
   app.get('/api/automations/integrated-reports/report-context', async (req, res) => {
     const deliveryId = String(req.query.delivery_id || '');

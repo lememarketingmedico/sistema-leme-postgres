@@ -1449,7 +1449,7 @@ app.get('/api/system-health', async (_req, res) => {
   `);
   const sessions = await query(`SELECT COUNT(*)::int AS ativas FROM user_sessions WHERE revoked_at IS NULL AND expires_at > now()`);
   res.json(ok({
-    version: '112.66.0',
+    version: '112.67.0',
     banco: dbSize.rows[0],
     tabelas: tables.rows,
     sessoes_ativas: sessions.rows[0]?.ativas || 0,
@@ -2936,6 +2936,7 @@ async function ensureLocalRadarTables() {
   await query("ALTER TABLE local_radar_configs ADD COLUMN IF NOT EXISTS gbp_location_name text NOT NULL DEFAULT ''");
   await query("ALTER TABLE local_radar_configs ADD COLUMN IF NOT EXISTS gbp_location_title text NOT NULL DEFAULT ''");
   await query("CREATE TABLE IF NOT EXISTS local_radar_google_connections (id text PRIMARY KEY, account_email text NOT NULL DEFAULT '', access_token_encrypted text NOT NULL DEFAULT '', refresh_token_encrypted text NOT NULL DEFAULT '', token_expires_at timestamptz, scope text NOT NULL DEFAULT '', connected_by text NOT NULL DEFAULT '', created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())");
+  await query("ALTER TABLE local_radar_google_connections ADD COLUMN IF NOT EXISTS refresh_expires_at timestamptz");
   await query("CREATE TABLE IF NOT EXISTS local_radar_google_oauth_states (state_hash text PRIMARY KEY, code_verifier_encrypted text NOT NULL, return_url text NOT NULL DEFAULT '/', created_by text NOT NULL DEFAULT '', expires_at timestamptz NOT NULL, used_at timestamptz)");
   await query("CREATE TABLE IF NOT EXISTS local_radar_performance_snapshots (id text PRIMARY KEY, client_id text NOT NULL REFERENCES clientes(registro_id) ON DELETE CASCADE, location_name text NOT NULL, start_date date NOT NULL, end_date date NOT NULL, data jsonb NOT NULL DEFAULT '{}'::jsonb, created_at timestamptz NOT NULL DEFAULT now(), UNIQUE(client_id, location_name, start_date, end_date))");
   await query("CREATE TABLE IF NOT EXISTS local_radar_monthly_snapshots (id text PRIMARY KEY, client_id text NOT NULL REFERENCES clientes(registro_id) ON DELETE CASCADE, competence text NOT NULL, scan_id text REFERENCES local_radar_scans(id) ON DELETE SET NULL, keyword text NOT NULL DEFAULT '', radar jsonb NOT NULL DEFAULT '{}'::jsonb, gbp jsonb NOT NULL DEFAULT '{}'::jsonb, search_keywords jsonb NOT NULL DEFAULT '[]'::jsonb, profile jsonb NOT NULL DEFAULT '{}'::jsonb, reviews jsonb NOT NULL DEFAULT '{}'::jsonb, competitors jsonb NOT NULL DEFAULT '[]'::jsonb, comparison jsonb NOT NULL DEFAULT '{}'::jsonb, raw_snapshot jsonb NOT NULL DEFAULT '{}'::jsonb, generated_at timestamptz NOT NULL DEFAULT now(), UNIQUE(client_id,competence,keyword))");
@@ -2999,13 +3000,19 @@ function googleBusinessReconnectError(message='A conexão com a conta Google ven
 let googleBusinessExpiredUntil=0;
 let googleBusinessCheck=null;
 
+// O Google só informa este prazo quando a conexão tem data para acabar (app "Em teste").
+function googleBusinessRefreshExpiry(tokenData={}){
+  const seconds=Number(tokenData.refresh_token_expires_in||0);
+  return seconds>0?new Date(Date.now()+seconds*1000).toISOString():null;
+}
+
 async function googleBusinessConnectionState(){
   if(!googleBusinessConfigured()) return {state:'not_configured'};
   const connection=await googleBusinessConnection();
   if(!connection?.refresh_token_encrypted) return {state:'disconnected'};
   const account_email=connection.account_email||'';
   const stamp=String(connection.updated_at?.getTime?.()||'');
-  if(googleBusinessCheck?.stamp===stamp&&googleBusinessCheck.until>Date.now()) return {...googleBusinessCheck.result,account_email};
+  if(googleBusinessCheck?.stamp===stamp&&googleBusinessCheck.until>Date.now()) return {...googleBusinessCheck.result,account_email,expires_at:connection.refresh_expires_at||null};
   let result;
   try{
     await googleBusinessAccessToken();
@@ -3025,7 +3032,7 @@ async function googleBusinessConnectionState(){
   // A renovação do acesso muda updated_at; guarda o carimbo de depois dela.
   const after=await googleBusinessConnection();
   googleBusinessCheck={stamp:String(after?.updated_at?.getTime?.()||''),until:Date.now()+(result.state==='connected'?15:2)*60*1000,result};
-  return {...result,account_email};
+  return {...result,account_email,expires_at:after?.refresh_expires_at||null};
 }
 
 async function googleBusinessAccessToken(){
@@ -3054,8 +3061,8 @@ async function googleBusinessAccessToken(){
   accessToken=String(refreshed.access_token||'');
   if(!accessToken) fail('O Google não devolveu um token de acesso válido.',502);
   const nextExpiry=new Date(Date.now()+Math.max(300,Number(refreshed.expires_in||3600))*1000);
-  await query("UPDATE local_radar_google_connections SET access_token_encrypted=$1,token_expires_at=$2,scope=COALESCE(NULLIF($3,''),scope),updated_at=now() WHERE id='leme-google-business'",[
-    encryptIntegrationSecret(accessToken),nextExpiry.toISOString(),String(refreshed.scope||'')
+  await query("UPDATE local_radar_google_connections SET access_token_encrypted=$1,token_expires_at=$2,scope=COALESCE(NULLIF($3,''),scope),refresh_expires_at=COALESCE($4::timestamptz,refresh_expires_at),updated_at=now() WHERE id='leme-google-business'",[
+    encryptIntegrationSecret(accessToken),nextExpiry.toISOString(),String(refreshed.scope||''),googleBusinessRefreshExpiry(refreshed)
   ]);
   return accessToken;
 }
@@ -3594,8 +3601,8 @@ async function googleBusinessOAuthCallbackHandler(req,res){
     const previous=await googleBusinessConnection();
     const refreshToken=String(tokenData.refresh_token||'') || (previous?decryptIntegrationSecret(previous.refresh_token_encrypted||''):'');
     if(!refreshToken) throw new Error('O Google não devolveu acesso offline. Remova o acesso anterior e conecte novamente.');
-    await query("INSERT INTO local_radar_google_connections (id,account_email,access_token_encrypted,refresh_token_encrypted,token_expires_at,scope,connected_by,created_at,updated_at) VALUES ('leme-google-business',$1,$2,$3,$4,$5,$6,now(),now()) ON CONFLICT (id) DO UPDATE SET account_email=$1,access_token_encrypted=$2,refresh_token_encrypted=$3,token_expires_at=$4,scope=$5,connected_by=$6,updated_at=now()",[
-      email,encryptIntegrationSecret(tokenData.access_token||''),encryptIntegrationSecret(refreshToken),new Date(Date.now()+Number(tokenData.expires_in||3600)*1000).toISOString(),String(tokenData.scope||GBP_OAUTH_SCOPE),String(found.rows[0].created_by||'')
+    await query("INSERT INTO local_radar_google_connections (id,account_email,access_token_encrypted,refresh_token_encrypted,token_expires_at,scope,connected_by,refresh_expires_at,created_at,updated_at) VALUES ('leme-google-business',$1,$2,$3,$4,$5,$6,$7,now(),now()) ON CONFLICT (id) DO UPDATE SET account_email=$1,access_token_encrypted=$2,refresh_token_encrypted=$3,token_expires_at=$4,scope=$5,connected_by=$6,refresh_expires_at=$7,updated_at=now()",[
+      email,encryptIntegrationSecret(tokenData.access_token||''),encryptIntegrationSecret(refreshToken),new Date(Date.now()+Number(tokenData.expires_in||3600)*1000).toISOString(),String(tokenData.scope||GBP_OAUTH_SCOPE),String(found.rows[0].created_by||''),googleBusinessRefreshExpiry(tokenData)
     ]);
     googleBusinessExpiredUntil=0;googleBusinessCheck=null;
     // Busca na hora o que ficou faltando enquanto a conta estava desconectada.
@@ -5294,4 +5301,4 @@ await repairCrudWrapperRows();
 await repairPlaintextPasswords();
 await repairPlaintextClientSecrets();
 await seedIfEmpty();
-app.listen(PORT, () => console.log(`Sistema LEME v112.66.0 rodando na porta ${PORT} com LEME Studio`));
+app.listen(PORT, () => console.log(`Sistema LEME v112.67.0 rodando na porta ${PORT} com LEME Studio`));

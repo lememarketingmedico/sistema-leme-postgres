@@ -7438,6 +7438,7 @@ async function loadMonthlyReports(options = {}) {
     const response = await fetchApiJson(`/api/integrated-reports/overview?competence=${encodeURIComponent(requested)}`);
     box.clients = response.clients || [];
     box.google = response.google || null;
+    box.health = response.health || null;
   } catch (error) { box.error = error.message || String(error); }
   box.loading = false; box.loaded = true;
   if (box.competence !== requested) return loadMonthlyReports({ renderLoading: true });
@@ -7497,6 +7498,15 @@ function renderMonthlyReportsGoogleAlert(google) {
   </div>`;
 }
 
+// O problema do Google já tem o aviso próprio, com o botão de conectar.
+function renderMonthlyReportsHealth(health) {
+  if (!health) return '';
+  const problems = (health.problems || []).filter(item => item.kind !== 'google');
+  if (!problems.length) return (health.problems || []).length ? '' : '<p class="monthly-report-health" role="status"><span class="integrated-source-dot"></span>Google conectado e N8N respondendo.</p>';
+  return `<div class="monthly-report-alert" role="alert"><div><strong>Precisa de atenção</strong>
+    <ul>${problems.map(item => `<li>${item.client ? `<b>${escapeHtml(item.client)}:</b> ` : ''}${escapeHtml(item.message)}</li>`).join('')}</ul></div></div>`;
+}
+
 function openMonthlyReportClient(clientId) {
   const bucket = getIntegratedReportBucket(clientId);
   bucket.competence = state.monthlyReports.competence;
@@ -7510,6 +7520,9 @@ function monthlyReportSummary(client) {
   const delivery = client.delivery;
   if (delivery?.status === 'sent') return { css: 'ready', text: `Enviado em ${formatDateTime(delivery.sent_at)}`, detail: (delivery.missing || []).length ? `Saiu sem ${delivery.missing.map(item => item.label).join(', ')}` : '' };
   if (['pending', 'processing'].includes(delivery?.status)) return { css: 'waiting', text: 'Gerando o PDF', detail: '' };
+  // Falhou antes por falta de dados, mas agora está completo: o que importa é que já dá para enviar.
+  const uncertain = ['whatsapp_uncertain', 'timeout'].includes(delivery?.error_code);
+  if (delivery?.status === 'failed' && client.ready && client.auto_send === 'past' && !uncertain) return { css: 'ready', text: 'Pronto para enviar', detail: `A tentativa de ${formatDateTime(delivery.updated_at || delivery.created_at)} falhou. Abra para enviar agora.` };
   if (delivery?.status === 'failed') return { css: 'failed', text: 'O envio falhou', detail: delivery.error_message };
   if (!client.config?.enabled) return { css: 'disabled', text: 'Envio automático desligado', detail: '' };
   if (client.ready) return { css: 'ready', text: 'Pronto para enviar', detail: client.auto_send === 'past' ? 'O prazo automático já passou. Abra para enviar.' : client.auto_send === 'open' ? 'Sai em até 15 minutos' : `Sai no dia ${client.config.report_day}` };
@@ -7537,6 +7550,7 @@ function renderMonthlyReportsPage() {
       ${box.loading && !box.clients.length ? '<div class="analytics-loading-card"><div class="analytics-spinner"></div><strong>Conferindo todos os clientes...</strong></div>' : ''}
       ${box.error ? `<div class="analytics-error-card"><strong>Não foi possível carregar</strong><p>${escapeHtml(box.error)}</p></div>` : ''}
       ${renderMonthlyReportsGoogleAlert(box.google)}
+      ${renderMonthlyReportsHealth(box.health)}
       ${box.clients.length ? `<p class="integrated-note">${total('ready')} pronto(s) ou enviado(s), ${total('waiting')} em andamento, ${total('failed')} com falha. "Sem acesso" fica de fora do PDF e não trava o envio.</p>` : ''}
       <div class="monthly-report-list">${box.clients.map(client => {
         const summary = monthlyReportSummary(client);
