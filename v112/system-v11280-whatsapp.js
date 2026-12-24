@@ -33,7 +33,7 @@
     forward: draw('<path d="M14.500 6l5.500 5.500-5.500 5.500M20 11.500h-9a7 7 0 0 0-7 7"/>'), copy: draw('<rect x="8.500" y="8.500" width="11" height="11" rx="2"/><path d="M15.500 8.500v-2a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/>'), edit: draw('<path d="M4.500 19.500l1-4L16 5l3 3L8.500 18.500l-4 1Z"/>'), download: draw('<path d="M12 4v11M7.500 11L12 15.500 16.500 11M5 19.500h14"/>'),
     down: draw('<path d="M6 9.500l6 6 6-6"/>'), up: draw('<path d="M6 14.500l6-6 6 6"/>'), play: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.200v13.600a.8.8 0 0 0 1.200.7l10.800-6.800a.8.8 0 0 0 0-1.400L9.200 4.500A.8.8 0 0 0 8 5.200Z"/></svg>', pause: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6.500" y="5" width="4" height="14" rx="1.200"/><rect x="13.500" y="5" width="4" height="14" rx="1.200"/></svg>',
     place: draw('<path d="M12 21s6.500-5.900 6.500-10.800a6.500 6.500 0 1 0-13 0C5.500 15.100 12 21 12 21Z"/><circle cx="12" cy="10" r="2.300"/>'), person: draw('<circle cx="12" cy="8.500" r="4"/><path d="M4.500 20c.8-3.700 3.700-5.500 7.500-5.500s6.700 1.800 7.500 5.500"/>'), group: draw('<circle cx="9" cy="9" r="3.400"/><path d="M2.800 19c.6-3.100 3-4.700 6.200-4.700s5.600 1.600 6.200 4.700M15.500 5.900a3.400 3.400 0 0 1 0 6.300M17.500 14.800c2 .6 3.300 2 3.700 4.200"/>'),
-    poll: draw('<path d="M5 6h9M5 12h14M5 18h6"/>'), call: draw('<path d="M6 4.500h3l1.500 4-2 1.500a11 11 0 0 0 5.500 5.500l1.500-2 4 1.500v3A1.500 1.500 0 0 1 18 19.500 13.500 13.500 0 0 1 4.500 6 1.500 1.500 0 0 1 6 4.500Z"/>'), ban: draw('<circle cx="12" cy="12" r="8"/><path d="M6.500 6.500l11 11"/>'), sticker: draw('<path d="M12.500 20H8a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4v4.500L12.500 20Z"/><path d="M12.500 20v-3.500a4 4 0 0 1 4-4H20"/>'),
+    poll: draw('<path d="M5 6h9M5 12h14M5 18h6"/>'), approve: draw('<rect x="4" y="5" width="16" height="15" rx="3"/><path d="M8 3v4M16 3v4M8.500 13.200l2.500 2.500 4.500-4.700"/>'), call: draw('<path d="M6 4.500h3l1.500 4-2 1.500a11 11 0 0 0 5.500 5.500l1.500-2 4 1.500v3A1.500 1.500 0 0 1 18 19.500 13.500 13.500 0 0 1 4.500 6 1.500 1.500 0 0 1 6 4.500Z"/>'), ban: draw('<circle cx="12" cy="12" r="8"/><path d="M6.500 6.500l11 11"/>'), sticker: draw('<path d="M12.500 20H8a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4v4.500L12.500 20Z"/><path d="M12.500 20v-3.500a4 4 0 0 1 4-4H20"/>'),
     unread: draw('<path d="M20 11.500a8 8 0 0 1-11.600 7.100L4 20l1.400-4.400A8 8 0 0 1 13 3.600"/><circle cx="18" cy="6" r="2.500" fill="currentColor"/>'), bell: draw('<path d="M6 16.500V11a6 6 0 1 1 12 0v5.500l1.500 1.500h-15L6 16.500ZM10 20.500h4"/>'), smile: draw('<circle cx="12" cy="12" r="8.500"/><path d="M8.500 14.200c.9 1.300 2.100 2 3.500 2s2.600-.7 3.500-2M9 9.800h.01M15 9.800h.01"/>'),
     one: '<svg class="wa-tick" viewBox="0 0 18 12" fill="none" stroke="currentColor" stroke-width="1.600" stroke-linecap="round" stroke-linejoin="round" aria-label="Enviada"><path d="M4 6.500L7.500 10 14 2.500"/></svg>', two: '<svg class="wa-tick" viewBox="0 0 18 12" fill="none" stroke="currentColor" stroke-width="1.600" stroke-linecap="round" stroke-linejoin="round" aria-label="Entregue"><path d="M1 6.500L4.500 10 11 2.500M8.300 9.300l.7.700 6.500-7.500"/></svg>',
     clock: '<svg class="wa-tick" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.300" stroke-linecap="round" aria-label="Enviando"><circle cx="6" cy="6" r="4.600"/><path d="M6 3.500V6l1.800 1"/></svg>'
@@ -389,6 +389,16 @@
     const icon = KIND_ICON[quote.kind] ? `<i class="wa-mini">${ICON[KIND_ICON[quote.kind]]}</i>` : '';
     return `<button type="button" class="wa-quote" data-a="jump" data-id="${esc(quote.id)}"><span><b>${esc(who)}</b><small>${icon}${esc(quote.text)}</small></span>${quote.thumb ? `<img src="data:image/jpeg;base64,${esc(quote.thumb)}" alt="">` : ''}</button>`;
   }
+  function pollHtml(message) {
+    const options = message.media?.options || [], votes = Object.entries(message.media?.votes || {}).filter(([, vote]) => vote.o?.length);
+    const voter = ([who, vote]) => who === 'me' ? 'Você' : vote.n || S.names[who.split('@')[0]] || (who === message.jid ? nameOf(S.chats.get(who)) : phoneText(who.split('@')[0])) || 'Contato';
+    const rows = options.map(option => {
+      const chosen = votes.filter(([, vote]) => vote.o.includes(option)), names = chosen.map(voter).join(', '), tone = option === '✅' ? 'yes' : option === '❌' ? 'no' : '';
+      return `<span class="${chosen.length ? `voted ${tone}` : ''}" ${names ? `title="${esc(names)}"` : ''}><em>${esc(option)}</em>${names ? `<i>${esc(names)}</i><b>${chosen.length}</b>` : ''}</span>`;
+    }).join('');
+    const at = Math.max(0, ...votes.map(([, vote]) => vote.t));
+    return `<div class="wa-poll"><b>${esc(message.text)}</b>${rows}<small>${votes.length ? `${plural(votes.length, 'resposta', 'respostas')} · ${daysAgo(at) <= 0 ? '' : `${dayName(at)}, `}${hour(at)}` : message.me ? message.local ? '' : 'Aguardando resposta' : 'Vote pelo celular'}</small></div>`;
+  }
   function mediaHtml(message) {
     const media = message.media || {}, file = files.get(message.id), id = esc(message.id);
     const lazy = !message.local && !file && !message.broken ? `data-media="${id}"` : '';
@@ -412,7 +422,7 @@
     }
     if (message.kind === 'location') return `<a class="wa-place" href="https://www.google.com/maps?q=${Number(media.lat)},${Number(media.lng)}" target="_blank" rel="noopener noreferrer">${thumb ? `<img src="${thumb}" alt="">` : `<i>${ICON.place}</i>`}<span><b>${esc(message.text || 'Localização')}</b><small>${esc(media.address || 'Abrir no mapa')}</small></span></a>`;
     if (message.kind === 'contact') return (media.contacts || []).map(item => `<div class="wa-contact">${ICON.person}<span><b>${esc(item.name || 'Contato')}</b><small>${phoneText(item.phone)}</small></span>${item.phone ? `<button type="button" data-a="start" data-phone="${esc(item.phone)}">Conversar</button>` : ''}</div>`).join('');
-    if (message.kind === 'poll') return `<div class="wa-poll"><b>${esc(message.text)}</b>${(media.options || []).map(item => `<span>${esc(item)}</span>`).join('')}<small>Vote pelo celular</small></div>`;
+    if (message.kind === 'poll') return pollHtml(message);
     if (media.link) return `<a class="wa-link" href="${esc(/^https?:/i.test(media.link) ? media.link : `https://${media.link}`)}" target="_blank" rel="noopener noreferrer">${thumb ? `<img src="${thumb}" alt="">` : ''}<span><b>${esc(media.title)}</b>${media.description ? `<small>${esc(media.description)}</small>` : ''}</span></a>`;
     return '';
   }
@@ -889,6 +899,62 @@
     } });
   }
 
+  // ---------- Aprovação ----------
+  const dateKey = date => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  // Publicações do cliente desta conversa, para marcar no calendário os dias que têm conteúdo.
+  function postsByDay(chat) {
+    const days = new Map(), digits = value => String(value || '').replace(/\D/g, '').slice(-8);
+    const owner = client => { const place = String(client.remote_jid_aprovacao || client.whatsapp_aprovacao || '').trim(); return place && (chat.group ? place === chat.jid : !place.includes('@g.us') && digits(place).length === 8 && digits(place) === digits(chat.phone)); };
+    const ids = new Set([chat.client?.id, ...(window.getClients?.() || []).filter(owner).map(client => client.registro_id || client.id)].filter(Boolean).map(String));
+    if (ids.size) for (const item of window.getPosts?.() || []) {
+      const day = String(item.data_publicacao || '').slice(0, 10);
+      if (ids.has(String(item.cliente_id)) && day && window.normalizeSystemStatus(item.status) !== 'Publicado') days.set(day, [...(days.get(day) || []), item.titulo || 'Publicação']);
+    }
+    return days;
+  }
+  function openApproval() {
+    const jid = S.open, reply = S.reply; if (!jid) return;
+    const today = new Date(), days = postsByDay(S.chats.get(jid) || { jid, phone: jid.split('@')[0] });
+    let month = new Date(today.getFullYear(), today.getMonth(), 1), picked = '';
+    const box = dialog(`<header><h3>Enviar aprovação</h3><button type="button" class="wa-icon" data-a="close" aria-label="Fechar">${ICON.x}</button></header><p class="wa-approve-hint">Qual é a data da publicação?</p><div class="wa-calendar"></div><div class="wa-approve-day" aria-live="polite"></div><footer><button type="button" class="btn secondary" data-a="close">Cancelar</button><button type="button" class="btn" data-go disabled>Enviar</button></footer>`, 'approve');
+    const calendar = box.querySelector('.wa-calendar'), go = box.querySelector('[data-go]');
+    const paintDays = () => {
+      const start = new Date(month); start.setDate(1 - start.getDay());
+      const weeks = Math.ceil((month.getDay() + new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate()) / 7);
+      const cells = Array.from({ length: weeks * 7 }, (_, index) => {
+        const date = new Date(start); date.setDate(start.getDate() + index);
+        const key = dateKey(date), posts = days.get(key)?.length || 0;
+        if (date.getMonth() !== month.getMonth()) return '<span></span>';
+        return `<button type="button" data-day="${key}" class="${key === picked ? 'on' : ''} ${key === dateKey(today) ? 'today' : ''} ${key < dateKey(today) ? 'past' : ''} ${posts ? 'has' : ''}" aria-pressed="${key === picked}" aria-label="${date.toLocaleDateString('pt-BR', { day: 'numeric', month: 'long' })}${posts ? `, ${plural(posts, 'publicação', 'publicações')}` : ''}">${date.getDate()}</button>`;
+      });
+      calendar.innerHTML = `<div class="wa-month"><button type="button" class="wa-icon" data-step="-1" aria-label="Mês anterior">${ICON.back}</button><strong>${month.toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' }).replace(/^./, letter => letter.toUpperCase())}</strong><button type="button" class="wa-icon next" data-step="1" aria-label="Próximo mês">${ICON.back}</button></div><div class="wa-days">${['D', 'S', 'T', 'Q', 'Q', 'S', 'S'].map(letter => `<i>${letter}</i>`).join('')}${cells.join('')}</div>`;
+      const titles = days.get(picked) || [];
+      box.querySelector('.wa-approve-day').innerHTML = picked ? `<b>${esc(picked.slice(8))}.${esc(picked.slice(5, 7))}</b><span>✅</span><span>❌</span><small>${titles.length ? esc(titles.join(' · ')) : new Date(`${picked}T12:00:00`).toLocaleDateString('pt-BR', { weekday: 'long' })}</small>` : `<small>${days.size ? 'Os dias marcados têm publicação deste cliente.' : 'Toque no dia e depois em Enviar.'}</small>`;
+      go.disabled = !picked;
+    };
+    const pickDay = key => { picked = key; month = new Date(Number(key.slice(0, 4)), Number(key.slice(5, 7)) - 1, 1); paintDays(); (calendar.querySelector('.on') || go).focus({ preventScroll: true }); };
+    const send = () => {
+      if (!picked) return;
+      const date = picked, client = newId(); closeLayers();
+      if (reply && S.reply === reply) { S.reply = null; paintComposer(); }
+      deliver(jid, localMessage(jid, { kind: 'poll', text: `${date.slice(8)}.${date.slice(5, 7)}`, media: { options: ['✅', '❌'] }, quote: quoteFor(reply) }), () => post('/approval', { jid, date, quote: reply?.id, client_id: client }));
+      if (!touch()) $('.wa-input').focus();
+    };
+    calendar.addEventListener('click', event => {
+      const step = event.target.closest('[data-step]'), day = event.target.closest('[data-day]');
+      if (step) { month = new Date(month.getFullYear(), month.getMonth() + Number(step.dataset.step), 1); paintDays(); calendar.querySelector(`[data-step="${step.dataset.step}"]`).focus({ preventScroll: true }); }
+      if (day) pickDay(day.dataset.day);
+    });
+    // Depois de escolher, Enter envia. As setas andam pelos dias.
+    box.addEventListener('keydown', event => {
+      const jump = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[event.key];
+      if (jump) { event.preventDefault(); const date = picked ? new Date(`${picked}T12:00:00`) : new Date(today); if (picked) date.setDate(date.getDate() + jump); pickDay(dateKey(date)); }
+      else if (event.key === 'Enter' && picked && !event.repeat && event.target.closest('.on')) { event.preventDefault(); send(); }
+    });
+    go.addEventListener('click', send);
+    paintDays(); (calendar.querySelector('.today') || go).focus({ preventScroll: true });
+  }
+
   // ---------- Dados do contato ----------
   async function openInfo() {
     const jid = S.open; S.info = { jid }; paintInfo();
@@ -980,7 +1046,7 @@
     options: node => float(`${option('notify', 'bell', json(NOTIFY, false) === true ? 'Desligar avisos neste aparelho' : 'Ligar avisos neste aparelho')}`, node), notify: toggleNotify,
     send: sendText, mic: startRecording, 'record-drop': () => stopRecording(false), 'record-send': () => stopRecording(true), cancel: () => { if (S.edit) $('.wa-input').value = S.drafts[S.open] || ''; S.edit = null; S.reply = null; paintComposer(); },
     bottom: () => { if (thread(S.open).detached) loadThread(S.open).then(() => { stick = true; paintThread(); }); else toBottom(true); }, jump: node => jumpTo(node.dataset.id),
-    attach: node => float(`${option('pick-media', 'photo', 'Fotos e vídeos')}${touch() ? option('pick-camera', 'camera', 'Câmera') : ''}${option('pick-file', 'file', 'Documento')}`, node),
+    attach: node => float(`${option('pick-media', 'photo', 'Fotos e vídeos')}${touch() ? option('pick-camera', 'camera', 'Câmera') : ''}${option('pick-file', 'file', 'Documento')}${option('approval', 'approve', 'Aprovação')}`, node), approval: openApproval,
     'pick-media': () => { closeLayers(); pickFiles('image/*,video/mp4,video/quicktime'); }, 'pick-camera': () => { closeLayers(); pickFiles('image/*', { capture: true }); }, 'pick-file': () => { closeLayers(); pickFiles('', { asDocument: true }); },
     emoji: node => emojiPicker(node, typeText), 'react-more': node => { const message = target; emojiPicker(node, emoji => react(message, emoji)); }, react: node => react(target, node.dataset.e),
     'tray-close': closeTray, 'tray-pick': node => { tray.at = Number(node.dataset.at); paintTray(); }, 'tray-add': () => pickFiles(''), 'tray-drop': () => { URL.revokeObjectURL(tray.items.splice(tray.at, 1)[0].url); tray.at = Math.max(0, tray.at - 1); paintTray(); }, 'tray-send': sendTray,

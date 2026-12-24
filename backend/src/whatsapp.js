@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import multer from 'multer';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
-import { cleanJid, compareStored, isChatJid, isGroup, isLid, isPerson, normalizePhone, parseRecord, phoneKey, preview } from './whatsapp-messages.js';
+import { applyVote, approvalPoll, cleanJid, compareStored, isChatJid, isGroup, isLid, isPerson, normalizePhone, parseRecord, phoneKey, preview } from './whatsapp-messages.js';
 
 const DAY = 86_400;
 const MAX_FILE = 40 * 1024 * 1024;
@@ -126,6 +126,15 @@ export function registerWhatsapp(app, { query, pool, ok, fail, rateLimit, notify
     FROM (SELECT x.jid AS chat, l.* FROM unnest($1::text[]) AS x(jid) LEFT JOIN LATERAL (SELECT * FROM wa_messages w WHERE w.jid = x.jid AND w.${VISIBLE} ORDER BY w.ts DESC, w.ord DESC LIMIT 1) l ON true) m
     WHERE c.jid = m.chat`, [jids]);
 
+  const orphans = new Map();
+  function wait(item) {
+    if (!item.target) return;
+    const list = orphans.get(item.target) || [];
+    if (list.some(other => other.id === item.id)) return;
+    orphans.set(item.target, [...list, item].slice(-200));
+    if (orphans.size > 3000) orphans.delete(orphans.keys().next().value);
+  }
+
   // historical: carga antiga, entra como lida e não dispara aviso de mensagem nova.
   async function ingest(records, { sentBy = '', markRead = false, historical = false } = {}) {
     const parsed = records.map(parseRecord).filter(Boolean);
@@ -138,8 +147,13 @@ export function registerWhatsapp(app, { query, pool, ok, fail, rateLimit, notify
       }
       for (const item of parsed) if (isLid(item.jid)) item.jid = pairs.get(item.jid) || known.get(item.jid) || item.jid;
 
-      const normal = parsed.filter(item => item.kind !== 'reaction'), reactions = parsed.filter(item => item.kind === 'reaction').sort((a, b) => a.ts - b.ts);
-      const stored = new Map((await query('SELECT id, jid, hash, status, edit_count AS "editCount", deleted, kind, ts, reactions FROM wa_messages WHERE id = ANY($1)', [[...new Set([...normal.map(item => item.id), ...reactions.map(item => item.target)])]])).rows.map(row => [row.id, row]));
+      const attached = item => item.kind === 'reaction' || item.kind === 'vote';
+      const normal = parsed.filter(item => !attached(item)), extras = parsed.filter(attached);
+      // Reação ou voto que chegou antes da mensagem dele: esperava aqui.
+      for (const item of normal) if (orphans.has(item.id)) { extras.push(...orphans.get(item.id)); orphans.delete(item.id); }
+      extras.sort((a, b) => a.ts - b.ts);
+      const reactions = extras.filter(item => item.kind === 'reaction'), votes = extras.filter(item => item.kind === 'vote');
+      const stored = new Map((await query('SELECT id, jid, hash, status, edit_count AS "editCount", deleted, kind, ts, reactions, media FROM wa_messages WHERE id = ANY($1)', [[...new Set([...normal.map(item => item.id), ...extras.map(item => item.target)])]])).rows.map(row => [row.id, row]));
       const fresh = new Map(), updates = [];
       for (const item of normal) {
         const old = stored.get(item.id);
@@ -150,7 +164,7 @@ export function registerWhatsapp(app, { query, pool, ok, fail, rateLimit, notify
       const reacted = new Map();
       for (const item of reactions) {
         const target = fresh.get(item.target) || stored.get(item.target);
-        if (!target) continue;
+        if (!target) { wait(item); continue; }
         const current = reacted.get(item.target)?.value || { ...(target.reactions || {}) };
         const who = item.fromMe ? 'me' : item.sender || item.jid;
         if ((current[who]?.e || '') === item.text || Number(current[who]?.t || 0) > item.ts) continue;
@@ -158,7 +172,15 @@ export function registerWhatsapp(app, { query, pool, ok, fail, rateLimit, notify
         current[who] = { e: item.text, t: item.ts, n: item.fromMe ? 'Você' : item.senderName };
         reacted.set(item.target, { jid: target.jid, value: current });
       }
-      if (!pairs.size && !fresh.size && !updates.length && !reacted.size) return { added: 0, changed: 0 };
+      const voted = new Map();
+      for (const item of votes) {
+        const target = fresh.get(item.target) || stored.get(item.target);
+        if (!target) { wait(item); continue; }
+        if (target.kind !== 'poll') continue;
+        const next = applyVote(voted.get(item.target) || target.media?.votes, item.fromMe ? 'me' : item.sender || item.jid, item);
+        if (next) voted.set(item.target, next);
+      }
+      if (!pairs.size && !fresh.size && !updates.length && !reacted.size && !voted.size) return { added: 0, changed: 0 };
 
       const touched = new Set();
       await transaction(async db => {
@@ -189,11 +211,12 @@ export function registerWhatsapp(app, { query, pool, ok, fail, rateLimit, notify
           touched.add(stored.get(item.id).jid);
         }
         for (const [id, { value }] of reacted) await db.query(`UPDATE wa_messages SET reactions = $2, seq = nextval('wa_seq') WHERE id = $1`, [id, value]);
+        for (const [id, value] of voted) await db.query(`UPDATE wa_messages SET media = COALESCE(media, '{}') || jsonb_build_object('votes', $2::jsonb), seq = nextval('wa_seq') WHERE id = $1`, [id, JSON.stringify(value).replace(/\\u0000/g, '')]);
         if (touched.size) await refreshChats(db, [...touched]);
       });
       const incoming = historical ? [] : [...fresh.values()].filter(item => !item.fromMe);
       await announce({ incoming: incoming.length });
-      return { added: fresh.size, changed: updates.length + reacted.size };
+      return { added: fresh.size, changed: updates.length + reacted.size + voted.size };
     });
   }
 
@@ -306,6 +329,12 @@ export function registerWhatsapp(app, { query, pool, ok, fail, rateLimit, notify
     started = true;
   }
 
+  // Votos das enquetes que já estavam guardadas. Uma vez por inicialização; os novos chegam com as mensagens.
+  async function loadVotes() {
+    const now = Math.floor(Date.now() / 1000);
+    await fetchMessages({ messageType: 'pollUpdateMessage', messageTimestamp: windowOf(now - 60 * DAY, now + DAY) }, { size: 100, maxPages: 10, historical: true });
+  }
+
   async function preloadHistory() {
     const waiting = await query('SELECT jid FROM wa_chats WHERE NOT history ORDER BY last_ts DESC LIMIT 60');
     for (const { jid } of waiting.rows) {
@@ -325,7 +354,7 @@ export function registerWhatsapp(app, { query, pool, ok, fail, rateLimit, notify
       }
       if (!started) {
         await firstLoad();
-        preloadHistory().catch(() => {});
+        loadVotes().catch(() => {}).then(preloadHistory).catch(() => {});
       }
       const now = Math.floor(Date.now() / 1000);
       const probe = Date.now();
@@ -606,6 +635,15 @@ export function registerWhatsapp(app, { query, pool, ok, fail, rateLimit, notify
     if (!text) fail('Escreva a mensagem.');
     if (text.length > 60_000) fail('A mensagem passou do limite do WhatsApp.');
     const message = await once(req.body?.client_id, async () => deliver(req, jid, 'message/sendText', { text, linkPreview: true, quoted: await quotedOf(req.body?.quote) }, 40_000));
+    res.json(ok({ message }));
+  });
+
+  // Enquete com a data e ✅ ❌, no mesmo formato da automação que envia as demandas.
+  app.post(`${base}/approval`, sendLimit, async (req, res) => {
+    watch();
+    const jid = chatJid(req.body?.jid), poll = approvalPoll(req.body?.date);
+    if (!poll) fail('Escolha a data da publicação.');
+    const message = await once(req.body?.client_id, async () => deliver(req, jid, 'message/sendPoll', { ...poll, quoted: await quotedOf(req.body?.quote) }, 40_000));
     res.json(ok({ message }));
   });
 

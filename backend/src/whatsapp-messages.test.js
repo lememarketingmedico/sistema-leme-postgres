@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseRecord, compareStored, chatIdentity, phoneKey, normalizePhone, preview, thumbToBase64 } from './whatsapp-messages.js';
+import { applyVote, approvalPoll, parseRecord, compareStored, chatIdentity, phoneKey, normalizePhone, preview, thumbToBase64 } from './whatsapp-messages.js';
 
 const base = (message, extra = {}) => ({ key: { id: 'A1', remoteJid: '553491112222@s.whatsapp.net', fromMe: false, ...extra.key }, pushName: 'Ana', messageTimestamp: 1_800_000_000, message, ...extra.record });
 
@@ -45,4 +45,22 @@ test('telefones com e sem nono dígito casam', () => {
   assert.equal(phoneKey('(34) 99111-2222'), phoneKey('553491112222@s.whatsapp.net'.split('@')[0]));
   assert.equal(normalizePhone('(34) 99111-2222'), '5534991112222');
   assert.equal(normalizePhone('123'), '');
+});
+test('voto na enquete aponta para ela e mostra a opção', () => {
+  const vote = selectedOptions => parseRecord(base({ pollUpdateMessage: { pollCreationMessageKey: { id: 'P1' }, vote: { selectedOptions } } }));
+  assert.deepEqual([vote(['✅']).kind, vote(['✅']).target, vote(['✅']).options], ['vote', 'P1', ['✅']]);
+  assert.deepEqual(vote([{ type: 'Buffer' }]).options, []);
+  const item = { ts: 10, options: ['✅'], senderName: 'Ana' }, first = applyVote(undefined, 'ana', item);
+  assert.deepEqual(first, { ana: { o: ['✅'], t: 10, n: 'Ana' } });
+  assert.equal(applyVote(first, 'ana', item), null);
+  assert.equal(applyVote(first, 'ana', { ...item, ts: 5, options: ['❌'] }), null);
+  assert.deepEqual(applyVote(first, 'ana', { ...item, ts: 12, options: ['❌'] }).ana.o, ['❌']);
+  const removed = applyVote(first, 'ana', { ...item, ts: 13, options: [] });
+  assert.deepEqual(removed.ana.o, []);
+  assert.equal(applyVote(removed, 'ana', item), null);
+  assert.equal(applyVote(undefined, 'ana', { ...item, options: [] }), null);
+});
+test('enquete de aprovação só com data que existe', () => {
+  assert.deepEqual(approvalPoll('2026-12-17'), { name: '17.12', selectableCount: 1, values: ['✅', '❌'] });
+  for (const value of ['', undefined, '2026-02-30', '17/12/2026', '2026-13-01']) assert.equal(approvalPoll(value), null);
 });

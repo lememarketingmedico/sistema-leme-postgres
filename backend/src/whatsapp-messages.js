@@ -49,6 +49,9 @@ const contactPhone = vcard => (String(vcard || '').match(/waid=(\d+)/) || String
 
 export function readContent(message) {
   const content = unwrap(message);
+  const vote = content.pollUpdateMessage;
+  // A Evolution já entrega o voto aberto, com o nome das opções. Lista vazia: a pessoa desmarcou.
+  if (vote) return { kind: 'vote', text: '', target: String(vote.pollCreationMessageKey?.id || ''), options: (Array.isArray(vote.vote?.selectedOptions) ? vote.vote.selectedOptions : []).filter(item => typeof item === 'string'), context: null, media: null };
   const type = Object.keys(content).find(name => content[name] != null && !IGNORED.has(name) && name !== '__viewOnce' && !['base64', 'mediaUrl', 'speechToText'].includes(name)) || '';
   const value = content[type];
   const context = (value && typeof value === 'object' && value.contextInfo) || null;
@@ -90,6 +93,21 @@ export function readContent(message) {
     case 'call': case 'callLogMesssage': case 'callLogMessage': return result('call', 'Ligação');
     default: return result('unknown');
   }
+}
+
+// Enquete de aprovação, igual à que a automação do N8N envia: a data e as duas respostas.
+export function approvalPoll(value) {
+  const [, year, month, day] = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})$/) || [];
+  const date = new Date(`${value}T12:00:00Z`);
+  if (!day || Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== value || Number(year) < 2000) return null;
+  return { name: `${day}.${month}`, selectableCount: 1, values: ['✅', '❌'] };
+}
+
+// Um voto por pessoa. O mais novo vale; o desmarcado fica com a hora para um aviso antigo não voltar.
+export function applyVote(votes, who, vote) {
+  const old = votes?.[who];
+  if (old ? Number(old.t || 0) > vote.ts || String(old.o) === String(vote.options) : !vote.options.length) return null;
+  return { ...votes, [who]: { o: vote.options, t: vote.ts, n: vote.fromMe ? 'Você' : vote.senderName } };
 }
 
 export function preview({ kind, text, media }) {
