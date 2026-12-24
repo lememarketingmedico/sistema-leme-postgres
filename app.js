@@ -254,13 +254,15 @@ function workspaceDefaultSnapshot() {
     blogExpanded: {},
     blogMonthRef: null,
     navigationHistory: [],
-    filters: { search: '', status: '', client: '' }
+    filters: { search: '', status: '', client: '' },
+    whatsappChat: ''
   };
 }
 
 function getWorkspaceSnapshot() {
   return {
     view: state.view,
+    whatsappChat: state.whatsappChat || '',
     selectedClientId: state.selectedClientId,
     selectedCollaboratorId: state.selectedCollaboratorId,
     clientTab: state.clientTab,
@@ -300,6 +302,7 @@ function applyWorkspaceSnapshot(snapshot = {}) {
     ? next.navigationHistory.map(item => ({ ...item }))
     : [];
   state.filters = { ...(next.filters || base.filters) };
+  state.whatsappChat = next.whatsappChat || '';
   state.modal = null;
   state.lemeInfoDirty = false;
 }
@@ -371,6 +374,7 @@ function workspaceTabTitle(tab) {
   if (view === 'trafego') return 'Tráfego pago';
   if (view === 'relatorios-mes') return 'Relatórios do mês';
   if (view === 'google-business') return 'Google Business';
+  if (view === 'whatsapp') return 'WhatsApp';
   if (view === 'crm') return 'CRM de Prospecção';
   if (view === 'config') return 'Configurações';
 
@@ -1774,9 +1778,13 @@ function startRealtimeSync() {
 
     if (payload.type === 'connected') return;
     if (payload.type !== 'data_changed') return;
+    // As conversas têm a própria atualização, bem mais leve que a sincronização geral.
+    if (payload.entity === 'whatsapp') return window.lemeWhatsapp?.event(payload);
 
     scheduleRealtimeDataSync(payload.entity || '');
   });
+
+  window.lemeWhatsapp?.prepare();
 
   realtimeEventSource.onerror = () => {
     // O navegador reconecta automaticamente. Se a conexão cair, a sincronização automática das telas cobre.
@@ -2532,6 +2540,10 @@ function currentUser() {
 }
 
 
+// O servidor confere tudo de novo. Aqui é só para não mostrar botão que a pessoa não pode usar.
+function isAdminUser() { return currentUser()?.acesso !== 'equipe'; }
+function canUseWhatsapp() { const user = currentUser(); return Boolean(user) && (user.acesso !== 'equipe' || user.whatsapp === true); }
+
 function togglePasswordVisibility(inputId, btn) {
   const input = document.getElementById(inputId);
   if (!input) return;
@@ -2601,6 +2613,8 @@ async function logout() {
     await fetch('/api/logout', { method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify({}) });
   } catch {}
   localStorage.removeItem(STORAGE_KEYS.session);
+  window.lemeWhatsapp?.clear();
+  state.whatsappChat = '';
   if (realtimeEventSource) {
     realtimeEventSource.close();
     realtimeEventSource = null;
@@ -2658,6 +2672,7 @@ function closeMobileMenu() {
 function appShell(content) {
   const nav = [
     ['dashboard', 'Dashboard'],
+    ...(canUseWhatsapp() ? [['whatsapp', 'WhatsApp']] : []),
     ['colaboradores', 'Colaboradores'],
     ['clientes', 'Clientes'],
     ['leme', 'LEME'],
@@ -2700,6 +2715,7 @@ function appShell(content) {
             <small>${todayCount ? `${todayCount} para publicar` : 'Tudo em dia'}</small>
           </span>
         </button>
+        ${canUseWhatsapp() ? `<button type="button" class="mobile-whatsapp ${state.view === 'whatsapp' ? 'active' : ''}" onclick="go('whatsapp')" aria-label="WhatsApp">${window.lemeWhatsapp?.badge() || ''}</button>` : ''}
       </header>
       <button class="mobile-menu-backdrop" type="button" onclick="closeMobileMenu()" aria-label="Fechar menu"></button>
       <aside class="sidebar ${state.mobileMenuOpen ? 'mobile-open' : ''}">
@@ -2720,7 +2736,7 @@ function appShell(content) {
           </button>
 
           <nav class="nav">
-            ${nav.map(([key,label]) => `<button class="${state.view===key?'active':''}" onclick="go('${key}')">${label}${key === 'google-business' ? window.googleBusinessBadge?.() || '' : ''}</button>`).join('')}
+            ${nav.map(([key,label]) => `<button class="${state.view===key?'active':''}" onclick="go('${key}')">${label}${key === 'google-business' ? window.googleBusinessBadge?.() || '' : key === 'whatsapp' ? window.lemeWhatsapp?.badge() || '' : ''}</button>`).join('')}
           </nav>
         </div>
 
@@ -2798,9 +2814,12 @@ function render(options = {}) {
     if (state.view === 'studio') content = renderLemeStudioPage();
     if (state.view === 'crm' && typeof window.crmRenderPage === 'function') content = window.crmRenderPage();
     if (state.view === 'config') content = renderConfigPage();
+    if (state.view === 'whatsapp') content = canUseWhatsapp() ? '<div id="wa_slot"></div>' : '<div class="empty">Seu usuário não tem acesso ao WhatsApp da LEME. Peça para um administrador liberar em Colaboradores.</div>';
 
+    if (state.view === 'whatsapp' && window.lemeWhatsapp?.mounted() && document.getElementById('wa_slot')) return refreshAroundWhatsapp();
     const previousChat = captureLemeChat();
     document.getElementById('app').innerHTML = appShell(content) + renderModal() + renderCalendarPostContextMenu();
+    if (state.view === 'whatsapp') mountWhatsapp();
     applyTheme();
     initAutoGrowTextareas();
     initializeLemeArtCanvases();
@@ -2819,9 +2838,39 @@ function render(options = {}) {
 }
 
 
+// Com o WhatsApp aberto, só o menu e as abas são redesenhados. A conversa fica intocada,
+// então a sincronização não fecha o teclado do celular nem interrompe um áudio.
+function refreshAroundWhatsapp() {
+  const app = document.getElementById('app'), shell = app.querySelector('.app-shell');
+  const next = document.createElement('template');
+  next.innerHTML = appShell('') + renderModal() + renderCalendarPostContextMenu();
+  const fresh = next.content.querySelector('.app-shell');
+  shell.className = fresh.className;
+  for (const part of ['.mobile-app-header', '.sidebar', '.workspace-tabs-bar']) {
+    const old = shell.querySelector(part), novo = fresh.querySelector(part);
+    if (old && novo && old.outerHTML !== novo.outerHTML) { const top = old.scrollTop; old.replaceWith(novo); novo.scrollTop = top; }
+  }
+  fresh.remove();
+  while (shell.nextSibling) shell.nextSibling.remove();
+  app.append(next.content);
+  mountWhatsapp();
+}
+function mountWhatsapp() {
+  const slot = document.getElementById('wa_slot');
+  if (slot) window.lemeWhatsapp?.mount(slot, state.whatsappChat || '');
+}
+// No celular, abrir uma conversa vira uma página do histórico: o botão voltar do aparelho volta para a lista.
+window.lemeWhatsappNav = (jid, push) => {
+  if ((state.whatsappChat || '') === jid) return;
+  state.whatsappChat = jid;
+  window.lemeWhatsappPushed = push || (Boolean(jid) && window.lemeWhatsappPushed);
+  pushBrowserNavigationState({ replace: !push });
+};
+
 function getNavigationSnapshot() {
   return {
     view: state.view,
+    whatsappChat: state.whatsappChat || '',
     selectedClientId: state.selectedClientId,
     selectedCollaboratorId: state.selectedCollaboratorId,
     clientTab: state.clientTab,
@@ -2929,6 +2978,12 @@ window.addEventListener('popstate', event => {
     return;
   }
 
+  if (state.view === 'whatsapp' && window.lemeWhatsapp?.back()) {
+    // Fechou só o menu ou a foto: a página atual continua no histórico.
+    window.history.pushState(browserNavigationEntry(browserNavigationCurrentIndex), document.title, window.location.href);
+    return;
+  }
+
   browserNavigationCurrentIndex = Number(entry.index || 0);
   restoreBrowserNavigationEntry(entry);
 
@@ -2973,6 +3028,7 @@ function goBack() {
   }
 
   state.view = previous.view || 'dashboard';
+  state.whatsappChat = previous.whatsappChat || '';
   state.selectedClientId = previous.selectedClientId || null;
   state.selectedCollaboratorId = previous.selectedCollaboratorId || null;
   state.clientTab = previous.clientTab || 'calendario';
@@ -3026,6 +3082,8 @@ function go(view, options = {}) {
 
   if (view !== 'cliente') state.selectedClientId = null;
   if (view !== 'colaborador') state.selectedCollaboratorId = null;
+  // No celular o WhatsApp abre na lista. No computador volta na conversa que estava aberta.
+  if (view === 'whatsapp' && window.matchMedia('(max-width: 860px)').matches) { state.whatsappChat = ''; window.lemeWhatsappPushed = false; }
 
   render({ skipAutoSync: true });
   pushBrowserNavigationState();
@@ -3140,7 +3198,7 @@ function renderDashboard() {
             <div class="dashboard-access-empty">
               <strong>Nenhum colaborador cadastrado</strong>
               <p>Cadastre a equipe para criar atalhos de acesso.</p>
-              <button class="btn" onclick="openCollaboratorModal()">Novo colaborador</button>
+              ${isAdminUser() ? '<button class="btn" onclick="openCollaboratorModal()">Novo colaborador</button>' : ''}
             </div>
           `}
         </div>
@@ -3696,12 +3754,28 @@ function markLemeInfoDirty() {
 }
 
 function lemePasswordInput(id, value = '') {
+  const admin = isAdminUser();
   return `
     <div class="password-field">
-      <input class="input" type="password" id="${escapeAttr(id)}" value="${escapeAttr(value)}" autocomplete="new-password">
-      <button type="button" onclick="togglePasswordVisibility('${escapeAttr(id)}', this)">Ver</button>
+      <input class="input" type="password" id="${escapeAttr(id)}" value="${escapeAttr(value)}" autocomplete="new-password" ${admin ? '' : 'disabled title="Só um administrador vê e troca as senhas da LEME"'}>
+      ${admin ? `<button type="button" onclick="revealLemeSecret('${escapeAttr(id)}', this)">Ver</button>` : ''}
     </div>
   `;
+}
+
+async function revealLemeSecret(inputId, button) {
+  const input = document.getElementById(inputId);
+  // Só busca no servidor quando o campo ainda tem os pontinhos. Senha recém-digitada é mostrada direto.
+  if (input && input.type === 'password' && /^•+$/.test(input.value)) {
+    try {
+      const data = await fetchApiJson(`/api/leme/secrets/${encodeURIComponent(inputId.replace(/^leme_/, ''))}/reveal`, { method: 'POST' });
+      // A tela pode ter sido redesenhada durante a espera, por isso o campo é procurado de novo.
+      const current = document.getElementById(inputId);
+      if (!current) return;
+      current.value = data.value || '';
+    } catch (error) { return toast(error.message || 'Não foi possível abrir a senha.'); }
+  }
+  togglePasswordVisibility(inputId, button?.isConnected ? button : document.getElementById(inputId)?.closest('.password-field')?.querySelector('button'));
 }
 
 function renderLemeInformation(profile, posts) {
@@ -8889,7 +8963,7 @@ function renderCollaboratorsPage() {
   return `
     <section class="topbar">
       <div><p class="eyebrow">Colaboradores</p><h1>Equipe e rotina</h1></div>
-      <button class="btn" onclick="openCollaboratorModal()">Novo colaborador</button>
+      ${isAdminUser() ? '<button class="btn" onclick="openCollaboratorModal()">Novo colaborador</button>' : ''}
     </section>
 
     <section class="grid cols-2">
@@ -8918,11 +8992,11 @@ function renderCollaboratorsPage() {
                 <small>${escapeHtml(col.cargo || '')}</small>
               </div>
 
-              <button
+              ${isAdminUser() || String(getSession()?.collaboratorId || '') === collaboratorId ? `<button
                 class="btn ghost collaborator-edit-button"
                 onclick="event.stopPropagation(); openCollaboratorModal('${escapeAttr(collaboratorId)}')">
                 Editar
-              </button>
+              </button>` : ''}
             </div>
 
             <p>
@@ -11383,6 +11457,7 @@ async function createClient() {
 
 function renderCollaboratorModal() {
   const editing = state.modal.collaboratorId ? getCollaborators().find(c => c.id === state.modal.collaboratorId) : null;
+  const admin = isAdminUser(), level = editing ? editing.acesso || 'admin' : 'equipe';
   return `
     <div
       class="modal-backdrop"
@@ -11394,7 +11469,7 @@ function renderCollaboratorModal() {
           <h2>${editing ? escapeHtml(editing.nome) : 'Criar colaborador'}</h2>
         </div>
         <div class="modal-top-actions">
-          ${editing ? `<button class="btn danger" onclick="deleteCollaborator('${editing.id}')">Excluir</button>` : ''}
+          ${editing && admin ? `<button class="btn danger" onclick="deleteCollaborator('${editing.id}')">Excluir</button>` : ''}
           <button class="btn secondary" onclick="closeModal()">Cancelar</button>
           <button class="btn" onclick="${editing ? `updateCollaborator('${editing.id}')` : 'createCollaborator()'}">${editing ? 'Salvar' : 'Criar'}</button>
           <button class="close" onclick="closeModal()">×</button>
@@ -11402,7 +11477,7 @@ function renderCollaboratorModal() {
       </div>
       <div class="form-grid">
         <label>Nome <input class="input" id="col_nome" value="${escapeAttr(editing?.nome || '')}"></label>
-        <label>Cargo / função <input class="input" id="col_cargo" value="${escapeAttr(editing?.cargo || '')}"></label>
+        <label>Cargo / função <input class="input" id="col_cargo" value="${escapeAttr(editing?.cargo || '')}" ${admin ? '' : 'disabled'}></label>
         <label>Usuário de acesso <input class="input" id="col_usuario" value="${escapeAttr(editing?.usuario || editing?.nome || '')}"></label>
         <label>Senha de acesso
           <div class="password-field">
@@ -11412,11 +11487,19 @@ function renderCollaboratorModal() {
         </label>
         <label>E-mail <input class="input" id="col_email" value="${escapeAttr(editing?.email || '')}"></label>
         <label>Telefone <input class="input" id="col_telefone" value="${escapeAttr(editing?.telefone || '')}"></label>
-        <label>Salário mensal <input class="input" id="col_salario_mensal" value="${escapeAttr(editing?.salario_mensal || editing?.salario || '')}" placeholder="Ex: 2000,00"></label>
+        ${admin ? `<label>Salário mensal <input class="input" id="col_salario_mensal" value="${escapeAttr(editing?.salario_mensal || editing?.salario || '')}" placeholder="Ex: 2000,00"></label>` : ''}
         <label>Cor de identificação <input class="input" type="color" id="col_cor" value="${escapeAttr(editing?.cor || '#4d95c6')}"></label>
-        <label>Status
+        ${admin ? `<label>Status
           <select class="select" id="col_status">${['Ativo','Inativo'].map(s => `<option ${editing?.status===s?'selected':''}>${s}</option>`).join('')}</select>
         </label>
+        <label>Nível de acesso
+          <select class="select" id="col_acesso" onchange="document.getElementById('col_whatsapp_linha').hidden = this.value === 'admin'">
+            <option value="equipe" ${level === 'admin' ? '' : 'selected'}>Equipe</option>
+            <option value="admin" ${level === 'admin' ? 'selected' : ''}>Administrador</option>
+          </select>
+          <small>O administrador também cuida de colaboradores, salários e senhas da LEME.</small>
+        </label>
+        <label id="col_whatsapp_linha" class="col-whatsapp" ${level === 'admin' ? 'hidden' : ''}><input type="checkbox" id="col_whatsapp" ${editing?.whatsapp === true ? 'checked' : ''}> <span>Pode usar o WhatsApp da LEME</span></label>` : ''}
       </div>
     </div></div>
   `;
@@ -11427,14 +11510,18 @@ function collectCollaborator() {
   const data = {
     nome: val('col_nome'),
     usuario: val('col_usuario') || val('col_nome'),
-    cargo: val('col_cargo'),
     email: val('col_email'),
     telefone: val('col_telefone'),
+    cor: val('col_cor') || '#4d95c6'
+  };
+  if (isAdminUser()) Object.assign(data, {
+    cargo: val('col_cargo'),
     salario_mensal: parseMoneyValue(val('col_salario_mensal')),
     salario: parseMoneyValue(val('col_salario_mensal')),
-    cor: val('col_cor') || '#4d95c6',
-    status: val('col_status') || 'Ativo'
-  };
+    status: val('col_status') || 'Ativo',
+    acesso: val('col_acesso') === 'admin' ? 'admin' : 'equipe',
+    whatsapp: document.getElementById('col_whatsapp')?.checked === true
+  });
   if (password) data.senha = password;
   return data;
 }

@@ -25,6 +25,8 @@ import { originalText, registerGoogleBusiness } from './google-business.js';
 import { registerGoogleBusinessMcp } from './google-business-mcp.js';
 import { registerPsdModelsMcp } from './psd-models-mcp.js';
 import { registerFastSync } from './fast-sync.js';
+import { allowedChange, firstLevels, hidePrivate, isAdmin, usesWhatsapp } from './access.js';
+import { registerWhatsapp } from './whatsapp.js';
 import { createPageAssets } from './page-assets.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -566,17 +568,14 @@ function maskRecordSecrets(record, fields = CLIENT_SECRET_FIELDS) {
   return clean;
 }
 
-// Senhas da própria LEME: aparecem para quem fez login, nunca para a chave do N8N.
+// Senhas da própria LEME: ficam criptografadas no banco e só um administrador pode abrir, uma por vez.
 const LEME_SECRET_FIELDS = ['instagram_senha','facebook_senha','google_senha','wordpress_senha','registrobr_senha','easypanel_senha','canva_senha','n8n_senha','github_token'];
-async function listLemeProfile(req) {
-  const rows = await listTable('leme_profile');
-  return req.auth?.type === 'session' ? rows : rows.map(row => maskRecordSecrets(row, LEME_SECRET_FIELDS));
-}
 
-function sanitizeRows(table, rows) {
+function sanitizeRows(table, rows, auth = null) {
   const data = rowsData(rows);
-  if (table === 'colaboradores') return data.map(sanitizeColaborador);
+  if (table === 'colaboradores') return data.map(row => auth?.type === 'session' && !auth.admin ? hidePrivate(sanitizeColaborador(row)) : sanitizeColaborador(row));
   if (table === 'clientes') return data.map(row => maskRecordSecrets(row));
+  if (table === 'leme_profile') return data.map(row => maskRecordSecrets(row, LEME_SECRET_FIELDS));
   return data;
 }
 
@@ -618,7 +617,7 @@ async function requireAuth(req, res, next) {
 
   const tokenHash = sessionTokenHash(token);
   const found = await query(
-    `SELECT s.token_hash, s.colaborador_id, s.usuario FROM user_sessions s
+    `SELECT s.token_hash, s.colaborador_id, s.usuario, c.data->>'acesso' AS acesso, c.data->>'whatsapp' AS whatsapp FROM user_sessions s
      JOIN colaboradores c ON c.registro_id = s.colaborador_id
      WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now()
        AND COALESCE(NULLIF(c.status, ''), NULLIF(c.data->>'status', ''), 'Ativo') = 'Ativo'
@@ -628,7 +627,8 @@ async function requireAuth(req, res, next) {
 
   if (!found.rows[0]) return res.status(401).json({ ok: false, error: 'Sessão expirada. Faça login novamente.' });
 
-  req.auth = { type: 'session', colaborador_id: found.rows[0].colaborador_id, usuario: found.rows[0].usuario };
+  const person = { acesso: found.rows[0].acesso, whatsapp: found.rows[0].whatsapp === 'true' };
+  req.auth = { type: 'session', colaborador_id: found.rows[0].colaborador_id, usuario: found.rows[0].usuario, admin: isAdmin(person), whatsapp: usesWhatsapp(person) };
   query('UPDATE user_sessions SET last_seen_at = now() WHERE token_hash = $1', [tokenHash]).catch(() => {});
   return next();
 }
@@ -739,13 +739,15 @@ async function upsertCliente(input) {
   return maskRecordSecrets(record);
 }
 
-async function upsertLemeProfile(input) {
+async function upsertLemeProfile(input, { canChangeSecrets = true } = {}) {
   const record = { ...asJson(input) };
   const registroId = 'leme';
-  const masked = LEME_SECRET_FIELDS.filter(field => isSecretMask(record[field]));
-  if (masked.length) {
-    const previous = (await query('SELECT data FROM leme_profile WHERE registro_id = $1', [registroId])).rows[0]?.data || {};
-    for (const field of masked) record[field] = previous[field] || '';
+  const previous = (await query('SELECT data FROM leme_profile WHERE registro_id = $1', [registroId])).rows[0]?.data || {};
+  for (const field of LEME_SECRET_FIELDS) {
+    const sent = record[field];
+    // Pontinhos, campo ausente ou pessoa sem permissão: a senha guardada continua a mesma. Campo vazio apaga.
+    if (!canChangeSecrets || sent === undefined || sent === null || isSecretMask(sent)) record[field] = previous[field] || '';
+    else record[field] = encryptIntegrationSecret(sent);
   }
   record.id = registroId;
   record.registro_id = registroId;
@@ -764,7 +766,7 @@ async function upsertLemeProfile(input) {
       record.updated_at
     ]);
 
-  return record;
+  return maskRecordSecrets(record, LEME_SECRET_FIELDS);
 }
 
 async function upsertPublicacao(input) {
@@ -899,9 +901,9 @@ async function upsertCrmAction(input) {
   return record;
 }
 
-async function listTable(table) {
+async function listTable(table, auth = null) {
   const result = await query(`SELECT registro_id, data FROM ${table} ORDER BY updated_at DESC`);
-  return sanitizeRows(table, result.rows);
+  return sanitizeRows(table, result.rows, auth);
 }
 
 async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
@@ -1130,9 +1132,9 @@ app.get('/api/realtime', (req, res) => {
 });
 
 registerFastSync(app, { query, ok, fail, sanitizeRows, broadcastRealtime });
-app.post('/webhook/listar-colaboradores', async (_req, res) => res.json(ok({ data: await listTable('colaboradores') })));
+app.post('/webhook/listar-colaboradores', async (req, res) => res.json(ok({ data: await listTable('colaboradores', req.auth) })));
 app.post('/webhook/listar-clientes', async (_req, res) => res.json(ok({ data: await listTable('clientes') })));
-app.post('/webhook/listar-informacoes-leme', async (req, res) => res.json(ok({ data: await listLemeProfile(req) })));
+app.post('/webhook/listar-informacoes-leme', async (req, res) => res.json(ok({ data: await listTable('leme_profile') })));
 app.post('/webhook/listar-publicacoes', async (_req, res) => res.json(ok({ data: await listTable('publicacoes') })));
 app.post('/webhook/listar-eventos', async (_req, res) => res.json(ok({ data: await listTable('eventos') })));
 app.post('/webhook/listar-trafego-pago', async (_req, res) => res.json(ok({ data: await listTable('trafego_pago') })));
@@ -1148,9 +1150,9 @@ app.get('/api/sync', async (req, res) => res.json(ok({
     requested_by: String(req.query.calendar_requested_by || '').trim(),
     request_id: String(req.query.calendar_request_id || '').trim()
   },
-  colaboradores: await listTable('colaboradores'),
+  colaboradores: await listTable('colaboradores', req.auth),
   clientes: await listTable('clientes'),
-  leme_profile: await listLemeProfile(req),
+  leme_profile: await listTable('leme_profile'),
   publicacoes: await listTable('publicacoes'),
   eventos: await listTable('eventos'),
   trafego_pago: await listTable('trafego_pago'),
@@ -1174,7 +1176,7 @@ app.get('/api/system-health', async (_req, res) => {
   `);
   const sessions = await query(`SELECT COUNT(*)::int AS ativas FROM user_sessions WHERE revoked_at IS NULL AND expires_at > now()`);
   res.json(ok({
-    version: '112.79.1',
+    version: '112.80.0',
     banco: dbSize.rows[0],
     tabelas: tables.rows,
     sessoes_ativas: sessions.rows[0]?.ativas || 0,
@@ -1454,11 +1456,18 @@ function checkNewPassword(payload = {}, required = false) {
   return informed;
 }
 
+// Sempre precisa sobrar um administrador ativo, senão ninguém mais consegue cuidar dos acessos.
+async function keepOneAdmin(registroId, next) {
+  if (isAdmin(next) && String(next.status || 'Ativo') === 'Ativo') return;
+  const others = await query(`SELECT 1 FROM colaboradores WHERE registro_id <> $1 AND data->>'acesso' = 'admin' AND COALESCE(NULLIF(status,''),'Ativo') = 'Ativo' LIMIT 1`, [registroId]);
+  if (!others.rows[0]) fail('Este é o único administrador ativo. Dê o acesso de administrador a outra pessoa antes.', 409);
+}
 app.post('/webhook/criar-colaborador', async (req, res) => {
+  if (!req.auth.admin) fail('Só um administrador pode criar colaboradores.', 403);
   const payload = unwrapBody(req.body, ['colaborador', 'collaborator']);
   checkNewPassword(payload, true);
   const { senha_hash, password_hash, ...safePayload } = payload;
-  const record = await upsertColaborador(safePayload);
+  const record = await upsertColaborador({ ...safePayload, acesso: safePayload.acesso === 'admin' ? 'admin' : 'equipe' });
   broadcastRealtime('colaboradores', 'created', record.registro_id);
   res.json(ok({ action: 'created', registro_id: record.registro_id, data: record }));
 });
@@ -1468,7 +1477,14 @@ app.post('/webhook/atualizar-colaborador', async (req, res) => {
   if (!registroId) fail('registro_id obrigatório para atualizar colaborador');
   const passwordChanged = checkNewPassword(payload);
   // O hash da senha nunca vem de fora.
-  const { senha_hash, password_hash, ...safePayload } = payload;
+  const current = (await query('SELECT data FROM colaboradores WHERE registro_id = $1', [registroId])).rows[0]?.data;
+  const allowed = allowedChange({ auth: req.auth, current, payload: { ...payload, id: registroId, registro_id: registroId } });
+  if (!allowed) fail('Só um administrador pode alterar o cadastro de outra pessoa.', 403);
+  const { senha_hash, password_hash, ...safePayload } = allowed;
+  // Telas abertas antes da atualização não mandam estes campos: vale o que já está guardado.
+  if (!['admin', 'equipe'].includes(safePayload.acesso)) safePayload.acesso = current?.acesso || 'equipe';
+  if (typeof safePayload.whatsapp !== 'boolean') safePayload.whatsapp = current?.whatsapp === true;
+  if (isAdmin(current)) await keepOneAdmin(registroId, safePayload);
   const record = await upsertColaborador({ ...safePayload, id: registroId, registro_id: registroId });
   const inactive = String(record.status || 'Ativo') !== 'Ativo';
   if (inactive) await endCollaboratorSessions(registroId, { connectors: true });
@@ -1479,6 +1495,8 @@ app.post('/webhook/atualizar-colaborador', async (req, res) => {
 app.post('/webhook/deletar-colaborador', async (req, res) => {
   const registroId = bodyRegistroId(req.body, ['colaborador', 'collaborator']);
   if (!registroId) fail('registro_id obrigatório para excluir colaborador');
+  if (!req.auth.admin) fail('Só um administrador pode excluir colaboradores.', 403);
+  await keepOneAdmin(registroId, null);
 
   const linked = await query(`
     SELECT
@@ -1530,6 +1548,11 @@ app.post('/webhook/atualizar-cliente', async (req, res) => {
   res.json(ok({ action: 'updated', registro_id: record.registro_id, data: record }));
 });
 
+async function auditReveal(req, clientId, field) {
+  const forwarded = String(req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim();
+  const ipHash = crypto.createHash('sha256').update(forwarded).digest('hex');
+  await query('INSERT INTO credential_access_audit(client_id,field_name,collaborator_id,ip_hash) VALUES($1,$2,$3,$4)', [clientId, field, String(req.auth.colaborador_id || ''), ipHash]);
+}
 app.post('/api/clients/:clientId/secrets/:field/reveal', rateLimit({ windowMs: 60_000, max: 20, keyPrefix: 'secret-reveal' }), async (req,res)=>{
   if (req.auth?.type !== 'session') fail('A revelação de credenciais exige uma sessão de colaborador.',403);
   const field=String(req.params.field||'');
@@ -1538,18 +1561,24 @@ app.post('/api/clients/:clientId/secrets/:field/reveal', rateLimit({ windowMs: 6
   if(!found.rows[0]) fail('Cliente não encontrado.',404);
   const encrypted=String(found.rows[0].data?.[field]||'');
   const value=encrypted ? decryptIntegrationSecret(encrypted) : '';
-  const forwarded=String(req.headers['x-forwarded-for']||req.ip||'').split(',')[0].trim();
-  const ipHash=crypto.createHash('sha256').update(forwarded).digest('hex');
-  await query('INSERT INTO credential_access_audit(client_id,field_name,collaborator_id,ip_hash) VALUES($1,$2,$3,$4)',[String(req.params.clientId||''),field,String(req.auth.colaborador_id||''),ipHash]);
+  await auditReveal(req,String(req.params.clientId||''),field);
   res.setHeader('Cache-Control','no-store');
   res.json(ok({value}));
 });
+app.post('/api/leme/secrets/:field/reveal', rateLimit({ windowMs: 60_000, max: 20, keyPrefix: 'secret-reveal' }), async (req, res) => {
+  if (!req.auth?.admin) fail('Só um administrador pode ver as senhas da LEME.', 403);
+  const field = String(req.params.field || '');
+  if (!LEME_SECRET_FIELDS.includes(field)) fail('Credencial inválida.', 404);
+  const saved = (await query("SELECT data->>$1 AS value FROM leme_profile WHERE registro_id = 'leme'", [field])).rows[0]?.value || '';
+  const value = saved ? decryptIntegrationSecret(saved) : '';
+  await auditReveal(req, 'leme', field);
+  res.set('Cache-Control', 'no-store').json(ok({ value }));
+});
 app.post('/webhook/salvar-informacoes-leme', async (req, res) => {
   const payload = unwrapBody(req.body, ['leme', 'perfil', 'profile']);
-  const record = await upsertLemeProfile(payload);
+  const record = await upsertLemeProfile(payload, { canChangeSecrets: req.auth?.type !== 'session' || req.auth.admin });
   broadcastRealtime('leme_profile', 'updated', record.registro_id);
-  const data = req.auth?.type === 'session' ? record : maskRecordSecrets(record, LEME_SECRET_FIELDS);
-  res.json(ok({ action: 'saved', registro_id: record.registro_id, data }));
+  res.json(ok({ action: 'saved', registro_id: record.registro_id, data: record }));
 });
 app.post('/webhook/deletar-cliente', async (req, res) => {
   const registroId = bodyRegistroId(req.body, ['cliente', 'client']);
@@ -4042,6 +4071,7 @@ registerLemeStudio(app, {
   broadcastRealtime
 });
 registerStudioCloud(app,{query,pool,ok,fail,enqueue:enqueueStudioJobs});
+registerWhatsapp(app, { query, pool, ok, fail, rateLimit, notify: extra => broadcastRealtime('whatsapp', 'updated', '', extra) });
 registerPsdModelsMcp({ app, mountMcp, query, pool, origin: MCP_ORIGIN, resource: PSD_MCP_URL, broadcastRealtime });
 
 
@@ -4085,6 +4115,7 @@ app.use((err, _req, res, _next) => {
   console.error(err);
   // Erros do banco revelam nomes de tabelas e colunas: o detalhe fica só no log.
   const databaseError = !err.status && err.severity && /^[0-9A-Z]{5}$/.test(String(err.code || ''));
+  if (err.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ ok: false, error: 'O arquivo é grande demais.' });
   res.status(err.status || 500).json({ ok: false, error: databaseError ? 'Erro interno ao acessar o banco de dados.' : (err.message || 'Erro interno') });
 });
 
@@ -4113,6 +4144,23 @@ async function repairPlaintextClientSecrets() {
     }
     if(changed) await query('UPDATE clientes SET data=$2,updated_at=now() WHERE registro_id=$1',[row.registro_id,data]);
   }
+}
+
+async function protectLemeSecrets() {
+  const rows = await query('SELECT registro_id, data FROM leme_profile');
+  for (const row of rows.rows) {
+    const data = { ...(row.data || {}) };
+    const open = LEME_SECRET_FIELDS.filter(field => data[field] && !String(data[field]).startsWith('v1:'));
+    if (!open.length) continue;
+    for (const field of open) data[field] = encryptIntegrationSecret(data[field]);
+    await query('UPDATE leme_profile SET data = $2, updated_at = now() WHERE registro_id = $1', [row.registro_id, data]);
+  }
+}
+
+async function assignAccessLevels() {
+  const rows = await query(`SELECT registro_id, status, cargo, data FROM colaboradores`);
+  const people = rows.rows.map(row => ({ id: row.registro_id, acesso: row.data?.acesso, cargo: row.cargo || row.data?.cargo, active: String(row.status || row.data?.status || 'Ativo') === 'Ativo' }));
+  for (const [id, acesso] of firstLevels(people)) await query(`UPDATE colaboradores SET data = data || jsonb_build_object('acesso', $2::text) WHERE registro_id = $1`, [id, acesso]);
 }
 
 async function repairCrudWrapperRows() {
@@ -4184,5 +4232,7 @@ await runMigrations();
 await repairCrudWrapperRows();
 await repairPlaintextPasswords();
 await repairPlaintextClientSecrets();
+await protectLemeSecrets();
 await seedIfEmpty();
-app.listen(PORT, () => console.log(`Sistema LEME v112.79.1 rodando na porta ${PORT} com LEME Studio`));
+await assignAccessLevels();
+app.listen(PORT, () => console.log(`Sistema LEME v112.80.0 rodando na porta ${PORT} com LEME Studio`));

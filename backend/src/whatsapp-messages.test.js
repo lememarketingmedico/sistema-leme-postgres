@@ -1,0 +1,48 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { parseRecord, compareStored, chatIdentity, phoneKey, normalizePhone, preview, thumbToBase64 } from './whatsapp-messages.js';
+
+const base = (message, extra = {}) => ({ key: { id: 'A1', remoteJid: '553491112222@s.whatsapp.net', fromMe: false, ...extra.key }, pushName: 'Ana', messageTimestamp: 1_800_000_000, message, ...extra.record });
+
+test('texto simples, com citação e menção', () => {
+  assert.equal(parseRecord(base({ conversation: 'Oi' })).text, 'Oi');
+  const item = parseRecord(base({ extendedTextMessage: { text: 'Sim', contextInfo: { stanzaId: 'Z9', participant: '553499:3@s.whatsapp.net', quotedMessage: { imageMessage: { caption: 'Arte nova' } }, mentionedJid: ['5534@s.whatsapp.net'] } } }));
+  assert.deepEqual([item.quote.id, item.quote.kind, item.quote.text, item.quote.sender], ['Z9', 'image', 'Arte nova', '553499@s.whatsapp.net']);
+  assert.equal(item.mentions.length, 1);
+});
+test('código interno (@lid) e número são a mesma conversa', () => {
+  assert.deepEqual(chatIdentity({ remoteJid: '123@lid', remoteJidAlt: '5534988887777@s.whatsapp.net' }), { jid: '5534988887777@s.whatsapp.net', lid: '123@lid' });
+  assert.deepEqual(chatIdentity({ remoteJid: '5534988887777:4@s.whatsapp.net', remoteJidAlt: '123@lid' }), { jid: '5534988887777@s.whatsapp.net', lid: '123@lid' });
+});
+test('status, canais e avisos internos não viram conversa', () => {
+  assert.equal(parseRecord(base({ conversation: 'x' }, { key: { remoteJid: 'status@broadcast' } })), null);
+  assert.equal(parseRecord(base({ conversation: 'x' }, { key: { remoteJid: '1@newsletter' } })), null);
+  assert.equal(parseRecord(base({ protocolMessage: { type: 0 } })), null);
+  assert.equal(parseRecord(base({ senderKeyDistributionMessage: {}, messageContextInfo: {} })), null);
+});
+test('mídias, documento com legenda e visualização única', () => {
+  const doc = parseRecord(base({ documentWithCaptionMessage: { message: { documentMessage: { fileName: 'contrato.pdf', caption: 'Segue', mimetype: 'application/pdf', fileLength: { low: 2048, high: 0 } } } } }));
+  assert.deepEqual([doc.kind, doc.text, doc.media.name, doc.media.size], ['document', 'Segue', 'contrato.pdf', 2048]);
+  assert.equal(parseRecord(base({ viewOnceMessageV2: { message: { imageMessage: { mimetype: 'image/jpeg' } } } })).media.once, true);
+  assert.equal(preview(parseRecord(base({ audioMessage: { ptt: true, seconds: 65 } }))), '1:05');
+  assert.equal(thumbToBase64({ 0: 255, 1: 216 }), Buffer.from([255, 216]).toString('base64'));
+});
+test('confirmação de leitura pega o maior estado', () => {
+  const item = parseRecord(base({ conversation: 'x' }, { key: { fromMe: true }, record: { MessageUpdate: [{ status: 'READ' }, { status: 'DELIVERY_ACK' }] } }));
+  assert.equal(item.status, 3);
+  assert.equal(parseRecord(base({ conversation: 'x' }, { key: { fromMe: true } })).status, 1);
+});
+test('editada, apagada e aviso repetido', () => {
+  const stored = { hash: 'a', status: 1, editCount: 0, deleted: false };
+  assert.equal(compareStored(stored, { hash: 'a', status: 1, editCount: 0 }), null);
+  assert.equal(compareStored(stored, { hash: 'b', text: 'novo', status: 1, editCount: 1 }).edited, true);
+  assert.equal(compareStored(stored, { hash: 'a', status: 1, editCount: 1 }).deleted, true);
+  // O texto novo pode chegar uma consulta antes do aviso: a segunda consulta não pode virar "apagada".
+  const after = compareStored(stored, { hash: 'b', text: 'novo', status: 1, editCount: 0 });
+  assert.equal(compareStored({ ...stored, ...after }, { hash: 'b', text: 'novo', status: 1, editCount: 1 }), null);
+});
+test('telefones com e sem nono dígito casam', () => {
+  assert.equal(phoneKey('(34) 99111-2222'), phoneKey('553491112222@s.whatsapp.net'.split('@')[0]));
+  assert.equal(normalizePhone('(34) 99111-2222'), '5534991112222');
+  assert.equal(normalizePhone('123'), '');
+});

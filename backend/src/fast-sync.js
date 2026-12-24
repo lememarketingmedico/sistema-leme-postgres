@@ -43,8 +43,10 @@ export function registerFastSync(app, { query, ok, fail, sanitizeRows, broadcast
     recent.set(table, list);
   }
 
-  async function readTable(table, asked) {
-    const marks = await query(`SELECT registro_id, left(md5($1 || data::text), 12) AS marca FROM ${table}`, [salt]);
+  async function readTable(table, asked, auth) {
+    // Administrador e equipe recebem campos diferentes destas tabelas, então cada nível tem a sua versão.
+    const mark = ['colaboradores', 'leme_profile'].includes(table) ? `${salt}|2|${auth?.admin ? 'admin' : 'equipe'}` : salt;
+    const marks = await query(`SELECT registro_id, left(md5($1 || data::text), 12) AS marca FROM ${table}`, [mark]);
     const current = Object.fromEntries(marks.rows.map(row => [row.registro_id, row.marca]));
     const version = tableVersion(current);
     remember(table, version, current);
@@ -56,7 +58,7 @@ export function registerFastSync(app, { query, ok, fail, sanitizeRows, broadcast
 
     if (!asked.parcial || !known) {
       const all = await query(`SELECT registro_id, data FROM ${table} ORDER BY updated_at DESC`);
-      return { versao: version, completo: true, linhas: sanitizeRows(table, all.rows), ...(asked.parcial ? { marcas: current } : {}) };
+      return { versao: version, completo: true, linhas: sanitizeRows(table, all.rows, auth), ...(asked.parcial ? { marcas: current } : {}) };
     }
     const { changed, removed } = diffTable(current, known, dirty);
     const rows = changed.size
@@ -64,7 +66,7 @@ export function registerFastSync(app, { query, ok, fail, sanitizeRows, broadcast
       : [];
     return {
       versao: version,
-      linhas: sanitizeRows(table, rows),
+      linhas: sanitizeRows(table, rows, auth),
       marcas: Object.fromEntries(rows.map(row => [row.registro_id, current[row.registro_id]])),
       removidos: removed
     };
@@ -74,7 +76,7 @@ export function registerFastSync(app, { query, ok, fail, sanitizeRows, broadcast
     if (req.auth?.type !== 'session') fail('Sessão obrigatória.', 401);
     const asked = req.body?.tabelas || {};
     const tables = SYNC_TABLES.filter(table => asked[table] && typeof asked[table] === 'object');
-    const results = await Promise.all(tables.map(async table => [table, await readTable(table, asked[table])]));
+    const results = await Promise.all(tables.map(async table => [table, await readTable(table, asked[table], req.auth)]));
     res.set('Cache-Control', 'no-store').json(ok({ tabelas: Object.fromEntries(results) }));
   });
 

@@ -181,7 +181,7 @@
   }
 
   function passwordField(id, value) {
-    return `<div class="password-field"><input class="input" type="password" id="${attr(id)}" value="${attr(value)}" autocomplete="new-password"><button type="button" onclick="togglePasswordVisibility('${attr(id)}',this)">Ver</button></div>`;
+    return lemePasswordInput(id, value || '');
   }
 
   function inputField(label, id, value, placeholder = '', full = false) {
