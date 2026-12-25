@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import multer from 'multer';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
-import { applyVote, approvalPoll, cleanJid, compareStored, isChatJid, isGroup, isLid, isPerson, normalizePhone, parseRecord, phoneKey, preview } from './whatsapp-messages.js';
+import { applyVote, approvalPoll, cleanJid, compareStored, isChatJid, isGroup, isLid, isPerson, normalizePhone, parseRecord, phoneKey, preview, readSignal } from './whatsapp-messages.js';
 
 const DAY = 86_400;
 const MAX_FILE = 40 * 1024 * 1024;
@@ -29,9 +29,12 @@ export function pollDelay({ watching, tookMs, failures }) {
   return Math.min(60_000, Math.max(watching ? 2_000 : 20_000, tookMs * 6));
 }
 
+// Apagada pelo cliente: a equipe continua vendo o que era. Apagada pela LEME: o conteúdo some, como no celular.
+const erased = row => row.deleted && row.from_me;
+const NOT_ERASED = 'NOT (deleted AND from_me)';
 const publicMessage = row => ({
-  id: row.id, jid: row.jid, me: row.from_me, sender: row.sender || '', name: row.sender_name || '', kind: row.deleted ? 'deleted' : row.kind,
-  text: row.deleted ? '' : row.text, media: row.deleted ? null : row.media, quote: row.deleted ? null : row.quote,
+  id: row.id, jid: row.jid, me: row.from_me, sender: row.sender || '', name: row.sender_name || '', kind: erased(row) ? 'deleted' : row.kind,
+  text: erased(row) ? '' : row.text, media: erased(row) ? null : row.media, quote: erased(row) ? null : row.quote, gone: row.deleted && !row.from_me,
   reactions: row.reactions && Object.keys(row.reactions).length ? row.reactions : null, mentions: row.mentions || null,
   forwarded: row.forwarded || false, ts: Number(row.ts), o: Number(row.ord), status: row.status, edited: row.edited && !row.deleted, by: row.sent_by || ''
 });
@@ -119,9 +122,9 @@ export function registerWhatsapp(app, { query, pool, ok, fail, rateLimit, notify
   const refreshChats = (db, jids) => db.query(`
     UPDATE wa_chats c SET
       last_ts = COALESCE(m.ts, c.last_ts), last_id = COALESCE(m.id, ''),
-      last = CASE WHEN m.id IS NULL THEN NULL ELSE jsonb_build_object('kind', CASE WHEN m.deleted THEN 'deleted' ELSE m.kind END, 'text', CASE WHEN m.deleted THEN '' ELSE left(m.text, 160) END,
+      last = CASE WHEN m.id IS NULL THEN NULL ELSE jsonb_build_object('kind', CASE WHEN m.deleted AND m.from_me THEN 'deleted' ELSE m.kind END, 'text', CASE WHEN m.deleted AND m.from_me THEN '' ELSE left(m.text, 160) END, 'gone', m.deleted AND NOT m.from_me,
         'name', m.media->>'name', 'seconds', m.media->'seconds', 'me', m.from_me, 'status', m.status, 'sender', m.sender_name) END,
-      unread = (SELECT COUNT(*) FROM wa_messages u WHERE u.jid = c.jid AND NOT u.from_me AND u.ts > c.read_ts AND NOT u.deleted AND u.${VISIBLE}),
+      unread = (SELECT COUNT(*) FROM wa_messages u WHERE u.jid = c.jid AND NOT u.from_me AND u.ts > c.read_ts AND u.${VISIBLE}),
       seq = nextval('wa_seq')
     FROM (SELECT x.jid AS chat, l.* FROM unnest($1::text[]) AS x(jid) LEFT JOIN LATERAL (SELECT * FROM wa_messages w WHERE w.jid = x.jid AND w.${VISIBLE} ORDER BY w.ts DESC, w.ord DESC LIMIT 1) l ON true) m
     WHERE c.jid = m.chat`, [jids]);
@@ -135,8 +138,19 @@ export function registerWhatsapp(app, { query, pool, ok, fail, rateLimit, notify
     if (orphans.size > 3000) orphans.delete(orphans.keys().next().value);
   }
 
+  // Só avança. Quem já tinha lido até ali não muda, então a consulta repetida não regrava nada.
+  async function newerReads(seen) {
+    if (!seen.size) return seen;
+    const at = new Map((await query('SELECT jid, read_ts FROM wa_chats WHERE jid = ANY($1)', [[...seen.keys()]])).rows.map(row => [row.jid, Number(row.read_ts)]));
+    return new Map([...seen].filter(([jid, ts]) => ts > (at.get(jid) || 0)));
+  }
+  async function saveReads(db, reads) {
+    for (const [jid, ts] of reads) await db.query('UPDATE wa_chats SET read_ts = GREATEST(read_ts, $2), marked_unread = false WHERE jid = $1', [jid, ts]);
+  }
+
   // historical: carga antiga, entra como lida e não dispara aviso de mensagem nova.
-  async function ingest(records, { sentBy = '', markRead = false, historical = false } = {}) {
+  // summary: veio da lista de conversas, com a mensagem resumida. Serve para conhecer, não para atualizar.
+  async function ingest(records, { sentBy = '', markRead = false, historical = false, summary = false } = {}) {
     const parsed = records.map(parseRecord).filter(Boolean);
     if (!parsed.length) return { added: 0, changed: 0 };
     return exclusive(async () => {
@@ -158,6 +172,7 @@ export function registerWhatsapp(app, { query, pool, ok, fail, rateLimit, notify
       for (const item of normal) {
         const old = stored.get(item.id);
         if (!old) { fresh.set(item.id, item); continue; }
+        if (summary) continue;
         const changes = compareStored(old, item);
         if (changes) updates.push([item, changes]);
       }
@@ -180,7 +195,15 @@ export function registerWhatsapp(app, { query, pool, ok, fail, rateLimit, notify
         const next = applyVote(voted.get(item.target) || target.media?.votes, item.fromMe ? 'me' : item.sender || item.jid, item);
         if (next) voted.set(item.target, next);
       }
-      if (!pairs.size && !fresh.size && !updates.length && !reacted.size && !voted.size) return { added: 0, changed: 0 };
+      // Lida no celular: a conversa também fica lida aqui.
+      const seen = new Map();
+      for (const item of parsed) {
+        if (!item.seen) continue;
+        const row = stored.get(item.id), jid = pairs.get(row?.jid) || row?.jid || item.jid;
+        seen.set(jid, Math.max(seen.get(jid) || 0, Number(row?.ts ?? item.ts)));
+      }
+      const reads = await newerReads(seen);
+      if (!pairs.size && !fresh.size && !updates.length && !reacted.size && !voted.size && !reads.size) return { added: 0, changed: 0 };
 
       const touched = new Set();
       await transaction(async db => {
@@ -193,12 +216,14 @@ export function registerWhatsapp(app, { query, pool, ok, fail, rateLimit, notify
           const jids = [...new Set(items.map(item => item.jid))];
           await db.query('INSERT INTO wa_chats (jid, is_group) SELECT jid, jid LIKE \'%@g.us\' FROM unnest($1::text[]) AS x(jid) ON CONFLICT (jid) DO NOTHING', [jids]);
           await db.query(`INSERT INTO wa_messages (id, jid, from_me, sender, sender_name, kind, text, media, quote, mentions, forwarded, ts, status, hash, edit_count, edited, deleted, sent_by, seq)
-            SELECT x.id, x.jid, x."fromMe", x.sender, x."senderName", x.kind, x.text, x.media, x.quote, x.mentions, x.forwarded, x.ts, x.status, x.hash, x."editCount", x."editCount" > 0, x.deleted, $2, nextval('wa_seq')
-            FROM jsonb_to_recordset($1::jsonb) AS x(id text, jid text, "fromMe" boolean, sender text, "senderName" text, kind text, text text, media jsonb, quote jsonb, mentions jsonb, forwarded boolean, ts bigint, status smallint, hash text, "editCount" integer, deleted boolean)
+            SELECT x.id, x.jid, x."fromMe", x.sender, x."senderName", x.kind, x.text, x.media, x.quote, x.mentions, x.forwarded, x.ts, x.status, x.hash, x."editCount", x.edited, x.deleted, $2, nextval('wa_seq')
+            FROM jsonb_to_recordset($1::jsonb) AS x(id text, jid text, "fromMe" boolean, sender text, "senderName" text, kind text, text text, media jsonb, quote jsonb, mentions jsonb, forwarded boolean, ts bigint, status smallint, hash text, "editCount" integer, edited boolean, deleted boolean)
             ON CONFLICT (id) DO NOTHING`, [JSON.stringify(items).replace(/\\u0000/g, ''), sentBy]);
           // Respondeu pelo celular ou pelo sistema: a conversa foi lida. Mensagem automática do N8N não conta.
           const read = new Map();
-          for (const item of items) if (historical || markRead || (item.fromMe && item.phone)) read.set(item.jid, Math.max(read.get(item.jid) || 0, item.ts));
+          // Na carga antiga, o que acabou de chegar continua como não lido.
+          const recent = Date.now() / 1000 - 300;
+          for (const item of items) if ((historical && item.ts < recent) || markRead || (item.fromMe && item.phone)) read.set(item.jid, Math.max(read.get(item.jid) || 0, item.ts));
           for (const [jid, ts] of read) await db.query('UPDATE wa_chats SET read_ts = GREATEST(read_ts, $2), marked_unread = CASE WHEN $3 THEN marked_unread ELSE false END WHERE jid = $1', [jid, ts, historical]);
           const names = new Map();
           for (const item of items) if (!item.fromMe && item.senderName && isPerson(item.sender || '')) names.set(item.sender, item.senderName);
@@ -206,17 +231,21 @@ export function registerWhatsapp(app, { query, pool, ok, fail, rateLimit, notify
         }
         for (const [item, changes] of updates) {
           await db.query(`UPDATE wa_messages SET status = COALESCE($2, status), deleted = COALESCE($3, deleted), text = COALESCE($4, text), hash = COALESCE($5, hash),
-            edited = COALESCE($6, edited), edit_count = COALESCE($7, edit_count), seq = nextval('wa_seq') WHERE id = $1`,
-          [item.id, changes.status ?? null, changes.deleted ?? null, changes.text ?? null, changes.hash ?? null, changes.edited ?? null, changes.editCount ?? null]);
+            edited = COALESCE($6, edited), edit_count = COALESCE($7, edit_count), media = COALESCE($8, media), seq = nextval('wa_seq') WHERE id = $1`,
+          [item.id, changes.status ?? null, changes.deleted ?? null, changes.text ?? null, changes.hash ?? null, changes.edited ?? null, changes.editCount ?? null, changes.media ? JSON.stringify(changes.media).replace(/\\u0000/g, '') : null]);
           touched.add(stored.get(item.id).jid);
         }
         for (const [id, { value }] of reacted) await db.query(`UPDATE wa_messages SET reactions = $2, seq = nextval('wa_seq') WHERE id = $1`, [id, value]);
         for (const [id, value] of voted) await db.query(`UPDATE wa_messages SET media = COALESCE(media, '{}') || jsonb_build_object('votes', $2::jsonb), seq = nextval('wa_seq') WHERE id = $1`, [id, JSON.stringify(value).replace(/\\u0000/g, '')]);
+        await saveReads(db, reads);
+        for (const jid of reads.keys()) touched.add(jid);
         if (touched.size) await refreshChats(db, [...touched]);
       });
+      // Foto, áudio ou arquivo apagado: guarda uma cópia já, enquanto o WhatsApp ainda entrega.
+      if (!historical) for (const [item, changes] of updates) if (changes.deleted && !item.fromMe && item.media?.mime) mediaOf(item.id).catch(() => {});
       const incoming = historical ? [] : [...fresh.values()].filter(item => !item.fromMe);
       await announce({ incoming: incoming.length });
-      return { added: fresh.size, changed: updates.length + reacted.size + voted.size };
+      return { added: fresh.size, changed: updates.length + reacted.size + voted.size + reads.size };
     });
   }
 
@@ -247,30 +276,56 @@ export function registerWhatsapp(app, { query, pool, ok, fail, rateLimit, notify
     const usable = chats.filter(item => isChatJid(cleanJid(item.remoteJid)));
     for (let index = 0; index < usable.length; index += 200) {
       const records = usable.slice(index, index + 200).map(item => item.lastMessage && ({ ...item.lastMessage, key: item.lastMessage.key || { remoteJid: item.remoteJid } })).filter(Boolean);
-      await ingest(records, { historical: true });
+      await ingest(records, { historical: true, summary: true });
     }
     await exclusive(() => transaction(async db => {
       const alias = new Map((await db.query('SELECT lid, jid FROM wa_alias')).rows.map(row => [row.lid, row.jid]));
       const rows = new Map();
       for (const item of usable) {
-        const raw = cleanJid(item.remoteJid), jid = alias.get(raw) || raw, unread = Number.isInteger(item.unreadCount) ? item.unreadCount : null;
-        rows.set(jid, { jid, name: String(item.pushName || rows.get(jid)?.name || '').trim(), unread: Math.max(unread ?? -1, rows.get(jid)?.unread ?? -1) });
+        const raw = cleanJid(item.remoteJid), jid = alias.get(raw) || raw;
+        rows.set(jid, { jid, name: String(item.pushName || rows.get(jid)?.name || '').trim(), seen: Math.max(readSignal(item), rows.get(jid)?.seen || 0) });
       }
-      const old = new Map((await db.query('SELECT jid, name, unread, upstream_unread, last_ts, is_group, history FROM wa_chats WHERE jid = ANY($1)', [[...rows.keys()]])).rows.map(row => [row.jid, row]));
-      const changed = [];
+      // O contador de não lidas da Evolution zera com qualquer envio automático. Vale só a marca de lida na própria mensagem.
+      const reads = await newerReads(new Map([...rows.values()].filter(row => row.seen).map(row => [row.jid, row.seen])));
+      const old = new Map((await db.query('SELECT jid, name, is_group FROM wa_chats WHERE jid = ANY($1)', [[...rows.keys()]])).rows.map(row => [row.jid, row]));
+      const changed = new Set([...reads.keys()].filter(jid => old.has(jid)));
+      await saveReads(db, reads);
       for (const row of rows.values()) {
         const current = old.get(row.jid);
-        if (!current) continue;
-        // Leu no celular: o contador da Evolution caiu para zero depois de já ter marcado não lidas.
-        const readElsewhere = row.unread === 0 && current.upstream_unread > 0 && current.unread > 0;
-        const rename = Boolean(current.is_group && row.name && row.name !== current.name);
-        if (!readElsewhere && !rename && (row.unread < 0 || row.unread === current.upstream_unread)) continue;
-        await db.query('UPDATE wa_chats SET upstream_unread = CASE WHEN $2 >= 0 THEN $2 ELSE upstream_unread END, name = CASE WHEN $3 THEN $4 ELSE name END, read_ts = CASE WHEN $5 THEN GREATEST(read_ts, last_ts) ELSE read_ts END WHERE jid = $1', [row.jid, row.unread, rename, row.name, readElsewhere]);
-        if (readElsewhere || rename) changed.push(row.jid);
+        if (!current?.is_group || !row.name || row.name === current.name) continue;
+        await db.query('UPDATE wa_chats SET name = $2 WHERE jid = $1', [row.jid, row.name]);
+        changed.add(row.jid);
       }
-      if (changed.length) { await refreshChats(db, changed); }
-      return changed.length;
+      if (changed.size) await refreshChats(db, [...changed]);
+      return changed.size;
     })).then(count => count && announce());
+  }
+
+  // Pergunta à Evolution se as conversas com não lidas já foram vistas no celular.
+  // As mais recentes entram em toda rodada; as antigas se revezam.
+  let turn = 0, checking = false;
+  async function checkReads() {
+    const rows = (await query(`SELECT c.jid, c.is_group, m.id FROM wa_chats c JOIN LATERAL (SELECT id FROM wa_messages w WHERE w.jid = c.jid AND NOT w.from_me AND w.${VISIBLE} ORDER BY w.ts DESC, w.ord DESC LIMIT 1) m ON true
+      WHERE c.unread > 0 ORDER BY c.last_ts DESC LIMIT 60`)).rows;
+    const others = rows.slice(6), start = others.length ? turn % others.length : 0;
+    turn = start + 6;
+    const waiting = [...rows.slice(0, 6), ...others.slice(start, start + 6)], groups = new Map();
+    await Promise.all([0, 1, 2, 3].map(async () => {
+      while (waiting.length) {
+        const row = waiting.shift();
+        if (!row.is_group) { await fetchMessages({ key: { id: row.id } }, { size: 1 }).catch(() => {}); continue; }
+        const found = await evolution('POST', 'chat/findChats', { where: { remoteJid: row.jid } }).catch(() => null);
+        const seen = Array.isArray(found) ? Math.max(0, ...found.filter(item => cleanJid(item.remoteJid) === row.jid).map(readSignal)) : 0;
+        if (seen) groups.set(row.jid, seen);
+      }
+    }));
+    if (!groups.size) return;
+    await exclusive(async () => {
+      const reads = await newerReads(groups);
+      if (!reads.size) return;
+      await transaction(async db => { await saveReads(db, reads); await refreshChats(db, [...reads.keys()]); });
+      await announce();
+    });
   }
 
   async function syncContacts() {
@@ -311,7 +366,7 @@ export function registerWhatsapp(app, { query, pool, ok, fail, rateLimit, notify
     return results.some(item => item.total > 0);
   }
 
-  const last = { statuses: 0, list: 0, contacts: 0, wide: 0, connection: 0, groups: 0 };
+  const last = { statuses: 0, list: 0, recent: 0, reads: 0, contacts: 0, wide: 0, connection: 0, groups: 0 };
   const due = (name, seconds) => { const now = Date.now(); if (now - last[name] < seconds * 1000) return false; last[name] = now; return true; };
   let failures = 0, started = false, newestSeen = 0;
 
@@ -322,6 +377,10 @@ export function registerWhatsapp(app, { query, pool, ok, fail, rateLimit, notify
       await syncChatList(180);
       last.list = Date.now();
     } else {
+      // Documentos que a lista resumida marcou como editados por engano: a próxima consulta completa acerta.
+      await query(`UPDATE wa_messages SET hash = '', edited = false, edit_count = 0 WHERE kind = 'document' AND edited AND NOT deleted`);
+      const gone = await query(`SELECT c.jid FROM wa_chats c JOIN wa_messages m ON m.id = c.last_id WHERE m.deleted AND NOT m.from_me AND c.last->>'gone' IS DISTINCT FROM 'true'`);
+      if (gone.rows.length) await exclusive(() => transaction(db => refreshChats(db, gone.rows.map(row => row.jid))));
       // O sistema ficou fora do ar (atualização, reinício): busca o que chegou nesse meio tempo.
       const now = Math.floor(Date.now() / 1000);
       await fetchMessages({ messageTimestamp: windowOf(Math.max(newestSeen - 3600, now - 15 * DAY), now + DAY) }, { size: 200, maxPages: 20 });
@@ -333,6 +392,12 @@ export function registerWhatsapp(app, { query, pool, ok, fail, rateLimit, notify
   async function loadVotes() {
     const now = Math.floor(Date.now() / 1000);
     await fetchMessages({ messageType: 'pollUpdateMessage', messageTimestamp: windowOf(now - 60 * DAY, now + DAY) }, { size: 100, maxPages: 10, historical: true });
+  }
+
+  // O que foi lido ou apagado enquanto o sistema não olhava.
+  async function loadChanges() {
+    const now = Math.floor(Date.now() / 1000);
+    await fetchMessages({ messageTimestamp: windowOf(now - 10 * DAY, now + DAY) }, { size: 200, maxPages: 20, historical: true });
   }
 
   async function preloadHistory() {
@@ -354,15 +419,18 @@ export function registerWhatsapp(app, { query, pool, ok, fail, rateLimit, notify
       }
       if (!started) {
         await firstLoad();
-        loadVotes().catch(() => {}).then(preloadHistory).catch(() => {});
+        loadVotes().catch(() => {}).then(loadChanges).catch(() => {}).then(preloadHistory).catch(() => {});
       }
       const now = Math.floor(Date.now() / 1000);
       const probe = Date.now();
       await fetchMessages({ messageTimestamp: windowOf(now - 180, now + DAY) }, { maxPages: 5 });
       const tookMs = Date.now() - probe;
       if (due('statuses', watching ? 10 : 120)) await fetchMessages({ messageTimestamp: windowOf(now - 2 * DAY, now + DAY), key: { fromMe: true } }, { size: 60 });
+      if (!checking && due('reads', watching ? 5 : 30)) { checking = true; checkReads().catch(() => {}).finally(() => { checking = false; }); }
+      // Apagada ou editada continua com a hora original: precisa olhar para trás.
+      if (watching && due('recent', 20)) await fetchMessages({ messageTimestamp: windowOf(now - 3 * 3600, now + DAY) }, { size: 150 });
       // Mensagem que chega atrasada vem com a hora original. A janela maior garante que nenhuma fique para trás.
-      if (due('wide', watching ? 90 : 600)) await fetchMessages({ messageTimestamp: windowOf(now - 2 * DAY, now + DAY) }, { size: 150, maxPages: 8 });
+      if (due('wide', watching ? 90 : 600)) await fetchMessages({ messageTimestamp: windowOf(now - 2.5 * DAY, now + DAY) }, { size: 150, maxPages: 8 });
       if (due('list', watching ? 60 : 900)) await syncChatList(7);
       if (due('contacts', 3600)) await syncContacts();
       if (due('groups', 30)) {
@@ -391,6 +459,8 @@ export function registerWhatsapp(app, { query, pool, ok, fail, rateLimit, notify
   const watch = () => {
     const asleep = Date.now() > watchedUntil;
     watchedUntil = Date.now() + 45_000;
+    // Abriu o chat agora: confere já o que foi visto ou apagado no celular.
+    if (asleep) Object.assign(last, { reads: 0, recent: 0, list: 0 });
     if (asleep && config.ready && !failures) loop();
   };
   if (config.ready) setTimeout(loop, 1500).unref?.();
@@ -418,7 +488,7 @@ export function registerWhatsapp(app, { query, pool, ok, fail, rateLimit, notify
       return {
         jid: row.jid, phone, group: row.is_group, name: (row.is_group ? row.name : row.contact || row.name) || '', client,
         ts: Number(row.last_ts), unread: row.unread, marked: row.marked_unread, pinned: row.pinned, read: Number(row.read_ts), photo: Boolean(row.photo),
-        last: lastItem ? { id: row.last_id, me: lastItem.me, kind: lastItem.kind, status: lastItem.status, sender: lastItem.sender || '', text: preview({ kind: lastItem.kind, text: lastItem.text, media: { name: lastItem.name, seconds: lastItem.seconds } }) } : null
+        last: lastItem ? { id: row.last_id, gone: lastItem.gone === true, me: lastItem.me, kind: lastItem.kind, status: lastItem.status, sender: lastItem.sender || '', text: preview({ kind: lastItem.kind, text: lastItem.text, media: { name: lastItem.name, seconds: lastItem.seconds } }) } : null
       };
     });
   }
@@ -508,7 +578,7 @@ export function registerWhatsapp(app, { query, pool, ok, fail, rateLimit, notify
     const like = `%${term.replace(/[\\%_]/g, '\\$&')}%`, digits = term.replace(/\D/g, '');
     const jid = req.query.jid ? chatJid(req.query.jid) : '';
     const [messages, contacts] = await Promise.all([
-      query(`SELECT id, jid, from_me AS me, sender_name AS name, kind, text, ts FROM wa_messages WHERE NOT deleted AND text <> '' AND ${VISIBLE} AND ($2 = '' OR jid = $2) AND ${plain('text')} LIKE ${plain('$1')} ORDER BY ts DESC LIMIT 50`, [like, jid]),
+      query(`SELECT id, jid, from_me AS me, sender_name AS name, kind, text, ts FROM wa_messages WHERE ${NOT_ERASED} AND text <> '' AND ${VISIBLE} AND ($2 = '' OR jid = $2) AND ${plain('text')} LIKE ${plain('$1')} ORDER BY ts DESC LIMIT 50`, [like, jid]),
       jid ? { rows: [] } : query(`SELECT jid, name FROM wa_contacts WHERE jid LIKE '%@s.whatsapp.net' AND ((name <> '' AND ${plain('name')} LIKE ${plain('$1')}) OR ($2 <> '' AND jid LIKE '%' || $2 || '%')) ORDER BY name LIMIT 30`, [like, digits.length >= 4 ? digits : ''])
     ]);
     res.json(ok({ messages: messages.rows.map(row => ({ ...row, ts: Number(row.ts) })), contacts: contacts.rows.map(row => ({ jid: row.jid, name: row.name, phone: row.jid.split('@')[0] })) }));
@@ -576,8 +646,8 @@ export function registerWhatsapp(app, { query, pool, ok, fail, rateLimit, notify
     if (!downloads.has(id)) downloads.set(id, (async () => {
       const cached = await readFile(id);
       if (cached) return cached;
-      const row = (await query('SELECT kind, media, deleted FROM wa_messages WHERE id = $1', [id])).rows[0];
-      if (!row || row.deleted || !row.media) fail('Arquivo não encontrado.', 404);
+      const row = (await query('SELECT kind, media, deleted, from_me FROM wa_messages WHERE id = $1', [id])).rows[0];
+      if (!row || erased(row) || !row.media) fail('Arquivo não encontrado.', 404);
       await takeSlot();
       try {
         const audio = ['audio', 'voice'].includes(row.kind);
@@ -765,7 +835,7 @@ export function registerWhatsapp(app, { query, pool, ok, fail, rateLimit, notify
       const names = new Map((await query('SELECT jid, name FROM wa_contacts WHERE jid = ANY($1)', [list.flatMap(item => [item.jid, item.lid])])).rows.map(row => [row.jid, row.name]));
       participants = list.map(item => ({ jid: item.jid, phone: isPerson(item.jid) ? item.jid.split('@')[0] : '', name: names.get(item.jid) || names.get(item.lid) || '', admin: item.admin }));
     }
-    const files = await query(`SELECT * FROM wa_messages WHERE jid = $1 AND NOT deleted AND kind IN ('image', 'video', 'gif', 'document') ORDER BY ts DESC LIMIT 60`, [jid]);
+    const files = await query(`SELECT * FROM wa_messages WHERE jid = $1 AND ${NOT_ERASED} AND kind IN ('image', 'video', 'gif', 'document') ORDER BY ts DESC LIMIT 60`, [jid]);
     res.json(ok({ jid, description, participants, files: files.rows.map(publicMessage) }));
   });
 

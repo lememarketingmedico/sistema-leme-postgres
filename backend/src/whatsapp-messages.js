@@ -124,6 +124,15 @@ export function preview({ kind, text, media }) {
   return line || named[kind] || '';
 }
 
+const isRead = status => status === 'READ' || status === 'PLAYED';
+
+// Grupos não avisam a leitura por mensagem. Quem mostra é a última mensagem da lista de conversas.
+export function readSignal(chat) {
+  const record = chat?.lastMessage, key = record?.key || {};
+  if (!record || key.fromMe === true || key.fromMe === 'true' || !isRead(record.status)) return 0;
+  return number(record.messageTimestamp);
+}
+
 export function parseRecord(record) {
   const key = record?.key || {};
   const id = String(key.id || '');
@@ -142,6 +151,10 @@ export function parseRecord(record) {
     if (quoted) quote = { id: String(context.stanzaId), sender: cleanJid(context.participant), kind: quoted.kind, text: preview(quoted).slice(0, 200), thumb: quoted.media?.thumb || '' };
   }
   const { context: _context, ...body } = content;
+  // Mensagem recebida não passa por "enviada" (SERVER_ACK). Quando esse aviso aparece nela, foi editada ou apagada:
+  // a editada também traz EDITED e o texto novo; a apagada fica só com ele e com o conteúdo original.
+  const edits = updates.filter(item => item === 'EDITED').length;
+  const notices = !fromMe && !['poll', 'unknown', 'reaction', 'vote'].includes(content.kind) ? updates.filter(item => item === 'SERVER_ACK').length : 0;
   return {
     id, jid, lid, fromMe, ...body, quote,
     sender: fromMe ? '' : isGroup(jid) ? (isPerson(senderAlt) ? senderAlt : sender) : jid,
@@ -150,23 +163,32 @@ export function parseRecord(record) {
     forwarded: Boolean(context?.isForwarded),
     ts: number(record.messageTimestamp),
     status: fromMe ? Math.max(status.length ? Math.max(...status) : 1, 0) : 0,
-    editCount: updates.filter(item => item === 'EDITED').length,
-    deleted: key.deleted === true || record.status === 'DELETED' || updates.includes('DELETED'),
+    edited: edits > 0, editCount: Math.max(edits, notices),
+    deleted: key.deleted === true || record.status === 'DELETED' || updates.includes('DELETED') || notices > edits,
+    // Recebida e já vista em outro aparelho da LEME, como o celular.
+    seen: !fromMe && updates.some(isRead),
     phone: ['ios', 'android'].includes(String(record.source || '')),
     hash: crypto.createHash('sha1').update(JSON.stringify([content.kind, content.text, content.media?.name || ''])).digest('hex').slice(0, 16)
   };
 }
 
-// A Evolution não distingue "editada" de "apagada para todos". Quando chega um aviso de mudança
+// A Evolution não diz claramente se foi "editada" ou "apagada para todos". Quando chega um aviso de mudança
 // e o conteúdo continua igual ao que já temos, a pessoa apagou.
 export function compareStored(stored, incoming) {
-  if (stored.deleted) return incoming.status > stored.status ? { status: incoming.status } : null;
-  const changes = {};
+  const changes = {}, renewed = incoming.hash !== stored.hash;
   if (incoming.status > stored.status) changes.status = incoming.status;
-  if (incoming.deleted) changes.deleted = true;
-  else if (incoming.hash !== stored.hash) {
+  // A lista de conversas traz a mensagem resumida, sem os dados do arquivo. A completa substitui, e isso não é edição.
+  const partial = stored.hash === '' || Boolean(stored.media && !stored.media.mime && incoming.media?.mime);
+  if (stored.deleted) {
+    // O aviso pode chegar um instante antes do texto novo. Se o texto mudou, era edição.
+    if (!partial && renewed && !incoming.fromMe && incoming.edited && !incoming.deleted) Object.assign(changes, { deleted: false, hash: incoming.hash, text: incoming.text, edited: true, editCount: incoming.editCount });
+  } else if (partial) {
+    Object.assign(changes, { hash: incoming.hash, text: incoming.text, media: incoming.media, edited: Boolean(incoming.edited), editCount: incoming.editCount });
+    if (incoming.deleted) changes.deleted = true;
+  } else if (renewed) {
     Object.assign(changes, { hash: incoming.hash, text: incoming.text, edited: true, editCount: Math.max(incoming.editCount, stored.editCount + 1) });
-  } else if (incoming.editCount > stored.editCount) Object.assign(changes, { deleted: true, editCount: incoming.editCount });
+    if (incoming.deleted && incoming.editCount > stored.editCount + 1) changes.deleted = true;
+  } else if (incoming.deleted || incoming.editCount > stored.editCount) Object.assign(changes, { deleted: true, editCount: Math.max(incoming.editCount, stored.editCount) });
   return Object.keys(changes).length ? changes : null;
 }
 

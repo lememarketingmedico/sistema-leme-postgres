@@ -327,7 +327,8 @@
     if (!last) return '';
     const icon = KIND_ICON[last.kind] ? `<i class="wa-mini">${ICON[KIND_ICON[last.kind]]}</i>` : '';
     const text = last.kind === 'deleted' ? (last.me ? 'Você apagou esta mensagem' : 'Mensagem apagada') : last.text;
-    return `${last.me ? tick(last) : chat.group && last.sender ? `${esc(last.sender.split(' ')[0])}: ` : ''}${icon}${esc(text)}`;
+    const gone = last.gone ? `<i class="wa-mini">${ICON.ban}</i>Apagada: ` : '';
+    return `${last.me ? tick(last) : chat.group && last.sender ? `${esc(last.sender.split(' ')[0])}: ` : ''}${gone}${icon}${esc(text)}`;
   }
   const row = chat => {
     const count = chat.unread || chat.marked;
@@ -437,8 +438,8 @@
     const reactions = Object.values(message.kind === 'deleted' ? {} : message.reactions || {}).filter(item => item.e), kinds = [...new Set(reactions.map(item => item.e))];
     const who = !message.me && chat.group && first ? `<b class="wa-who c${tone(message.sender)}">${esc(senderName(message))}</b>` : '';
     const visual = ['image', 'video', 'gif'].includes(message.kind) && !message.media?.once;
-    return `<div class="wa-msg ${message.me ? 'me' : ''} ${first ? 'first' : ''} ${reactions.length ? 'reacted' : ''} ${message.failed ? 'failed' : ''}"><div class="wa-bubble k-${message.kind} ${visual ? 'visual' : ''} ${visual && !text ? 'bare' : ''} ${emoji ? 'emoji' : ''}">
-      ${who}${message.forwarded ? `<small class="wa-forwarded">${ICON.forward} Encaminhada</small>` : ''}${message.quote ? quoteHtml(message.quote, chat) : ''}${message.kind === 'deleted' ? '' : mediaHtml(message)}${text}${meta}
+    return `<div class="wa-msg ${message.me ? 'me' : ''} ${first ? 'first' : ''} ${reactions.length ? 'reacted' : ''} ${message.failed ? 'failed' : ''} ${message.gone ? 'gone' : ''}"><div class="wa-bubble k-${message.kind} ${visual ? 'visual' : ''} ${visual && !text ? 'bare' : ''} ${emoji ? 'emoji' : ''}">
+      ${who}${message.gone ? `<span class="wa-gone">${ICON.ban} Mensagem apagada</span>` : ''}${message.forwarded ? `<small class="wa-forwarded">${ICON.forward} Encaminhada</small>` : ''}${message.quote ? quoteHtml(message.quote, chat) : ''}${message.kind === 'deleted' ? '' : mediaHtml(message)}${text}${meta}
       ${message.local || message.kind === 'deleted' ? '' : `<button type="button" class="wa-more" data-a="menu" aria-label="Opções da mensagem">${ICON.down}</button>`}
       ${reactions.length ? `<button type="button" class="wa-reactions" data-a="who" title="${esc(reactions.map(item => `${item.e} ${item.n || 'Contato'}`).join('\n'))}">${kinds.slice(0, 4).map(esc).join('')}${reactions.length > 1 ? `<small>${reactions.length}</small>` : ''}</button>` : ''}
       </div>${message.failed ? `<div class="wa-retry"><span>${esc(message.failed)}</span><button type="button" data-a="retry">Tentar de novo</button><button type="button" data-a="discard">Descartar</button></div>` : ''}</div>`;
@@ -769,7 +770,7 @@
     if (!viewer) { box.innerHTML = ''; return; }
     const { message, list } = viewer, at = list.indexOf(message), url = files.get(message.id)?.url || message.preview, thumb = message.media?.thumb ? `data:image/jpeg;base64,${esc(message.media.thumb)}` : '';
     const body = viewer.error ? `<p>${esc(viewer.error)}</p>` : message.kind === 'image' ? `<img class="${url ? '' : 'soft'}" src="${url || thumb}" alt="${esc(message.text || 'Foto')}" draggable="false">` : url ? `<video src="${url}" controls autoplay playsinline ${message.kind === 'gif' ? 'loop muted' : ''}></video>` : `${thumb ? `<img class="soft" src="${thumb}" alt="">` : ''}<div class="wa-loading open"><i></i></div>`;
-    box.innerHTML = `<header><span><strong>${esc(senderName(message))}</strong><small>${dayName(message.ts)}, ${hour(message.ts)}</small></span><button type="button" class="wa-icon" data-a="view-forward" aria-label="Encaminhar">${ICON.forward}</button><button type="button" class="wa-icon" data-a="download" data-id="${esc(message.id)}" aria-label="Baixar">${ICON.download}</button><button type="button" class="wa-icon" data-a="view-close" aria-label="Fechar">${ICON.x}</button></header>
+    box.innerHTML = `<header><span><strong>${esc(senderName(message))}</strong><small>${dayName(message.ts)}, ${hour(message.ts)}</small></span>${message.gone ? '' : `<button type="button" class="wa-icon" data-a="view-forward" aria-label="Encaminhar">${ICON.forward}</button>`}<button type="button" class="wa-icon" data-a="download" data-id="${esc(message.id)}" aria-label="Baixar">${ICON.download}</button><button type="button" class="wa-icon" data-a="view-close" aria-label="Fechar">${ICON.x}</button></header>
       <div class="wa-stage" data-a="view-back">${body}</div>${message.text ? `<p class="wa-legend">${rich(message.text)}</p>` : ''}
       ${at > 0 ? `<button type="button" class="wa-nav prev" data-a="view-prev" aria-label="Anterior">${ICON.back}</button>` : ''}${at < list.length - 1 ? `<button type="button" class="wa-nav next" data-a="view-next" aria-label="Próxima">${ICON.back}</button>` : ''}`;
     if (!box.contains(document.activeElement)) box.focus({ preventScroll: true });
@@ -809,6 +810,12 @@
     if (!message || message.local || message.kind === 'deleted') return;
     target = message;
     const copyable = message.text && !['poll', 'contact'].includes(message.kind), mine = message.reactions?.me?.e;
+    // Apagada no WhatsApp: não dá mais para responder nem reagir, só guardar o que era.
+    if (message.gone) {
+      const keep = `${copyable ? option('copy', 'copy', 'Copiar texto') : ''}${message.media?.mime ? option('save', 'download', 'Baixar') : ''}`;
+      if (keep) float(keep, anchor, { point });
+      return;
+    }
     float(`<div class="wa-quick">${QUICK.map(emoji => `<button type="button" data-a="react" data-e="${emoji}" class="${emoji === mine ? 'on' : ''}" aria-label="Reagir com ${emoji}">${emoji}</button>`).join('')}<button type="button" data-a="react-more" aria-label="Mais reações">${ICON.plus}</button></div>
       ${option('reply', 'reply', 'Responder')}${copyable ? option('copy', 'copy', 'Copiar texto') : ''}${['text', 'image', 'video', 'gif', 'document', 'voice', 'audio'].includes(message.kind) ? option('forward', 'forward', 'Encaminhar') : ''}
       ${message.media?.mime ? option('save', 'download', 'Baixar') : ''}${message.me && message.kind === 'text' && now() - message.ts < 890 ? option('edit', 'edit', 'Editar') : ''}${message.me ? option('delete', 'trash', 'Apagar para todos', true) : ''}`, anchor, { point });
@@ -1062,7 +1069,7 @@
     find: openFind, 'find-close': closeFind, 'find-older': () => stepFind(1), 'find-newer': () => stepFind(-1)
   };
   const messageAt = node => find(node.closest('.wa-msg')?.dataset.k);
-  function replyTo(message) { S.edit = null; S.reply = message; paintComposer(); $('.wa-input').focus({ preventScroll: true }); }
+  function replyTo(message) { if (message.gone) return; S.edit = null; S.reply = message; paintComposer(); $('.wa-input').focus({ preventScroll: true }); }
   async function copy(text) { try { await navigator.clipboard.writeText(text); window.toast('Copiado.'); } catch { window.toast('Não foi possível copiar.'); } }
   function setUnread(chat, unread) {
     closeLayers(); chat.marked = unread; if (!unread) chat.unread = 0;
@@ -1155,7 +1162,7 @@
         const dx = event.touches[0].clientX - start.x, dy = event.touches[0].clientY - start.y;
         if (Math.abs(dx) > 8 || Math.abs(dy) > 8) clearTimeout(hold);
         if (!start.node || (!start.dx && Math.abs(dy) > Math.abs(dx))) { if (Math.abs(dy) > 8) start = null; return; }
-        const message = find(start.node.dataset.k); if (!message || message.local || message.kind === 'deleted') return;
+        const message = find(start.node.dataset.k); if (!message || message.local || message.gone || message.kind === 'deleted') return;
         start.dx = Math.max(0, Math.min(72, dx)); if (start.dx > 10) { start.node.classList.add('sliding'); start.node.style.transform = `translateX(${start.dx}px)`; }
       }, { passive: true });
       box.addEventListener('touchend', () => { const node = start?.node, dx = start?.dx || 0, message = node && find(node.dataset.k); stop(); if (dx > 52 && message) { navigator.vibrate?.(8); replyTo(message); } });

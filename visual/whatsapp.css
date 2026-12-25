@@ -1,7 +1,7 @@
 /* WhatsApp da LEME. Usa as cores de leme-visual.css, então acompanha o modo claro e o escuro. */
-.wa { --wa-me: #d5e9f7; --wa-me-text: #14293a; --wa-me-soft: #4a6a82; --wa-them: #ffffff; --wa-wall: #e9eff4; --wa-ink: rgba(27, 92, 138, .05); --wa-read: #1b84c9;
+.wa { --wa-me: #d5e9f7; --wa-me-text: #14293a; --wa-me-soft: #4a6a82; --wa-them: #ffffff; --wa-wall: #e9eff4; --wa-ink: rgba(27, 92, 138, .05); --wa-read: #1b84c9; --wa-gone: #b3403c; --wa-gone-line: rgba(179, 64, 60, .38);
   position: relative; display: grid; grid-template-columns: minmax(290px, 370px) minmax(0, 1fr); height: var(--wa-room, 80vh); overflow: hidden; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); color: var(--text); font: 400 15px/1.45 var(--fonte); }
-body.dark-theme .wa { --wa-me: #1b4a6b; --wa-me-text: #f0f6fb; --wa-me-soft: #a9c8de; --wa-them: #1b2937; --wa-wall: #0a121a; --wa-ink: rgba(134, 195, 236, .035); --wa-read: #7fd0ff; }
+body.dark-theme .wa { --wa-me: #1b4a6b; --wa-me-text: #f0f6fb; --wa-me-soft: #a9c8de; --wa-them: #1b2937; --wa-wall: #0a121a; --wa-ink: rgba(134, 195, 236, .035); --wa-read: #7fd0ff; --wa-gone: #f2a09b; --wa-gone-line: rgba(242, 160, 155, .42); }
 .wa.informing { grid-template-columns: minmax(270px, 330px) minmax(0, 1fr) 320px; }
 .wa [hidden] { display: none !important; }
 .wa svg { width: 22px; height: 22px; flex: 0 0 auto; display: block; }
@@ -103,6 +103,8 @@ body.dark-theme .wa { --wa-me: #1b4a6b; --wa-me-text: #f0f6fb; --wa-me-soft: #a9
 .wa-meta em { max-width: 70px; overflow: hidden; font-style: normal; text-overflow: ellipsis; } .wa-meta em::after { content: " ·"; }
 .wa-who { display: block; margin-bottom: 2px; font-size: 13px; font-weight: 600; } .c0 { color: #2f82ba; } .c1 { color: #6d8196; } .c2 { color: #2a9390; } .c3 { color: #837bd0; } .c4 { color: #b06ba9; } .c5 { color: #bf7a4d; } .c6 { color: #459a68; } .c7 { color: #c9606f; }
 .wa-forwarded { display: flex; align-items: center; gap: 4px; margin-bottom: 2px; color: var(--dica); font-size: 12px; font-style: italic; } .me .wa-forwarded { color: var(--wa-me-soft); } .wa .wa-forwarded svg { width: 14px; height: 14px; }
+.wa .wa-gone { display: flex; align-items: center; gap: 5px; margin-bottom: 3px; color: var(--wa-gone); font-size: 12px; font-weight: 600; } .wa .wa-gone svg { width: 14px; height: 14px; flex: none; }
+.wa-msg.gone .wa-bubble { box-shadow: inset 0 0 0 1px var(--wa-gone-line); } .wa-bubble.visual .wa-gone { padding: 3px 7px 0; }
 .wa-notice { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 14px; font-style: italic; } .me .wa-notice { color: var(--wa-me-soft); } .wa .wa-notice svg { width: 17px; height: 17px; }
 .wa-quote { display: flex; justify-content: space-between; gap: 10px; width: 100%; min-width: 150px; margin: 0 0 5px; padding: 6px 10px; border: 0; border-left: 4px solid var(--acento); border-radius: 8px; background: rgba(120, 150, 175, .16); text-align: left; overflow: hidden; }
 .wa-quote > span { display: grid; min-width: 0; } .wa-quote b { color: var(--acento-texto); font-size: 13px; font-weight: 600; } .me .wa-quote b { color: inherit; }
